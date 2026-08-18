@@ -129,6 +129,11 @@ services:
       M2_ADMINPAGE_PASSWORD: "${M2_ADMINPAGE_PASSWORD:-}"
       M2_CORE_DUMPS: "${M2_CORE_DUMPS:-0}"
 
+      # Optional local structured-agent bridge. Both must be non-empty; the
+      # compiled game cores otherwise leave the shared volume untouched.
+      M2_AGENT_BRIDGE_DIR: "${M2_AGENT_BRIDGE_DIR:-}"
+      M2_AGENT_CHARACTER_PREFIX: "${M2_AGENT_CHARACTER_PREFIX:-}"
+
       TZ: "${M2_TZ:-UTC}"
 
     ports:
@@ -161,6 +166,9 @@ services:
       # containers: those would hand the public-facing web application the
       # ability to run anything anywhere, to change one number in a text file.
       - rates-spool:/opt/m2spool
+
+      # Private file protocol shared only with the opt-in MCP process.
+      - agent-spool:/opt/m2agent
 
     ulimits:
       # game calls fdwatch_new(4096); descriptor numbers must stay under that,
@@ -568,6 +576,37 @@ services:
     networks: [backend]
 
   # ---------------------------------------------------------------------------
+  # Structured gameplay MCP. The service has no published port or database
+  # credentials. Its backend-only network access is solely for the encrypted
+  # native client connection to the game ports.
+  # Start it on demand over stdio:
+  #   docker compose --profile agent run --rm -T agent-mcp
+  # ---------------------------------------------------------------------------
+  agent-mcp:
+    build:
+      context: .
+      dockerfile: agent-mcp/Dockerfile
+      args:
+        GAME_IMAGE: metin2/game:40250
+    image: metin2/agent-mcp:40250
+    profiles: ["agent"]
+    init: true
+    user: "2001:2050"
+    entrypoint:
+      - python3
+      - /opt/m2agent-mcp/server.py
+      - --spool
+      - /opt/m2agent
+    environment:
+      M2_GAME_HOST: game
+      M2_AUTH_PORT: "11000"
+      M2_GAME_PORT: "13000"
+    volumes:
+      - ./agent-mcp:/opt/m2agent-mcp:ro
+      - agent-spool:/opt/m2agent
+    networks: [backend]
+
+  # ---------------------------------------------------------------------------
   # The updater. OFF, and off is the default that should usually be kept.
   #
   # It exists so that "update this server from the panel" does not mean "give
@@ -649,6 +688,9 @@ volumes:
   # costs nothing, and it means the panel can say "the updater is not running"
   # instead of failing to write anywhere.
   update-spool:
+  # Local structured-agent requests and responses. No credentials or durable
+  # player data live here.
+  agent-spool:
   # The downloaded server-file archive and the built client -- roughly 3 GB.
   # Everything in it can be fetched again, but fetching it again means another
   # 1.4 GB over somebody else's MEGA share, so it is worth keeping. Only

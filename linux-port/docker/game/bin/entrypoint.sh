@@ -50,6 +50,11 @@ M2_ADMINPAGE_IP="${M2_ADMINPAGE_IP:-127.0.0.1}"
 # Where the panel leaves a rate change and picks the answer up. A named volume
 # mounted into this container and into the panel's; see docker-compose.yml.
 M2_RATES_SPOOL="${M2_RATES_SPOOL:-/opt/m2spool}"
+# Private request/response volume used by the optional structured agent bridge.
+# Empty keeps the bridge disabled.
+M2_AGENT_BRIDGE_DIR="${M2_AGENT_BRIDGE_DIR:-}"
+M2_AGENT_CHARACTER_PREFIX="${M2_AGENT_CHARACTER_PREFIX:-}"
+
 
 M2_RUN_AS_ROOT="${M2_RUN_AS_ROOT:-0}"
 M2_CORE_DUMPS="${M2_CORE_DUMPS:-0}"
@@ -61,7 +66,7 @@ export M2_CHANNELS M2_AUTH_PORT M2_AUTH_P2P_PORT M2_DB_CORE_PORT
 export M2_PUBLIC_ADDRESS M2_BIND_IP M2_LOG_KEEP_DAYS
 export M2_TABLE_POSTFIX M2_MAX_LEVEL M2_PLAYER_DELETE_LEVEL_LIMIT
 export M2_TEST_SERVER M2_MALL_URL M2_ADMINPAGE_PASSWORD M2_ADMINPAGE_IP
-export M2_RATES_SPOOL
+export M2_RATES_SPOOL M2_AGENT_BRIDGE_DIR M2_AGENT_CHARACTER_PREFIX
 
 # -----------------------------------------------------------------------------
 # 0. Validate.  Fail loudly here rather than let a core abort ten seconds later
@@ -129,6 +134,14 @@ m2-rates prepare || log "could not prepare the rate spool (the rates page will s
 # account afterwards. Absent on an image built before this existed.
 command -v m2-lang >/dev/null 2>&1 \
   && { m2-lang prepare || log "could not prepare the language files (the language page will say so)"; }
+
+if [ -n "$M2_AGENT_BRIDGE_DIR" ]; then
+  mkdir -p "$M2_AGENT_BRIDGE_DIR" \
+    || die "could not create agent bridge spool $M2_AGENT_BRIDGE_DIR"
+  chgrp m2spool "$M2_AGENT_BRIDGE_DIR" 2>/dev/null \
+    && chmod 2770 "$M2_AGENT_BRIDGE_DIR" 2>/dev/null \
+    || die "could not secure agent bridge spool $M2_AGENT_BRIDGE_DIR"
+fi
 
 # -----------------------------------------------------------------------------
 # 3. Resource limits.

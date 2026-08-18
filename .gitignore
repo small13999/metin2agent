@@ -137,6 +137,10 @@ core.*
 *.sql.gz
 *.dump
 
+# Benchmark runs contain generated credentials and machine-specific telemetry.
+# Their schema and tooling are tracked; individual episodes are not.
+agent-harness/runs/
+
 # -----------------------------------------------------------------------------
 #  Python
 # -----------------------------------------------------------------------------

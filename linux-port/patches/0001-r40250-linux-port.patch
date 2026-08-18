@@ -21,7 +21,7 @@
 #      baseline above -- check the sha256, do not force the patch.
 #
 #  CONTENTS
-#      30 files, 68 hunks, +1999 / -40 lines.
+#      33 files, 73 hunks, +2308 / -41 lines.
 #      Build output is not in here (no .o, .a, .d, Depend.linux, OBJDIR/, .obj/,
 #      and neither of the linked game/db binaries), so a ported tree that has
 #      been compiled in produces exactly these bytes too.
@@ -32,6 +32,9 @@
 #      is a function the r40250 server never had -- so they are named here and
 #      marked `M2_FEATURE <name>' in the source they add:
 #
+#          agent-bridge
+#              game/src/agent_bridge.cpp
+#              game/src/agent_bridge.h
 #          quest-sql-binding
 #              game/src/questlua_global.cpp
 #              game/src/questmanager.cpp
@@ -569,7 +572,7 @@ diff -ruN -x '*.o' -x '*.a' -x '*.d' -x Makefile.dep -x '*.log' -x tags a/game/s
  CFLAGS = -g -Wall -w -O2 -m32 -pipe -std=c++23 -fexceptions -D_THREAD_SAFE -DNDEBUG # -D_USE_SERVER_KEY_
  CFLAGS += -mtune=i686 -fstack-protector-all
  
-@@ -48,6 +119,8 @@
+@@ -48,12 +119,14 @@
  LIBS += /usr/local/lib/libexecinfo.a
  endif
  
@@ -578,6 +581,13 @@ diff -ruN -x '*.o' -x '*.a' -x '*.d' -x Makefile.dep -x '*.log' -x tags a/game/s
  # TARGET  = $(BINDIR)/game_r$(SVN_VERSION)_$(PLATFORM)
  TARGET  = $(BINDIR)/game
  
+ CFILE	= minilzo.c
+ 
+-CPPFILE = BattleArena.cpp FSM.cpp MarkConvert.cpp MarkImage.cpp MarkManager.cpp OXEvent.cpp TrafficProfiler.cpp ani.cpp\
++CPPFILE = BattleArena.cpp FSM.cpp MarkConvert.cpp MarkImage.cpp MarkManager.cpp OXEvent.cpp TrafficProfiler.cpp agent_bridge.cpp ani.cpp\
+ 		  arena.cpp banword.cpp battle.cpp blend_item.cpp block_country.cpp buffer_manager.cpp building.cpp castle.cpp\
+ 		  char.cpp char_affect.cpp char_battle.cpp char_change_empire.cpp char_horse.cpp char_item.cpp char_manager.cpp\
+ 		  char_quickslot.cpp char_resist.cpp char_skill.cpp char_state.cpp PetSystem.cpp cmd.cpp cmd_emotion.cpp cmd_general.cpp\
 @@ -81,6 +154,16 @@
  		  group_text_parse_tree.cpp char_dragonsoul.cpp questlua_dragonsoul.cpp\
  		  shop_manager.cpp shopEx.cpp item_manager_read_tables.cpp
@@ -657,6 +667,344 @@ diff -ruN -x '*.o' -x '*.a' -x '*.d' -x Makefile.dep -x '*.log' -x tags a/game/s
  sinclude Depend
 +
 +endif
+diff -ruN -x '*.o' -x '*.a' -x '*.d' -x Makefile.dep -x '*.log' -x tags a/game/src/agent_bridge.cpp b/game/src/agent_bridge.cpp
+--- a/game/src/agent_bridge.cpp
++++ b/game/src/agent_bridge.cpp
+@@ -0,0 +1,321 @@
++// M2_FEATURE agent-bridge
++//
++// A deliberately local control surface for benchmark characters. Requests and
++// responses cross a private volume as tiny files; there is no listening socket
++// and the feature is inert unless both environment variables are configured.
++// This bridge is deliberately read-only. Gameplay mutations must originate in
++// a connected client and pass through CInputMain.
++
++#include "stdafx.h"
++#include "utils.h"
++#include "agent_bridge.h"
++#include "char.h"
++#include "char_manager.h"
++#include "config.h"
++#include "entity.h"
++#include "item.h"
++
++#include <dirent.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <sys/types.h>
++#include <unistd.h>
++
++#include <fstream>
++#include <sstream>
++
++
++namespace
++{
++bool s_initialized = false;
++bool s_enabled = false;
++std::string s_root;
++std::string s_requests;
++std::string s_responses;
++std::string s_prefix;
++
++bool ends_with(const std::string &value, const char *suffix)
++{
++    const size_t suffix_len = strlen(suffix);
++    return value.size() >= suffix_len &&
++        value.compare(value.size() - suffix_len, suffix_len, suffix) == 0;
++}
++
++bool safe_id(const std::string &value)
++{
++    if (value.empty() || value.size() > 64)
++        return false;
++    for (size_t i = 0; i < value.size(); ++i)
++    {
++        const unsigned char c = static_cast<unsigned char>(value[i]);
++        if (!(isalnum(c) || c == '-' || c == '_'))
++            return false;
++    }
++    return true;
++}
++
++std::string json_string(const char *value)
++{
++    std::ostringstream out;
++    out << '"';
++    const unsigned char *p = reinterpret_cast<const unsigned char *>(value ? value : "");
++    for (; *p; ++p)
++    {
++        switch (*p)
++        {
++            case '"': out << "\\\""; break;
++            case '\\': out << "\\\\"; break;
++            case '\b': out << "\\b"; break;
++            case '\f': out << "\\f"; break;
++            case '\n': out << "\\n"; break;
++            case '\r': out << "\\r"; break;
++            case '\t': out << "\\t"; break;
++            default:
++                if (*p < 0x20 || *p > 0x7e)
++                {
++                    static const char hex[] = "0123456789abcdef";
++                    out << "\\u00" << hex[*p >> 4] << hex[*p & 15];
++                }
++                else
++                    out << static_cast<char>(*p);
++        }
++    }
++    out << '"';
++    return out.str();
++}
++
++std::vector<std::string> split_tabs(const std::string &line)
++{
++    std::vector<std::string> fields;
++    size_t begin = 0;
++    while (true)
++    {
++        const size_t tab = line.find('\t', begin);
++        fields.push_back(line.substr(begin, tab == std::string::npos ? tab : tab - begin));
++        if (tab == std::string::npos)
++            return fields;
++        begin = tab + 1;
++    }
++}
++
++
++const char *entity_kind(LPCHARACTER ch)
++{
++    if (ch->IsPC()) return "player";
++    if (ch->IsStone()) return "stone";
++    if (ch->IsMonster()) return "monster";
++    if (ch->IsNPC()) return "npc";
++    return "character";
++}
++
++std::string state_json(LPCHARACTER ch, const char *action, bool accepted)
++{
++    std::ostringstream out;
++    out << "{\"ok\":true,\"core_port\":" << mother_port
++        << ",\"action\":{\"name\":" << json_string(action)
++        << ",\"accepted\":" << (accepted ? "true" : "false") << "}"
++        << ",\"player\":{\"vid\":" << static_cast<DWORD>(ch->GetVID())
++        << ",\"pid\":" << ch->GetPlayerID()
++        << ",\"name\":" << json_string(ch->GetName())
++        << ",\"level\":" << ch->GetLevel()
++        << ",\"exp\":" << ch->GetExp()
++        << ",\"next_exp\":" << ch->GetNextExp()
++        << ",\"hp\":" << ch->GetHP()
++        << ",\"max_hp\":" << ch->GetMaxHP()
++        << ",\"sp\":" << ch->GetSP()
++        << ",\"max_sp\":" << ch->GetMaxSP()
++        << ",\"gold\":" << ch->GetGold()
++        << ",\"map_index\":" << ch->GetMapIndex()
++        << ",\"x\":" << ch->GetX()
++        << ",\"y\":" << ch->GetY()
++        << ",\"rotation\":" << ch->GetRotation()
++        << ",\"dead\":" << ((ch->IsDead() || ch->GetHP() <= 0) ? "true" : "false") << "}";
++
++    out << ",\"entities\":[";
++    bool first = true;
++    const CEntity::ENTITY_MAP &view = ch->GetViewMap();
++    for (CEntity::ENTITY_MAP::const_iterator it = view.begin(); it != view.end(); ++it)
++    {
++        LPENTITY entity = it->first;
++        if (!entity || !entity->IsType(ENTITY_CHARACTER))
++            continue;
++        LPCHARACTER target = static_cast<LPCHARACTER>(entity);
++        if (!first) out << ',';
++        first = false;
++        out << "{\"vid\":" << static_cast<DWORD>(target->GetVID())
++            << ",\"name\":" << json_string(target->GetName())
++            << ",\"kind\":" << json_string(entity_kind(target))
++            << ",\"race\":" << target->GetRaceNum()
++            << ",\"level\":" << target->GetLevel()
++            << ",\"hp\":" << target->GetHP()
++            << ",\"max_hp\":" << target->GetMaxHP()
++            << ",\"x\":" << target->GetX()
++            << ",\"y\":" << target->GetY()
++            << ",\"distance\":" << DISTANCE_APPROX(ch->GetX() - target->GetX(), ch->GetY() - target->GetY())
++            << ",\"dead\":" << (target->IsDead() ? "true" : "false") << '}';
++    }
++    out << ']';
++
++    out << ",\"ground_items\":[";
++    first = true;
++    for (CEntity::ENTITY_MAP::const_iterator it = view.begin(); it != view.end(); ++it)
++    {
++        LPENTITY entity = it->first;
++        if (!entity || !entity->IsType(ENTITY_ITEM))
++            continue;
++        LPITEM item = static_cast<LPITEM>(entity);
++        if (!first) out << ',';
++        first = false;
++        out << "{\"vid\":" << item->GetVID()
++            << ",\"vnum\":" << item->GetVnum()
++            << ",\"count\":" << item->GetCount()
++            << ",\"name\":" << json_string(item->GetName())
++            << ",\"x\":" << item->GetX()
++            << ",\"y\":" << item->GetY()
++            << ",\"distance\":" << DISTANCE_APPROX(ch->GetX() - item->GetX(), ch->GetY() - item->GetY()) << '}';
++    }
++    out << ']';
++
++    out << ",\"inventory\":[";
++    first = true;
++    for (int slot = 0; slot < INVENTORY_MAX_NUM; ++slot)
++    {
++        LPITEM item = ch->GetInventoryItem(slot);
++        if (!item)
++            continue;
++        if (!first) out << ',';
++        first = false;
++        out << "{\"slot\":" << slot
++            << ",\"vnum\":" << item->GetVnum()
++            << ",\"count\":" << item->GetCount()
++            << ",\"name\":" << json_string(item->GetName()) << '}';
++    }
++    out << "]}";
++    return out.str();
++}
++
++std::string error_json(const char *code, const char *message)
++{
++    std::ostringstream out;
++    out << "{\"ok\":false,\"error\":{\"code\":" << json_string(code)
++        << ",\"message\":" << json_string(message) << "}}";
++    return out.str();
++}
++
++void write_response(const std::string &id, const std::string &body)
++{
++    const std::string final_path = s_responses + "/" + id + ".json";
++    std::ostringstream temporary_name;
++    temporary_name << s_responses << "/." << id << "." << mother_port << ".tmp";
++    const std::string temporary_path = temporary_name.str();
++    {
++        std::ofstream output(temporary_path.c_str(), std::ios::out | std::ios::trunc | std::ios::binary);
++        if (!output)
++        {
++            sys_err("AGENT_BRIDGE cannot write %s", temporary_path.c_str());
++            return;
++        }
++        output << body << '\n';
++        output.flush();
++        if (!output)
++        {
++            sys_err("AGENT_BRIDGE short write %s", temporary_path.c_str());
++            unlink(temporary_path.c_str());
++            return;
++        }
++    }
++    chmod(temporary_path.c_str(), 0660);
++    if (rename(temporary_path.c_str(), final_path.c_str()) != 0)
++    {
++        sys_err("AGENT_BRIDGE rename %s: %s", final_path.c_str(), strerror(errno));
++        unlink(temporary_path.c_str());
++    }
++}
++
++
++std::string execute(LPCHARACTER ch, const std::vector<std::string> &fields)
++{
++    if (fields.size() == 3 && fields[2] == "state")
++        return state_json(ch, "state", true);
++    return error_json("read_only", "the agent bridge exposes state only");
++}
++
++void initialize()
++{
++    s_initialized = true;
++    const char *root = getenv("M2_AGENT_BRIDGE_DIR");
++    const char *prefix = getenv("M2_AGENT_CHARACTER_PREFIX");
++    if (!root || !*root || !prefix || !*prefix)
++        return;
++    s_root = root;
++    s_prefix = prefix;
++    s_requests = s_root + "/requests";
++    s_responses = s_root + "/responses";
++    if ((mkdir(s_root.c_str(), 0770) != 0 && errno != EEXIST) ||
++        (mkdir(s_requests.c_str(), 0770) != 0 && errno != EEXIST) ||
++        (mkdir(s_responses.c_str(), 0770) != 0 && errno != EEXIST))
++    {
++        sys_err("AGENT_BRIDGE cannot create spool %s: %s", s_root.c_str(), strerror(errno));
++        return;
++    }
++    chmod(s_requests.c_str(), 02770);
++    chmod(s_responses.c_str(), 02770);
++    s_enabled = true;
++    sys_log(0, "AGENT_BRIDGE enabled core=%u prefix=%s spool=%s", mother_port, s_prefix.c_str(), s_root.c_str());
++}
++
++void process_request(const std::string &name)
++{
++    const std::string path = s_requests + "/" + name;
++    std::ifstream input(path.c_str(), std::ios::in | std::ios::binary);
++    if (!input)
++        return;
++    std::string line;
++    std::getline(input, line);
++    if (line.size() > 4096)
++        return;
++    const std::vector<std::string> fields = split_tabs(line);
++    if (fields.size() < 3 || !safe_id(fields[0]))
++        return;
++    const std::string &id = fields[0];
++    const std::string &character = fields[1];
++    if (character.compare(0, s_prefix.size(), s_prefix) != 0)
++    {
++        write_response(id, error_json("character_forbidden", "character is outside the configured agent namespace"));
++        unlink(path.c_str());
++        return;
++    }
++    LPCHARACTER ch = CHARACTER_MANAGER::instance().FindPC(character.c_str());
++    if (!ch || !ch->GetDesc())
++        return;
++    write_response(id, execute(ch, fields));
++    unlink(path.c_str());
++}
++}
++
++void agent_bridge_update()
++{
++    if (!s_initialized)
++        initialize();
++    if (!s_enabled || g_bAuthServer)
++        return;
++
++    DIR *directory = opendir(s_requests.c_str());
++    if (!directory)
++        return;
++    int handled = 0;
++    for (dirent *entry = readdir(directory); entry && handled < 16; entry = readdir(directory))
++    {
++        const std::string name(entry->d_name);
++        if (name.empty() || name[0] == '.' || !ends_with(name, ".req"))
++            continue;
++        process_request(name);
++        ++handled;
++    }
++    closedir(directory);
++}
+diff -ruN -x '*.o' -x '*.a' -x '*.d' -x Makefile.dep -x '*.log' -x tags a/game/src/agent_bridge.h b/game/src/agent_bridge.h
+--- a/game/src/agent_bridge.h
++++ b/game/src/agent_bridge.h
+@@ -0,0 +1,9 @@
++#ifndef __INC_METIN_II_GAME_AGENT_BRIDGE_H__
++#define __INC_METIN_II_GAME_AGENT_BRIDGE_H__
++
++// M2_FEATURE agent-bridge
++// Poll the local, private request spool once from the game heartbeat. The bridge
++// is disabled unless M2_AGENT_BRIDGE_DIR and M2_AGENT_CHARACTER_PREFIX are set.
++void agent_bridge_update();
++
++#endif
 diff -ruN -x '*.o' -x '*.a' -x '*.d' -x Makefile.dep -x '*.log' -x tags a/game/src/arena.cpp b/game/src/arena.cpp
 --- a/game/src/arena.cpp
 +++ b/game/src/arena.cpp
@@ -1194,10 +1542,38 @@ diff -ruN -x '*.o' -x '*.a' -x '*.d' -x Makefile.dep -x '*.log' -x tags a/game/s
  	{
  		sys_log(0, "PORT_SECURITY: new p2p connection from [%s] to [%s] fd: %d BLOCKED", host, g_szPublicIP, m_sock);
  		SetPhase(PHASE_CLOSE);
+diff -ruN -x '*.o' -x '*.a' -x '*.d' -x Makefile.dep -x '*.log' -x tags a/game/src/entity.h b/game/src/entity.h
+--- a/game/src/entity.h
++++ b/game/src/entity.h
+@@ -31,6 +31,7 @@
+ 		void			ViewReencode();	// 주위 Entity에 패킷을 다시 보낸다.
+ 
+ 		int				GetViewAge() const	{ return m_iViewAge;	}
++		const ENTITY_MAP & GetViewMap() const { return m_map_view; }
+ 
+ 		long			GetX() const		{ return m_pos.x; }
+ 		long			GetY() const		{ return m_pos.y; }
 diff -ruN -x '*.o' -x '*.a' -x '*.d' -x Makefile.dep -x '*.log' -x tags a/game/src/main.cpp b/game/src/main.cpp
 --- a/game/src/main.cpp
 +++ b/game/src/main.cpp
-@@ -715,6 +715,38 @@
+@@ -1,6 +1,7 @@
+ #include "stdafx.h"
+ #include "constants.h"
+ #include "config.h"
++#include "agent_bridge.h"
+ #include "event.h"
+ #include "minilzo.h"
+ #include "packet.h"
+@@ -245,6 +246,8 @@
+ 	num_events_called += event_process(pulse);
+ 	s_dwProfiler[PROF_EVENT] += (get_dword_time() - t);
+ 
++	agent_bridge_update();
++
+ 	t = get_dword_time();
+ 
+ 	// 1초마다
+@@ -715,6 +718,38 @@
  	}
  #endif
  
@@ -1236,7 +1612,7 @@ diff -ruN -x '*.o' -x '*.a' -x '*.d' -x Makefile.dep -x '*.log' -x tags a/game/s
  	while ((ch = getopt(argc, argv, "npverltI")) != -1)
  	{
  		char* ep = NULL;
-@@ -722,15 +754,48 @@
+@@ -722,15 +757,48 @@
  		switch (ch)
  		{
  			case 'I': // IP
@@ -1285,7 +1661,7 @@ diff -ruN -x '*.o' -x '*.a' -x '*.d' -x Makefile.dep -x '*.log' -x tags a/game/s
  				mother_port = strtol(argv[optind], &ep, 10);
  
  				if (mother_port <= 1024)
-@@ -743,16 +808,31 @@
+@@ -743,16 +811,31 @@
  
  				optind++;
  				optreset = 1;
@@ -1317,7 +1693,7 @@ diff -ruN -x '*.o' -x '*.a' -x '*.d' -x Makefile.dep -x '*.log' -x tags a/game/s
  				}
  				break;
  
-@@ -762,7 +842,9 @@
+@@ -762,7 +845,9 @@
  					if (optind < argc)
  					{
  						st_localeServiceName = argv[optind++];
@@ -1327,7 +1703,7 @@ diff -ruN -x '*.o' -x '*.a' -x '*.d' -x Makefile.dep -x '*.log' -x tags a/game/s
  					}
  				}
  				break;
-@@ -816,6 +898,50 @@
+@@ -816,6 +901,50 @@
  	
  	main_fdw = fdwatch_new(4096);
  
@@ -1378,7 +1754,7 @@ diff -ruN -x '*.o' -x '*.a' -x '*.d' -x Makefile.dep -x '*.log' -x tags a/game/s
  	if ((tcp_socket = socket_tcp_bind(g_szPublicIP, mother_port)) == INVALID_SOCKET)
  	{
  		perror("socket_tcp_bind: tcp_socket");
-@@ -838,6 +964,7 @@
+@@ -838,6 +967,7 @@
  		perror("socket_tcp_bind: p2p_socket");
  		return 0;
  	}

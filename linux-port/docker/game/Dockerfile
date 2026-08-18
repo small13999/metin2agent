@@ -66,6 +66,12 @@ FROM deps AS builder
 ARG MAKE_JOBS=
 ARG STRIP_BINARIES=1
 
+# makedepend comes from xutils-dev. Install it before copying the frequently
+# edited server tree so source-only rebuilds do not repeat network package I/O.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends xutils-dev \
+ && rm -rf /var/lib/apt/lists/*
+
 COPY src/server /src/server
 WORKDIR /src/server
 
@@ -108,9 +114,6 @@ ENV M2_MAKEVARS="M2_EXTERN_LINUX=/opt/m2extern EXTERN_DIR=/opt/m2extern"
 #
 # liblua is built without -j: it is a recursive make over include/, src/ and
 # src/lib/ with no inter-directory ordering declared, and has no dep target.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends xutils-dev \
- && rm -rf /var/lib/apt/lists/*
 
 RUN set -eux; \
     J="${MAKE_JOBS:-$(nproc)}"; \
@@ -152,12 +155,22 @@ RUN set -eux; \
     make -C game/src install GAMEDIR=/out ${M2_MAKEVARS}; \
     make -C db/src   -j"$J" ${M2_MAKEVARS} DBDIR=/out
 
+# The native client reuses the exact server cipher and sequence table. Keep it
+# after the expensive core build so API-only changes preserve that build cache.
+COPY agent-client/m2_headless_client.cpp /build/agent-client/m2_headless_client.cpp
+RUN g++ -m32 -std=c++23 -O2 \
+      -I/src/server/game/src -I/src/server/common -I"${M2_EXTERN}/include" \
+      /build/agent-client/m2_headless_client.cpp \
+      /src/server/game/src/cipher.cpp /src/server/game/src/sequence.cpp \
+      "${M2_EXTERN}/lib/libcryptopp.a" -pthread \
+      -o /out/m2-headless-client
+
 # Both binaries must be 32-bit, and sizeof(time_t) must still be 4 -- a 64-bit
 # time_t under -m32 silently changes the size of packed wire and DB structs.
 # _TIME_BITS is checked rather than assumed because it can be injected from a
 # CFLAGS override as easily as from a Makefile edit.
 RUN set -eux; \
-    for b in /out/game /out/db; do \
+    for b in /out/game /out/db /out/m2-headless-client; do \
       file -b "$b" | grep -q 'ELF 32-bit LSB .* Intel 80386' \
         || { echo "FATAL: $b is not a 32-bit i386 ELF"; file "$b"; exit 1; }; \
     done; \
@@ -165,7 +178,7 @@ RUN set -eux; \
       echo "FATAL: _TIME_BITS=64 leaked into the build"; exit 1; \
     fi; \
     echo "unstripped: $(du -sh /out | cut -f1)"; \
-    if [ "${STRIP_BINARIES}" = "1" ]; then strip --strip-unneeded /out/game /out/db; fi; \
+    if [ "${STRIP_BINARIES}" = "1" ]; then strip --strip-unneeded /out/game /out/db /out/m2-headless-client; fi; \
     echo "delivered:  $(du -sh /out | cut -f1)"; \
     ls -la /out
 
@@ -412,6 +425,7 @@ RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh /usr/local/bin/m2-* /usr/local
  && chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/m2-* /usr/local/bin/m2ctl \
  && chmod 0755 /opt/metin2/share/bin/game /opt/metin2/share/bin/db \
  && if [ -f /opt/metin2/rates/pack.sh ]; then sed -i 's/\r$//' /opt/metin2/rates/pack.sh; fi
+COPY --from=builder /out/m2-headless-client /usr/local/bin/m2-headless-client
 
 # ---- mutable half: everything the cores write lives here, and only here.
 #      Declared as a VOLUME so an operator who forgets the compose file still

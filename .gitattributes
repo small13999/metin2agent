@@ -13,9 +13,10 @@
 # So: normalise to LF on commit AND on checkout, on every platform.
 * text=auto eol=lf
 
-# The port patch must survive byte for byte -- `patch` counts characters, and a
-# rewritten line ending makes every hunk fail to apply.
-*.patch -text
+# Port patches must survive byte for byte. Unified diff requires a space on
+# blank context lines, and the upstream tree also contains mixed indentation,
+# so those bytes are not worktree whitespace errors.
+*.patch -text -whitespace
 
 # Binary, never transform.
 *.png binary

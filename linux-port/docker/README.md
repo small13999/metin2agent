@@ -414,6 +414,82 @@ a game server, a browser or a client build.
 
 ---
 
+## Structured agent MCP
+
+The optional `agent-mcp` profile is a transitional headless client-protocol
+control path. It uses the real Metin2 TCP protocol for session lifecycle and
+gameplay actions, plus a narrow read-only in-core bridge for structured audit
+state. It does not inspect screenshots, download client assets, expose the
+database, or open an admin socket.
+
+The lifecycle is deliberately small:
+
+```text
+m2Client.create(login, password)        -> authenticate and list characters
+m2Client.listCharacters()               -> return the current account's characters
+m2Client.loginWithCharacter(name)       -> select, enter, and remain online
+m2Client.close()                         -> disconnect
+```
+
+The matching MCP tools are `metin_client_create`, `metin_list_characters`,
+`metin_login_with_character` and `metin_client_close`. `create` performs the
+server handshake, Crypto++ key agreement, packet-sequence validation, auth
+login and channel login. `loginWithCharacter` follows the character's
+advertised core port, supplies the pinned client version, enters the world and
+keeps answering server pings. Credentials live only in that MCP process and
+never enter the shared control spool.
+
+Once `loginWithCharacter` returns `ready: true`, these gameplay tools operate
+on the same online character:
+
+- `metin_state`: authoritative level, experience, HP/SP, position, map,
+  currency, occupied inventory slots, ground items and visible entities;
+- `metin_move_to`, `metin_attack`, `metin_pickup`, `metin_use_item`,
+  `metin_revive` and `metin_stop`.
+
+State-changing tools now emit client packets through the encrypted headless
+session: movement, target/attack animation, basic attack, pickup, item use,
+restart-here, and stop. They therefore enter through `CInputMain`, including its
+normal movement fanout and server checks. The game-core bridge rejects every
+command except `state`.
+
+This transport remains `client-protocol-unverified`, not a strict benchmark
+transport. Structured state still comes from read-only server audit telemetry,
+and the attack CRC pieces are placeholders because this server assembles but
+does not enforce them. A reference-client packet comparison and second-client
+visual check are required before changing the classification to verified.
+
+It is disabled by default. For a benchmark-only installation, set:
+
+```ini
+M2_AGENT_BRIDGE_DIR=/opt/m2agent
+M2_AGENT_CHARACTER_PREFIX=M2B
+```
+
+Then rebuild and restart `game`. The prefix restricts which characters may use
+the read-only audit bridge; gameplay packets themselves belong to the
+authenticated, selected client character. The MCP container has no published
+port and no database credentials. Its only network use is the encrypted client
+connection to `game`; bounded read-only bridge requests and responses cross the
+private `agent-spool` volume.
+
+Run the MCP server over stdio:
+
+```sh
+docker compose --profile agent build agent-mcp
+docker compose --profile agent run --rm -T agent-mcp
+```
+
+It is a dual-era MCP server: current `2026-07-28` clients use
+`server/discover`, while legacy clients through `2025-11-25` use `initialize`.
+Both support `ping`, `tools/list` and `tools/call`.
+
+Current limits are explicit: one headless game session per MCP stdio process;
+one configured channel entry point; existing accounts and characters only; no
+character creation/deletion, quest-dialog, shop, or general chat tools; no
+client-derived world model yet; and only the structured state/action primitives
+above. These are missing APIs, not a screenshot or browser dependency.
+
 ## Troubleshooting
 
 ### Playing in the browser does not work
@@ -682,8 +758,8 @@ Everything below is background. You do not need it to run a server.
 
 ## What the services are
 
-Three that run, and three that do not: `client-builder`, `updater` and
-`wsbridge` are each in a compose profile and are started only on purpose.
+Three services run continuously. Four tools/profiles do not:
+`client-builder`, `updater`, `wsbridge` and `agent-mcp` start only on purpose.
 
 ```
                     internet
@@ -780,6 +856,7 @@ enough to set ownership on the state volume.
 | `panel-conf` | `/usr/local/etc` | `m2panel.conf` | Admin password hash, per-install salt, Flask session secret. Generated once; regenerating it would log everyone out. |
 | `panel-data` | `/usr/local/m2panel` | `client.zip`, `downloads.db` | The client is ~1.2 GB and is built (or uploaded) by the operator; the download quota must survive restarts. |
 | `rates-spool` | `/opt/m2spool` (both) | one request file, one status file | The only thing the panel and the game share. See [Server rates](#server-rates-across-two-containers). |
+| `agent-spool` | `/opt/m2agent` (game and MCP) | bounded local requests and responses | Private transport for structured agent tools; no credentials or player data persist here. |
 | `client-cache` | `/var/cache/m2client` | the downloaded server-file archive, the built client, the build log | ~3 GB that can all be fetched again — but fetching it again means another 1.4 GB through somebody else's MEGA share. Only `client-builder` mounts it, and only while you are running it. |
 
 The static game data (maps, item and mob tables, quests, translations) is **in
