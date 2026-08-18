@@ -6,8 +6,9 @@
 
 #include "stdafx.h"
 #include "cipher.h"
+#include "tables.h"
+#include "packet.h"
 #include "sequence.h"
-
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <poll.h>
@@ -34,170 +35,27 @@
 
 namespace
 {
-constexpr uint8_t HEADER_CG_ATTACK = 2;
-constexpr uint8_t HEADER_CG_CHAT = 3;
-constexpr uint8_t HEADER_CG_CHARACTER_SELECT = 6;
-constexpr uint8_t HEADER_CG_MOVE = 7;
-constexpr uint8_t HEADER_CG_ENTERGAME = 10;
-constexpr uint8_t HEADER_CG_ITEM_USE = 11;
-constexpr uint8_t HEADER_CG_ITEM_PICKUP = 15;
-constexpr uint8_t HEADER_CG_TARGET = 61;
-constexpr uint8_t HEADER_CG_LOGIN2 = 109;
-constexpr uint8_t HEADER_CG_LOGIN3 = 111;
-constexpr uint8_t HEADER_CG_CLIENT_VERSION2 = 0xf1;
-constexpr uint8_t HEADER_CG_PONG = 0xfe;
-constexpr uint8_t HEADER_CG_KEY_AGREEMENT = 0xfb;
-
-constexpr uint8_t FUNC_WAIT = 0;
-constexpr uint8_t FUNC_MOVE = 1;
-constexpr uint8_t FUNC_ATTACK = 2;
-constexpr uint8_t CHAT_TYPE_TALKING = 0;
-constexpr uint8_t INVENTORY_WINDOW = 1;
-constexpr uint16_t INVENTORY_SLOT_COUNT = 90;
 constexpr double MAX_CLIENT_MOVE_DISTANCE = 2500.0;
-constexpr uint8_t HEADER_GC_LOGIN_SUCCESS_NEWSLOT = 32;
-constexpr uint8_t HEADER_GC_PING = 44;
-constexpr uint8_t HEADER_GC_EMPIRE = 90;
-constexpr uint8_t HEADER_GC_AUTH_SUCCESS = 150;
-constexpr uint8_t HEADER_GC_KEY_AGREEMENT_COMPLETED = 0xfa;
-constexpr uint8_t HEADER_GC_KEY_AGREEMENT = 0xfb;
-constexpr uint8_t HEADER_GC_PHASE = 0xfd;
-constexpr uint8_t HEADER_GC_HANDSHAKE = 0xff;
-constexpr uint8_t HEADER_GC_LOGIN_FAILURE = 7;
+constexpr uint16_t INVENTORY_SLOT_COUNT = INVENTORY_MAX_NUM;
+constexpr size_t LOGIN_LEN = LOGIN_MAX_LEN + 1;
+constexpr size_t PASSWORD_LEN = PASSWD_MAX_LEN + 1;
+constexpr size_t CHARACTER_LEN = CHARACTER_NAME_MAX_LEN + 1;
+constexpr size_t PLAYER_COUNT = PLAYER_PER_ACCOUNT;
 
-constexpr uint8_t PHASE_LOGIN = 2;
-constexpr uint8_t PHASE_SELECT = 3;
-constexpr uint8_t PHASE_LOADING = 4;
-constexpr uint8_t PHASE_AUTH = 10;
-
-constexpr size_t LOGIN_LEN = 31;
-constexpr size_t PASSWORD_LEN = 17;
-constexpr size_t CHARACTER_LEN = 25;
-constexpr size_t GUILD_LEN = 13;
-constexpr size_t PLAYER_COUNT = 4;
-
-#pragma pack(push, 1)
-struct HandshakePacket
-{
-    uint8_t header;
-    uint32_t handshake;
-    uint32_t time;
-    int32_t delta;
-};
-
-struct AttackPacket
-{
-    uint8_t header;
-    uint8_t type;
-    uint32_t vid;
-    uint8_t process_crc_piece;
-    uint8_t file_crc_piece;
-};
-
-struct MovePacket
-{
-    uint8_t header;
-    uint8_t function;
-    uint8_t argument;
-    uint8_t rotation;
-    int32_t x;
-    int32_t y;
-    uint32_t time;
-};
-
-struct TargetPacket
-{
-    uint8_t header;
-    uint32_t vid;
-};
-
-struct ItemPickupPacket
-{
-    uint8_t header;
-    uint32_t vid;
-};
-
-struct ItemPosition
-{
-    uint8_t window;
-    uint16_t cell;
-};
-
-struct ItemUsePacket
-{
-    uint8_t header;
-    ItemPosition position;
-};
-
-struct ChatPacket
-{
-    uint8_t header;
-    uint16_t size;
-    uint8_t type;
-};
-struct KeyAgreementPacket
-{
-    uint8_t header;
-    uint16_t agreed_length;
-    uint16_t data_length;
-    uint8_t data[256];
-};
-
-struct Login3Packet
-{
-    uint8_t header;
-    char login[LOGIN_LEN];
-    char password[PASSWORD_LEN];
-    uint32_t client_key[4];
-};
-
-struct Login2Packet
-{
-    uint8_t header;
-    char login[LOGIN_LEN];
-    uint32_t login_key;
-    uint32_t client_key[4];
-};
-
-struct ClientVersionPacket
-{
-    uint8_t header;
-    char filename[33];
-    char timestamp[33];
-};
-
-struct SimplePlayerPacket
-{
-    uint32_t id;
-    char name[CHARACTER_LEN];
-    uint8_t job;
-    uint8_t level;
-    uint32_t play_minutes;
-    uint8_t st;
-    uint8_t ht;
-    uint8_t dx;
-    uint8_t iq;
-    uint16_t main_part;
-    uint8_t change_name;
-    uint16_t hair_part;
-    uint8_t dummy[4];
-    int32_t x;
-    int32_t y;
-    int32_t address;
-    uint16_t port;
-    uint8_t skill_group;
-};
-
-struct LoginSuccessPacket
-{
-    uint8_t header;
-    SimplePlayerPacket players[PLAYER_COUNT];
-    uint32_t guild_id[PLAYER_COUNT];
-    char guild_name[PLAYER_COUNT][GUILD_LEN];
-    uint32_t handle;
-    uint32_t random_key;
-};
-#pragma pack(pop)
+using HandshakePacket = TPacketGCHandshake;
+using AttackPacket = TPacketCGAttack;
+using MovePacket = TPacketCGMove;
+using TargetPacket = TPacketCGTarget;
+using ItemPickupPacket = TPacketCGItemPickup;
+using ItemPosition = TItemPos;
+using ItemUsePacket = TPacketCGItemUse;
+using ChatPacket = TPacketCGChat;
+using KeyAgreementPacket = TPacketKeyAgreement;
+using Login3Packet = TPacketCGLogin3;
+using Login2Packet = TPacketCGLogin2;
+using ClientVersionPacket = TPacketCGClientVersion2;
+using SimplePlayerPacket = TSimplePlayer;
+using LoginSuccessPacket = TPacketGCLoginSuccess;
 
 static_assert(sizeof(HandshakePacket) == 13, "handshake wire size");
 static_assert(sizeof(KeyAgreementPacket) == 261, "key agreement wire size");
@@ -213,7 +71,6 @@ static_assert(sizeof(ItemPickupPacket) == 5, "item pickup wire size");
 static_assert(sizeof(ItemPosition) == 3, "item position wire size");
 static_assert(sizeof(ItemUsePacket) == 4, "item use wire size");
 static_assert(sizeof(ChatPacket) == 4, "chat wire size");
-
 class ClientError : public std::runtime_error
 {
 public:
@@ -425,43 +282,43 @@ private:
             if (header == HEADER_GC_HANDSHAKE)
             {
                 HandshakePacket handshake{};
-                handshake.header = header;
+                handshake.bHeader = header;
                 receive_all(reinterpret_cast<uint8_t *>(&handshake) + 1, sizeof(handshake) - 1);
                 local_time_base_ = monotonic_time();
-                server_time_base_ = handshake.time + static_cast<uint32_t>(handshake.delta);
+                server_time_base_ = handshake.dwTime + static_cast<uint32_t>(handshake.lDelta);
                 server_time_ready_ = true;
-                handshake.time += static_cast<uint32_t>(handshake.delta) * 2u;
-                handshake.delta = 0;
+                handshake.dwTime += static_cast<uint32_t>(handshake.lDelta) * 2u;
+                handshake.lDelta = 0;
                 send_all(&handshake, sizeof(handshake));
                 continue;
             }
             if (header == HEADER_GC_KEY_AGREEMENT)
             {
-                server_key.header = header;
+                server_key.bHeader = header;
                 receive_all(reinterpret_cast<uint8_t *>(&server_key) + 1, sizeof(server_key) - 1);
                 have_key = true;
                 break;
             }
             throw ClientError("unexpected packet during Metin2 handshake");
         }
-        if (!have_key || server_key.data_length > sizeof(server_key.data))
+        if (!have_key || server_key.wDataLength > sizeof(server_key.data))
             throw ClientError("Metin2 key agreement did not start");
 
         KeyAgreementPacket client_key{};
-        client_key.header = HEADER_CG_KEY_AGREEMENT;
+        client_key.bHeader = HEADER_CG_KEY_AGREEMENT;
         size_t data_length = sizeof(client_key.data);
         const size_t agreed_length = cipher_.Prepare(client_key.data, &data_length);
         if (!agreed_length || agreed_length > UINT16_MAX || data_length > UINT16_MAX)
             throw ClientError("could not prepare Metin2 key agreement");
-        client_key.agreed_length = static_cast<uint16_t>(agreed_length);
-        client_key.data_length = static_cast<uint16_t>(data_length);
+        client_key.wAgreedLength = static_cast<uint16_t>(agreed_length);
+        client_key.wDataLength = static_cast<uint16_t>(data_length);
         send_all(&client_key, sizeof(client_key));
 
         uint8_t completion[4]{};
         receive_all(completion, sizeof(completion));
         if (completion[0] != HEADER_GC_KEY_AGREEMENT_COMPLETED)
             throw ClientError("Metin2 key agreement completion was missing");
-        if (!cipher_.Activate(true, server_key.agreed_length, server_key.data, server_key.data_length))
+        if (!cipher_.Activate(true, server_key.wAgreedLength, server_key.data, server_key.wDataLength))
             throw ClientError("Metin2 key agreement failed");
         encrypted_ = true;
 
@@ -554,8 +411,8 @@ public:
         Login3Packet request{};
         request.header = HEADER_CG_LOGIN3;
         std::memcpy(request.login, login.data(), login.size());
-        std::memcpy(request.password, password.data(), password.size());
-        std::memcpy(request.client_key, client_key_, sizeof(client_key_));
+        std::memcpy(request.passwd, password.data(), password.size());
+        std::memcpy(request.adwClientKey, client_key_, sizeof(client_key_));
         auth.send_encrypted(&request, sizeof(request));
         login_key_ = read_auth_result(auth);
         auth.close();
@@ -666,8 +523,8 @@ public:
             throw ClientError("inventory slot is unavailable");
         ItemUsePacket packet{};
         packet.header = HEADER_CG_ITEM_USE;
-        packet.position.window = INVENTORY_WINDOW;
-        packet.position.cell = static_cast<uint16_t>(slot);
+        packet.Cell.window_type = INVENTORY;
+        packet.Cell.cell = static_cast<uint16_t>(slot);
         game_->send_encrypted(&packet, sizeof(packet));
         return action_json("use_item");
     }
@@ -799,8 +656,8 @@ private:
         Login2Packet request{};
         request.header = HEADER_CG_LOGIN2;
         std::memcpy(request.login, login_.data(), login_.size());
-        request.login_key = login_key_;
-        std::memcpy(request.client_key, client_key_, sizeof(client_key_));
+        request.dwLoginKey = login_key_;
+        std::memcpy(request.adwClientKey, client_key_, sizeof(client_key_));
         game_->send_encrypted(&request, sizeof(request));
         read_character_list();
     }
@@ -834,8 +691,8 @@ private:
             throw ClientError("game server did not enter character selection");
 
         LoginSuccessPacket response{};
-        response.header = read_header_skipping_ping();
-        if (response.header != HEADER_GC_LOGIN_SUCCESS_NEWSLOT)
+        response.bHeader = read_header_skipping_ping();
+        if (response.bHeader != HEADER_GC_LOGIN_SUCCESS_NEWSLOT)
             throw ClientError("game server did not return a character list");
         const std::vector<uint8_t> remainder = game_->receive_encrypted(sizeof(response) - 1);
         std::memcpy(reinterpret_cast<uint8_t *>(&response) + 1, remainder.data(), remainder.size());
@@ -846,14 +703,14 @@ private:
             const SimplePlayerPacket &player = response.players[index];
             characters_.push_back(Character{
                 index,
-                player.id,
-                fixed_string(player.name, sizeof(player.name)),
-                player.job,
-                player.level,
-                player.play_minutes,
+                player.dwID,
+                fixed_string(player.szName, sizeof(player.szName)),
+                player.byJob,
+                player.byLevel,
+                player.dwPlayMinutes,
                 player.x,
                 player.y,
-                player.port,
+                player.wPort,
                 player.skill_group,
             });
         }

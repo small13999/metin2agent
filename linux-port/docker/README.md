@@ -459,6 +459,13 @@ and the attack CRC pieces are placeholders because this server assembles but
 does not enforce them. A reference-client packet comparison and second-client
 visual check are required before changing the classification to verified.
 
+The game image also builds `/usr/local/bin/m2-protocol-manifest` and places its
+current output at `/opt/metin2/protocol-manifest.json`. The manifest is compiled
+from the exact server `packet.h` and currently covers the lifecycle and gameplay
+packets used by the headless client, including struct sizes, wire sizes,
+sequence requirements, and field offsets. It is a compatibility baseline, not
+yet a complete client/server packet registry.
+
 It is disabled by default. For a benchmark-only installation, set:
 
 ```ini

@@ -7,10 +7,17 @@
 #              build-deps-40250.sh.  Depends only on that script and on the
 #              shipped tarballs under extern/, so editing the server source
 #              never re-runs it.
-#     builder  the eight server modules, compiled and linked.  Produces
-#              exactly two files: game and db.
+#
+#  Three stages:
+#     deps     the 32-bit dependency tree, built by the project's own
+#              build-deps-40250.sh.  Depends only on that script and on
+#              the shipped tarballs under extern/, so editing the server
+#              source never re-runs it.
+#     builder  the eight server modules plus the native client helper and
+#              source-derived protocol manifest. Produces game, db,
+#              m2-headless-client, and m2-protocol-manifest.
 #     runtime  ubuntu:24.04 + the three i386 shared libraries the binaries
-#              actually need + those two binaries + the static data tree.
+#              actually need + those binaries + the static data tree.
 #
 #  The build context is prepared by ../prepare-context.sh, which stages:
 #     src/build-deps-40250.sh   the dependency builder
@@ -158,6 +165,12 @@ RUN set -eux; \
 # The native client reuses the exact server cipher and sequence table. Keep it
 # after the expensive core build so API-only changes preserve that build cache.
 COPY agent-client/m2_headless_client.cpp /build/agent-client/m2_headless_client.cpp
+COPY agent-client/m2_protocol_manifest.cpp /build/agent-client/m2_protocol_manifest.cpp
+RUN g++ -m32 -std=c++23 -O2 \
+      -I/src/server/game/src -I/src/server/common -I"${M2_EXTERN}/include" \
+      /build/agent-client/m2_protocol_manifest.cpp \
+      -o /out/m2-protocol-manifest \
+ && /out/m2-protocol-manifest > /out/m2-protocol-manifest.json
 RUN g++ -m32 -std=c++23 -O2 \
       -I/src/server/game/src -I/src/server/common -I"${M2_EXTERN}/include" \
       /build/agent-client/m2_headless_client.cpp \
@@ -170,7 +183,7 @@ RUN g++ -m32 -std=c++23 -O2 \
 # _TIME_BITS is checked rather than assumed because it can be injected from a
 # CFLAGS override as easily as from a Makefile edit.
 RUN set -eux; \
-    for b in /out/game /out/db /out/m2-headless-client; do \
+    for b in /out/game /out/db /out/m2-headless-client /out/m2-protocol-manifest; do \
       file -b "$b" | grep -q 'ELF 32-bit LSB .* Intel 80386' \
         || { echo "FATAL: $b is not a 32-bit i386 ELF"; file "$b"; exit 1; }; \
     done; \
@@ -178,7 +191,7 @@ RUN set -eux; \
       echo "FATAL: _TIME_BITS=64 leaked into the build"; exit 1; \
     fi; \
     echo "unstripped: $(du -sh /out | cut -f1)"; \
-    if [ "${STRIP_BINARIES}" = "1" ]; then strip --strip-unneeded /out/game /out/db /out/m2-headless-client; fi; \
+    if [ "${STRIP_BINARIES}" = "1" ]; then strip --strip-unneeded /out/game /out/db /out/m2-headless-client /out/m2-protocol-manifest; fi; \
     echo "delivered:  $(du -sh /out | cut -f1)"; \
     ls -la /out
 
@@ -426,6 +439,8 @@ RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh /usr/local/bin/m2-* /usr/local
  && chmod 0755 /opt/metin2/share/bin/game /opt/metin2/share/bin/db \
  && if [ -f /opt/metin2/rates/pack.sh ]; then sed -i 's/\r$//' /opt/metin2/rates/pack.sh; fi
 COPY --from=builder /out/m2-headless-client /usr/local/bin/m2-headless-client
+COPY --from=builder /out/m2-protocol-manifest /usr/local/bin/m2-protocol-manifest
+COPY --from=builder /out/m2-protocol-manifest.json /opt/metin2/protocol-manifest.json
 
 # ---- mutable half: everything the cores write lives here, and only here.
 #      Declared as a VOLUME so an operator who forgets the compose file still
