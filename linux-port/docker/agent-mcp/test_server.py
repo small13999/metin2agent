@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import json
 import tempfile
 import threading
@@ -24,9 +25,69 @@ class FakeClient:
         return self.result
 
 
+class FakeSemanticLayer:
+    def __init__(self, parent):
+        self.parent = parent
+
+    def move_to(self, destination):
+        self.parent.calls.append(("semantic_move_to", destination))
+        return {"ok": True, "action": "move_to"}
+
+    def attack_once(self, target):
+        self.parent.calls.append(("semantic_attack_once", target))
+        return {"ok": True, "action": "attack_once"}
+
+    def pickup(self, item):
+        self.parent.calls.append(("semantic_pickup", item))
+        return {"ok": True, "action": "pickup"}
+
+    def use_item(self, slot):
+        self.parent.calls.append(("semantic_use_item", slot))
+        return {"ok": True, "action": "use_item"}
+
+    def stop(self):
+        self.parent.calls.append(("semantic_stop",))
+        return {"ok": True, "action": "stop"}
+
+    def revive(self):
+        self.parent.calls.append(("semantic_revive",))
+        return {"ok": True, "action": "revive"}
+
+    def set_riding(self, riding):
+        self.parent.calls.append(("semantic_set_riding", riding))
+        return {"ok": True, "action": "set_riding", "riding": riding}
+
+    def status(self):
+        return {"session_id": "fake", "busy": False, "owner": None}
+
+
+class FakeAutoHunt:
+    def __init__(self, parent):
+        self.parent = parent
+
+    def start(self, config):
+        self.parent.calls.append(("autohunt_start", config))
+        return {"ok": True, "job_id": "autohunt-fake", "state": "created"}
+
+    def status(self, job_id=None):
+        self.parent.calls.append(("autohunt_status", job_id))
+        return {"ok": True, "active": False}
+
+    def cancel(self, job_id=None):
+        self.parent.calls.append(("autohunt_cancel", job_id))
+        return {"ok": True, "cancelled": True}
+
+
 class FakeM2Client:
     def __init__(self):
         self.calls = []
+        self.semantic = FakeSemanticLayer(self)
+        self.autohunt = FakeAutoHunt(self)
+        self.startup_status = {"configured": False, "state": "disabled"}
+
+    def semantic_for(self, character):
+        self.calls.append(("semantic_for", character))
+        return self.semantic
 
     def create(self, login, password):
         self.calls.append(("create", login, password))
@@ -36,6 +97,10 @@ class FakeM2Client:
         self.calls.append(("list",))
         return {"ok": True, "characters": [{"name": "M2B1234ABCD"}]}
 
+    def attack_status(self):
+        self.calls.append(("attack_status",))
+        return {"ok": True, "attack_crc": {"status": "blocked", "source": "unconfigured"}}
+
     def login_with_character(self, character):
         self.calls.append(("login", character))
         return {"ok": True, "ready": True, "character": character}
@@ -44,9 +109,24 @@ class FakeM2Client:
         self.calls.append(("close",))
         return {"ok": True, "closed": True}
 
-    def grind(self, character, target_level, max_seconds, max_monster_level):
-        self.calls.append(("grind", character, target_level, max_seconds, max_monster_level))
-        return {"ok": True, "outcome": "target_level_reached"}
+    def session_status(self):
+        return {
+            "running": True,
+            "character": "M2B1234ABCD",
+            "startup": dict(self.startup_status),
+        }
+
+    def player_view(self, character):
+        self.calls.append(("view", character))
+        return {
+            "ok": True,
+            "view_source": "client_packets",
+            "phase": 5,
+            "player": {"name": character, "x": 0, "y": 0, "level": 1},
+            "entities": [],
+            "inventory": [],
+            "ground_items": [],
+        }
 
     def action(self, character, command, arguments, state=None):
         self.calls.append(("action", character, command, arguments))
@@ -69,9 +149,58 @@ def modern_request(request_id, method, params=None, protocol=None):
     }
     return {"jsonrpc": "2.0", "id": request_id, "method": method, "params": body}
 
+class StartupFixtureTests(unittest.TestCase):
+    def test_starts_configured_native_fixture(self):
+        native = FakeM2Client()
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary, "fixture.json")
+            path.write_text(
+                json.dumps(
+                    {
+                        "login": "fixture-account",
+                        "password": "fixture-secret",
+                        "character": "M2B1234ABCD",
+                    }
+                )
+            )
+            path.chmod(0o600)
+            with mock.patch.dict(
+                os.environ,
+                {"M2_AGENT_FIXTURE_FILE": str(path), "M2_AGENT_FIXTURE_RETRIES": "1"},
+                clear=False,
+            ):
+                status = server.start_configured_fixture(native)
+
+        self.assertEqual(status["state"], "ready")
+        self.assertEqual(status["character"], "M2B1234ABCD")
+        self.assertEqual(
+            native.calls,
+            [
+                ("create", "fixture-account", "fixture-secret"),
+                ("login", "M2B1234ABCD"),
+            ],
+        )
+
+    def test_rejects_permissive_fixture_credentials(self):
+        native = FakeM2Client()
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary, "fixture.json")
+            path.write_text(
+                '{"login":"fixture","password":"secret","character":"M2B1234ABCD"}'
+            )
+            path.chmod(0o640)
+            with mock.patch.dict(
+                os.environ, {"M2_AGENT_FIXTURE_FILE": str(path)}, clear=False
+            ):
+                status = server.start_configured_fixture(native)
+
+        self.assertEqual(status["state"], "error")
+        self.assertIn("mode 0600", status["message"])
+        self.assertEqual(native.calls, [])
+
 
 class ToolTests(unittest.TestCase):
-    def test_move_maps_to_native_client_command(self):
+    def test_move_uses_semantic_action_layer(self):
         bridge = FakeClient({"ok": True})
         native = FakeM2Client()
         result = server.tool_call(
@@ -80,15 +209,52 @@ class ToolTests(unittest.TestCase):
             {"character": "M2B1234ABCD", "x": 459900, "y": 953800},
             native,
         )
-        self.assertTrue(result["action"]["sent"])
+        self.assertEqual(result["action"], "move_to")
         self.assertEqual(
             native.calls,
-            [("action", "M2B1234ABCD", "move_to", [459900, 953800])],
+            [
+                ("semantic_for", "M2B1234ABCD"),
+                ("semantic_move_to", {"x": 459900, "y": 953800}),
+            ],
         )
-        self.assertEqual(bridge.calls, [("M2B1234ABCD", "state", [])])
+        self.assertEqual(bridge.calls, [])
 
-    def test_state_remains_read_only_bridge_telemetry(self):
-        bridge = FakeClient({"ok": True, "player": {"level": 1}})
+    def test_revive_uses_semantic_action_layer(self):
+        native = FakeM2Client()
+        result = server.tool_call(
+            FakeClient({"ok": True}),
+            "metin_revive",
+            {"character": "M2B1234ABCD"},
+            native,
+        )
+        self.assertEqual(result["action"], "revive")
+        self.assertEqual(
+            native.calls,
+            [
+                ("semantic_for", "M2B1234ABCD"),
+                ("semantic_revive",),
+            ],
+        )
+
+    def test_set_riding_uses_semantic_action_layer(self):
+        native = FakeM2Client()
+        result = server.tool_call(
+            FakeClient({"ok": True}),
+            "metin_set_riding",
+            {"character": "M2B1234ABCD", "riding": True},
+            native,
+        )
+        self.assertEqual(result["action"], "set_riding")
+        self.assertEqual(
+            native.calls,
+            [
+                ("semantic_for", "M2B1234ABCD"),
+                ("semantic_set_riding", True),
+            ],
+        )
+
+    def test_state_comes_from_client_player_view(self):
+        bridge = FakeClient({"ok": True, "player": {"level": 99}})
         native = FakeM2Client()
         result = server.tool_call(
             bridge,
@@ -97,8 +263,9 @@ class ToolTests(unittest.TestCase):
             native,
         )
         self.assertEqual(result["player"]["level"], 1)
-        self.assertEqual(bridge.calls, [("M2B1234ABCD", "state", [])])
-        self.assertEqual(native.calls, [])
+        self.assertEqual(bridge.calls, [])
+        self.assertEqual(native.calls, [("view", "M2B1234ABCD")])
+
     def test_rejects_boolean_as_integer(self):
         with self.assertRaisesRegex(server.BridgeError, "target_vid must be an integer"):
             server.tool_call(
@@ -124,24 +291,84 @@ class ToolTests(unittest.TestCase):
             {"character": "M2B1234ABCD"},
             native,
         )
-        ground = server.tool_call(
+        autohunt = server.tool_call(
             FakeClient({"ok": True}),
-            "metin_grind",
-            {"character": "M2B1234ABCD", "target_level": 2, "max_seconds": 90},
+            "metin_autohunt_start",
+            {
+                "character": "M2B1234ABCD",
+                "config": {"area": {"center": {"x": 0, "y": 0}, "radius": 100}},
+            },
             native,
         )
-        self.assertTrue(created["ok"])
-        self.assertTrue(listed["ok"])
-        self.assertEqual(ground["outcome"], "target_level_reached")
+        self.assertTrue(autohunt["ok"])
+        self.assertEqual(autohunt["job_id"], "autohunt-fake")
         self.assertEqual(
             native.calls,
             [
                 ("create", "account", "secret"),
                 ("list",),
                 ("login", "M2B1234ABCD"),
-                ("grind", "M2B1234ABCD", 2, 90, 1),
+                ("semantic_for", "M2B1234ABCD"),
+                ("autohunt_start", {"area": {"center": {"x": 0, "y": 0}, "radius": 100}}),
             ],
         )
+
+    def test_attack_status_uses_native_client_without_server_bridge(self):
+        native = FakeM2Client()
+        result = server.tool_call(
+            FakeClient({"ok": True}),
+            "metin_attack_status",
+            {},
+            native,
+        )
+        self.assertEqual(result["attack_crc"]["status"], "blocked")
+        self.assertEqual(native.calls, [("attack_status",)])
+
+    def test_native_process_login_and_enter_game_round_trip(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "fake-headless-client"
+            executable.write_text(
+                """#!/usr/bin/env python3
+import json
+import sys
+
+character = {"index": 0, "id": 7, "name": "M2B1234ABCD", "port": 13000}
+view = {
+    "ok": True,
+    "view_source": "client_packets",
+    "player": {"name": character["name"], "x": 10, "y": 20, "level": 1},
+    "entities": [],
+    "inventory": [],
+    "ground_items": [],
+}
+for line in sys.stdin:
+    command = line.rstrip("\\n").split("\\t")[0]
+    if command in ("create", "list"):
+        response = {"ok": True, "characters": [character]}
+    elif command == "select":
+        response = {"ok": True, "ready": True, "character": character["name"]}
+    elif command == "view":
+        response = view
+    elif command == "close":
+        response = {"ok": True, "closed": True}
+    else:
+        response = {"ok": True}
+    print(json.dumps(response), flush=True)
+    if command == "close":
+        break
+""",
+                encoding="utf-8",
+            )
+            executable.chmod(0o755)
+            client = server.M2Client(FakeClient({"ok": True}))
+            with mock.patch.dict(os.environ, {"M2_HEADLESS_CLIENT": str(executable)}):
+                created = client.create("account", "secret")
+                entered = client.login_with_character("M2B1234ABCD")
+                closed = client.close()
+            self.assertEqual(created["characters"][0]["name"], "M2B1234ABCD")
+            self.assertTrue(entered["ready"])
+            self.assertEqual(entered["player"]["x"], 10)
+            self.assertTrue(closed["closed"])
 
     def test_close_waits_for_native_disconnect_before_terminating_process(self):
         events = []
@@ -202,10 +429,15 @@ class ToolTests(unittest.TestCase):
                 "metin_state",
                 "metin_move_to",
                 "metin_attack",
+                "metin_attack_status",
                 "metin_pickup",
                 "metin_use_item",
                 "metin_revive",
-                "metin_grind",
+                "metin_set_riding",
+                "metin_autohunt_start",
+                "metin_autohunt_status",
+                "metin_autohunt_cancel",
+                "metin_control_status",
                 "metin_stop",
             ],
         )
@@ -220,7 +452,7 @@ class ToolTests(unittest.TestCase):
         )
         listed = server.dispatch(client, modern_request(2, "tools/list"))
         self.assertEqual(listed["result"]["resultType"], "complete")
-        self.assertEqual(len(listed["result"]["tools"]), 12)
+        self.assertEqual(len(listed["result"]["tools"]), 17)
 
     def test_modern_request_rejects_unsupported_protocol(self):
         response = server.dispatch(
@@ -231,150 +463,6 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(response["error"]["data"]["requested"], "2099-01-01")
 
 
-class CombatLoopTests(unittest.TestCase):
-    @staticmethod
-    def state(level, exp, entities):
-        return {
-            "ok": True,
-            "player": {
-                "name": "M2B1234ABCD",
-                "level": level,
-                "exp": exp,
-                "next_exp": 300,
-                "hp": 770,
-                "max_hp": 770,
-                "sp": 300,
-                "max_sp": 300,
-                "map_index": 41,
-                "x": 957300,
-                "y": 255200,
-                "dead": False,
-            },
-            "entities": entities,
-            "inventory": [],
-        }
-
-    def test_target_selection_prefers_nearest_low_level_monster(self):
-        state = self.state(
-            1,
-            0,
-            [
-                {"vid": 1, "kind": "monster", "level": 1, "hp": 100, "dead": False, "distance": 500, "x": 0, "y": 0},
-                {"vid": 2, "kind": "monster", "level": 1, "hp": 100, "dead": False, "distance": 300, "x": 2000, "y": 0},
-                {"vid": 3, "kind": "monster", "level": 5, "hp": 100, "dead": False, "distance": 100, "x": 4000, "y": 0},
-                {"vid": 4, "kind": "player", "level": 1, "hp": 100, "dead": False, "distance": 50, "x": 5000, "y": 0},
-            ],
-        )
-        targets = server.combat_targets(state, 1)
-        self.assertEqual([target["vid"] for target in targets], [2, 1])
-
-    def test_grind_reaches_target_with_normal_attack_and_compact_result(self):
-        monster = {
-            "vid": 7,
-            "kind": "monster",
-            "level": 1,
-            "hp": 100,
-            "dead": False,
-            "distance": 100,
-            "x": 957350,
-            "y": 255200,
-        }
-        bridge = FakeClient(self.state(1, 0, [monster]))
-        responses = iter(
-            [
-                self.state(1, 0, [monster]),
-                self.state(2, 1, []),
-            ]
-        )
-        bridge.call = lambda character, command, arguments: (
-            bridge.calls.append((character, command, arguments)) or next(responses)
-        )
-        client = server.M2Client(bridge)
-        client._selected = "M2B1234ABCD"
-        with (
-            mock.patch.object(server.time, "sleep", return_value=None),
-            mock.patch.object(
-                client,
-                "_command",
-                return_value={
-                    "ok": True,
-                    "action": {
-                        "name": "attack",
-                        "sent": True,
-                        "transport": "client-protocol-unverified",
-                    },
-                },
-            ) as command,
-        ):
-            result = client.grind("M2B1234ABCD", 2, 30, 1)
-        self.assertEqual(result["outcome"], "target_level_reached")
-        self.assertEqual(result["player"]["level"], 2)
-        self.assertEqual(result["actions"]["attacks_sent"], 1)
-        self.assertNotIn("entities", result)
-        self.assertEqual([call[1] for call in bridge.calls], ["state", "state"])
-        self.assertEqual(
-            command.call_args_list,
-            [
-                mock.call("sync", "957300", "255200"),
-                mock.call("attack", "7", "957350", "255200"),
-            ],
-        )
-
-    def test_grind_reports_confirmed_consumption_despite_inventory_gains(self):
-        monster = {
-            "vid": 7,
-            "kind": "monster",
-            "level": 1,
-            "hp": 100,
-            "dead": False,
-            "distance": 100,
-            "x": 957350,
-            "y": 255200,
-        }
-        initial = self.state(1, 0, [monster])
-        initial["player"]["hp"] = 300
-        initial["inventory"] = [
-            {"vnum": 27001, "slot": 0, "count": 10},
-            {"vnum": 27051, "slot": 3, "count": 10},
-        ]
-        consumed = self.state(1, 1, [monster])
-        consumed["inventory"] = [
-            {"vnum": 27001, "slot": 0, "count": 9},
-            {"vnum": 27051, "slot": 3, "count": 10},
-        ]
-        final = self.state(2, 1, [])
-        final["inventory"] = [
-            {"vnum": 27001, "slot": 0, "count": 11},
-            {"vnum": 27051, "slot": 3, "count": 10},
-        ]
-        bridge = FakeClient(initial)
-        responses = iter([initial, consumed, final])
-        bridge.call = lambda character, command, arguments: (
-            bridge.calls.append((character, command, arguments)) or next(responses)
-        )
-        client = server.M2Client(bridge)
-        client._selected = "M2B1234ABCD"
-        with (
-            mock.patch.object(server.time, "sleep", return_value=None),
-            mock.patch.object(
-                client,
-                "_command",
-                return_value={
-                    "ok": True,
-                    "action": {
-                        "sent": True,
-                        "transport": "client-protocol-unverified",
-                    },
-                },
-            ),
-        ):
-            result = client.grind("M2B1234ABCD", 2, 30, 1)
-        actions = result["actions"]
-        self.assertEqual(actions["potions_sent"], 1)
-        self.assertEqual(actions["potions_consumed"], 1)
-        self.assertEqual(actions["red_potions_start"], 20)
-        self.assertEqual(actions["red_potions_end"], 21)
-        self.assertEqual(actions["red_potions_net_change"], 1)
 
 
 class SpoolTests(unittest.TestCase):

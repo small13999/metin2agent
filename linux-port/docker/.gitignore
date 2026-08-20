@@ -17,3 +17,4 @@ client-archive/*
 
 # Your passwords.
 .env
+.agent-private/

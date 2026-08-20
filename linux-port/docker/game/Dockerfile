@@ -79,7 +79,10 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends xutils-dev \
  && rm -rf /var/lib/apt/lists/*
 
+ARG SERVER_SOURCE_REV=0
+RUN test -n "${SERVER_SOURCE_REV}"
 COPY src/server /src/server
+COPY src/port-patch.sha256 /src/port-patch.sha256
 WORKDIR /src/server
 
 # A from-source build must not silently reuse an object that came in with the
@@ -91,6 +94,17 @@ WORKDIR /src/server
 # FreeBSD prebuilts that must never be linked live in extern/, not here.
 RUN find /src/server \( -name '*.o' -o -name '*.a' \) -delete \
  && rm -rf libthecore/src/OBJDIR libgame/src/OBJDIR game/src/OBJDIR db/src/.obj
+
+# Build provenance is compiled into the manifest.  The staged tree hash is
+# computed after derived objects are removed, so it identifies exactly the
+# source bytes used by this image rather than a host checkout.
+RUN set -eux; \
+    SOURCE_HASH="$(tar --sort=name --mtime='UTC 1970-01-01' \
+      --owner=0 --group=0 --numeric-owner -cf - -C /src/server . \
+      | sha256sum | cut -d' ' -f1)"; \
+    PATCH_HASH="$(cut -d' ' -f1 /src/port-patch.sha256)"; \
+    echo "#define M2_SERVER_SOURCE_TREE_SHA256 \"$SOURCE_HASH\"" > /tmp/m2-provenance.h; \
+    echo "#define M2_LINUX_PORT_PATCH_SHA256 \"$PATCH_HASH\"" >> /tmp/m2-provenance.h
 
 # The one-line regression that must never silently revert.  Without it,
 # fdwatch_get_buffer_size() returns 0 whenever the current epoll round carried
@@ -162,15 +176,43 @@ RUN set -eux; \
     make -C game/src install GAMEDIR=/out ${M2_MAKEVARS}; \
     make -C db/src   -j"$J" ${M2_MAKEVARS} DBDIR=/out
 
-# The native client reuses the exact server cipher and sequence table. Keep it
-# after the expensive core build so API-only changes preserve that build cache.
-COPY agent-client/m2_headless_client.cpp /build/agent-client/m2_headless_client.cpp
-COPY agent-client/m2_protocol_manifest.cpp /build/agent-client/m2_protocol_manifest.cpp
-RUN g++ -m32 -std=c++23 -O2 \
+ # The native client reuses the exact server cipher, sequence table and packet
+ # registration. Keep it after the expensive core build so API-only changes
+ # preserve that build cache.
+ #
+ # This build argument is deliberately supplied by the build wrapper when the
+ # generated client sources change. Podman otherwise reuses a stale COPY layer
+ # for ignored, untracked agent-client files in some working trees.
+ ARG AGENT_CLIENT_SOURCE_REV=0
+ RUN test -n "${AGENT_CLIENT_SOURCE_REV}"
+ COPY agent-client/m2_attack_crc.h /build/agent-client/m2_attack_crc.h
+ COPY agent-client/m2_attack_crc_test.cpp /build/agent-client/m2_attack_crc_test.cpp
+ COPY agent-client/m2_headless_client.cpp /build/agent-client/m2_headless_client.cpp
+ COPY agent-client/m2_protocol_manifest.cpp /build/agent-client/m2_protocol_manifest.cpp
+ COPY agent-client/m2_packet_stream.h /build/agent-client/m2_packet_stream.h
+COPY agent-client/m2_packet_stream_test.cpp /build/agent-client/m2_packet_stream_test.cpp
+RUN g++ -std=c++23 -O2 \
+      /build/agent-client/m2_attack_crc_test.cpp \
+      -o /tmp/m2-attack-crc-test \
+ && /tmp/m2-attack-crc-test
+RUN g++ -std=c++23 -O2 \
+      /build/agent-client/m2_packet_stream_test.cpp \
+      -o /tmp/m2-packet-stream-test \
+ && /tmp/m2-packet-stream-test
+RUN g++ -m32 -std=c++23 -O2 -ffunction-sections -fdata-sections \
+      -include /tmp/m2-provenance.h \
       -I/src/server/game/src -I/src/server/common -I"${M2_EXTERN}/include" \
       /build/agent-client/m2_protocol_manifest.cpp \
+      /src/server/game/src/packet_info.cpp \
+      -Wl,--gc-sections \
       -o /out/m2-protocol-manifest \
- && /out/m2-protocol-manifest > /out/m2-protocol-manifest.json
+ && /out/m2-protocol-manifest > /out/m2-protocol-manifest.json \
+ && test -s /out/m2-protocol-manifest.json \
+ && grep -q '"schema_version":2' /out/m2-protocol-manifest.json \
+ && grep -q '"packets":\[' /out/m2-protocol-manifest.json \
+ && grep -q '"server_source_tree_sha256":"' /out/m2-protocol-manifest.json \
+ && grep -q '"direction":"cg","name":"Attack","header":2' /out/m2-protocol-manifest.json \
+ && grep -q '"name":"dwVID","offset":2,"size":4' /out/m2-protocol-manifest.json
 RUN g++ -m32 -std=c++23 -O2 \
       -I/src/server/game/src -I/src/server/common -I"${M2_EXTERN}/include" \
       /build/agent-client/m2_headless_client.cpp \
@@ -349,6 +391,7 @@ RUN set -eux; \
 # =============================================================================
 FROM ${BASE_IMAGE} AS runtime
 
+
 ENV DEBIAN_FRONTEND=noninteractive
 
 # The binaries link everything else statically.  `ldd game' resolves exactly
@@ -363,6 +406,11 @@ RUN dpkg --add-architecture i386 \
         libc6:i386 libstdc++6:i386 libgcc-s1:i386 \
         tzdata ca-certificates \
  && rm -rf /var/lib/apt/lists/*
+
+ARG SERVER_SOURCE_REV=0
+ARG AGENT_CLIENT_SOURCE_REV=0
+RUN test -n "${SERVER_SOURCE_REV}" && test -n "${AGENT_CLIENT_SOURCE_REV}"
+
 
 # Non-root: the game parses untrusted network input and needs no privilege
 # beyond binding ports above 1024.  The entrypoint starts as root only long

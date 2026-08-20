@@ -36,10 +36,9 @@
 #  Nothing about that is duplicated here.  If the profile changes, this follows.
 #
 #  Subcommands
-#      build   (default)  do whatever is still needed and publish
-#      status             what is cached, how big, what address is in it
-#      clean              throw the cache away (next build re-downloads)
-# =============================================================================
+#      build   (default) do whatever is still needed and publish
+#      status  (human summary; add --json for machine-readable state)
+#      clean   throw the cache away (next build re-downloads)
 set -u
 LC_ALL=C
 export LC_ALL
@@ -929,6 +928,89 @@ publish() {
 # ---------------------------------------------------------------------------
 #  Subcommands
 # ---------------------------------------------------------------------------
+json_escape() {
+    printf '%s' "$1" | sed \
+        -e 's/\\/\\\\/g' \
+        -e 's/"/\\"/g' \
+        -e 's/	/\\t/g' \
+        -e 's/\r/\\r/g' \
+        -e 's/\n/\\n/g'
+}
+
+json_string() {
+    printf '"%s"' "$(json_escape "$1")"
+}
+
+cmd_status_json() {
+    _archive=$(cached_archive)
+    _archive_state=missing
+    _archive_name=
+    _archive_bytes=0
+    _archive_sha=
+    _archive_url=
+    _archive_when=
+    if [ -n "$_archive" ]; then
+        _archive_state=present
+        _archive_name=$(basename "$_archive")
+        _archive_bytes=$(fsize "$_archive")
+        if [ -f "$META" ]; then
+            _archive_sha=$(awk -F= '$1=="sha256"{print $2}' "$META" 2>/dev/null)
+            _archive_url=$(awk -F= '$1=="url"{print $2}' "$META" 2>/dev/null)
+            _archive_when=$(awk -F= '$1=="when"{print $2}' "$META" 2>/dev/null)
+        fi
+    elif [ -d "$ARCHIVE_DIR" ] && find "$ARCHIVE_DIR" -maxdepth 1 -name '.megatmp.*' -type f 2>/dev/null | grep -q .; then
+        _archive_state=interrupted
+    fi
+
+    _built_state=missing
+    _built_bytes=0
+    _built_sha=
+    _built_address=
+    _built_channels=
+    _built_auth_port=
+    _built_name=
+    _built_when=
+    if [ -f "$BUILT" ]; then
+        _built_state=present
+        _built_bytes=$(fsize "$BUILT")
+        _built_sha=$(sha256sum "$BUILT" 2>/dev/null | awk '{print $1}')
+        if [ -f "$STAMP" ]; then
+            _built_address=$(awk -F= '$1=="address"{print $2}' "$STAMP" 2>/dev/null)
+            _built_channels=$(awk -F= '$1=="channels"{print $2}' "$STAMP" 2>/dev/null)
+            _built_auth_port=$(awk -F= '$1=="auth_port"{print $2}' "$STAMP" 2>/dev/null)
+            _built_name=$(awk -F= '$1=="name"{print $2}' "$STAMP" 2>/dev/null)
+            _built_when=$(awk -F= '$1=="when"{print $2}' "$STAMP" 2>/dev/null)
+        fi
+    fi
+
+    _panel_state=missing
+    _panel_bytes=0
+    _panel_sha=
+    if [ -f "$OUT" ]; then
+        _panel_state=present
+        _panel_bytes=$(fsize "$OUT")
+        _panel_sha=$(sha256sum "$OUT" 2>/dev/null | awk '{print $1}')
+    fi
+    _ready=false
+    [ "$_built_state" = present ] && [ "$_panel_state" = present ] && \
+        [ "$_built_bytes" = "$_panel_bytes" ] && _ready=true
+
+    printf '{\n'
+    printf '  "schema_version": 1,\n'
+    printf '  "ready": %s,\n' "$_ready"
+    printf '  "cache": %s,\n' "$(json_string "$CACHE")"
+    printf '  "archive": {"state": %s, "name": %s, "bytes": %s, "sha256": %s, "url": %s, "recorded_at": %s},\n' \
+        "$(json_string "$_archive_state")" "$(json_string "$_archive_name")" "$_archive_bytes" \
+        "$(json_string "$_archive_sha")" "$(json_string "$_archive_url")" "$(json_string "$_archive_when")"
+    printf '  "built": {"state": %s, "bytes": %s, "sha256": %s, "address": %s, "channels": %s, "auth_port": %s, "name": %s, "built_at": %s},\n' \
+        "$(json_string "$_built_state")" "$_built_bytes" "$(json_string "$_built_sha")" \
+        "$(json_string "$_built_address")" "${_built_channels:-null}" "${_built_auth_port:-null}" \
+        "$(json_string "$_built_name")" "$(json_string "$_built_when")"
+    printf '  "panel_copy": {"state": %s, "path": %s, "bytes": %s, "sha256": %s}\n' \
+        "$(json_string "$_panel_state")" "$(json_string "$OUT")" "$_panel_bytes" "$(json_string "$_panel_sha")"
+    printf '}\n'
+}
+
 cmd_status() {
     say "cache          $CACHE"
     _c=$(cached_archive)
@@ -1025,14 +1107,16 @@ mkdir -p "$CACHE" 2>/dev/null
 
 case "${1:-build}" in
     build)  cmd_build ;;
-    status) cmd_status ;;
+    status)
+        [ "${2:-}" = "--json" ] && cmd_status_json || cmd_status
+        ;;
     clean)  cmd_clean ;;
     -h|--help|help)
         sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'
         ;;
     *)
         fail "Unknown command: $1"
-        say "Use one of: build (the default), status, clean"
+        say "Use one of: build (the default), status [--json], clean"
         exit 2
         ;;
 esac

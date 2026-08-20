@@ -302,12 +302,18 @@ the FreeBSD installer are prepared identically. That code:
 Useful extras:
 
 ```sh
-docker compose run --rm client-builder status    # what is cached, and at which address
-docker compose run --rm client-builder clean     # throw the cache away (~3 GB)
+docker compose run --rm client-builder status          # human summary
+docker compose run --rm client-builder status --json  # one JSON document for automation
+docker compose run --rm client-builder clean          # throw the cache away (~3 GB)
 
 # force a full rebuild from the cached archive (no download)
 M2_CLIENT_FORCE=rebuild docker compose run --rm client-builder
 ```
+
+`status --json` reports schema version `1`, the cached archive state and digest,
+the prepared client state and digest, and whether the panel copy is byte-for-byte
+the same size as the prepared client (`ready`). It never exposes credentials or
+server database state.
 
 ---
 
@@ -416,11 +422,12 @@ a game server, a browser or a client build.
 
 ## Structured agent MCP
 
-The optional `agent-mcp` profile is a transitional headless client-protocol
-control path. It uses the real Metin2 TCP protocol for session lifecycle and
-gameplay actions, plus a narrow read-only in-core bridge for structured audit
-state. It does not inspect screenshots, download client assets, expose the
-database, or open an admin socket.
+The optional `agent-mcp` profile is an authenticated headless client-protocol
+control path. It uses the real Metin2 TCP protocol for session lifecycle,
+gameplay actions, and client-visible observation, plus a narrow read-only
+in-core bridge retained for structured audit checks. It does not inspect
+screenshots, download client assets, expose the database, or open an admin
+socket.
 
 The lifecycle is deliberately small:
 
@@ -441,23 +448,51 @@ never enter the shared control spool.
 
 Once `loginWithCharacter` returns `ready: true`, these gameplay tools operate
 on the same online character:
-
-- `metin_state`: authoritative level, experience, HP/SP, position, map,
-  currency, occupied inventory slots, ground items and visible entities;
+- `metin_state`: the selected client's packet-derived PlayerView, including
+  level, experience, HP/SP, position, currency, occupied inventory slots,
+  ground items and visible entities;
 - `metin_move_to`, `metin_attack`, `metin_pickup`, `metin_use_item`,
-  `metin_revive` and `metin_stop`.
+  `metin_set_riding`, `metin_revive`, `metin_stop`, and the bounded
+  `metin_autohunt_*` controls.
+
+`metin_autohunt_start` is a bounded macro over those same primitives, not a
+server-side combat shortcut. Its configuration is a client-visible circle,
+target filters, optional pickup policy, duration, kill/error limits, and finish
+actions. The result includes state transitions, every primitive action result,
+client-visible evidence, and a stop reason. The controller refuses unsupported
+configuration fields and non-boolean flags.
+
+AutoHunt refuses to continue after a client-visible map-generation change. A
+configured `map_index` additionally requires that the driver expose a numeric
+map identity; the native headless client currently exposes `map_generation`, not
+the server's privileged map index, so coordinate-only circles are the supported
+native configuration. A pickup outside the normal interaction range is first
+approached with a bounded client movement packet; the item and its ownership
+are revalidated before the pickup packet is sent. Completion requires a visible
+ground-item removal or inventory count increase, and items owned by another
+visible player are rejected when `ownership_only` is enabled.
+
+Normal warrior sword attacks use source-derived motion scripts, hit windows,
+multi-victim geometry, and push synchronization rather than a one-packet attack
+shortcut. Foot combat uses the normal four-stage combo. Military-horse combat
+uses the server-valid opening motion followed by alternating mounted swings.
+Mount state is confirmed from client-visible character packets.
 
 State-changing tools now emit client packets through the encrypted headless
 session: movement, target/attack animation, basic attack, pickup, item use,
-restart-here, and stop. They therefore enter through `CInputMain`, including its
-normal movement fanout and server checks. The game-core bridge rejects every
-command except `state`.
+restart-here, and stop. They therefore enter through `CInputMain`, including
+its normal movement fanout and server checks. The game-core bridge rejects
+every command except `state`.
 
-This transport remains `client-protocol-unverified`, not a strict benchmark
-transport. Structured state still comes from read-only server audit telemetry,
-and the attack CRC pieces are placeholders because this server assembles but
-does not enforce them. A reference-client packet comparison and second-client
-visual check are required before changing the classification to verified.
+The transport remains experimental rather than universally verified. Basic foot
+and mounted combat now have source-derived packet/motion models, protocol traces,
+live server evidence, and matching graphical-client observation. That evidence
+does not automatically validate unimplemented domains such as skills, shops,
+quests, chat, or trading. Attack CRC pieces are source-modeled, but the exact
+process/file CRC values remain executable-dependent. The client blocks attack
+until `M2_ATTACK_CRC_MODE=zero` is explicitly selected for a known zero-CRC
+locale or both `M2_ATTACK_CRC_PROC` and `M2_ATTACK_CRC_FILE` are supplied from a
+matching reference run.
 
 The game image also builds `/usr/local/bin/m2-protocol-manifest` and places its
 current output at `/opt/metin2/protocol-manifest.json`. The manifest is compiled
@@ -465,6 +500,78 @@ from the exact server `packet.h` and currently covers the lifecycle and gameplay
 packets used by the headless client, including struct sizes, wire sizes,
 sequence requirements, and field offsets. It is a compatibility baseline, not
 yet a complete client/server packet registry.
+
+For a single end-to-end scenario, use one fixed server file so auth and game
+cores append to the same bounded lane:
+
+```ini
+M2_AGENT_TRACE_FILE=/opt/m2agent/server.jsonl
+M2_AGENT_TRACE_MAX_EVENTS=10000
+M2_AGENT_TRACE_MAX_BYTES=4194304
+```
+The server writes one bounded JSON object per line, with redacted character
+hashes and packet metadata only. Every event carries a monotonic timestamp
+relative to the host clock. `packet` events cover both decrypted
+`client_to_server` dispatches and `server_to_client` packets captured before
+encryption. Inbound events record the numeric header, registered name, framed
+wire size, sequence result, and dispatch outcome; outbound events record the
+numeric header, raw pre-encryption wire size, and the fixed `server_packet`
+metadata name. `move_dispatch` events record movement function, argument,
+rotation, and coordinates after `CInputMain` accepts the action.
+`attack_dispatch` events additionally record attack type, target VID,
+the process/file CRC pieces, the received sequence byte, and whether
+`CInputMain::Attack` reached the character attack call. No payload,
+login field, chat, address, or cipher material is written. The lane is
+disabled unless `M2_AGENT_TRACE_FILE` or `M2_AGENT_TRACE_DIR` is configured.
+
+The native headless-client lane has a matching opt-in trace:
+
+```ini
+M2_AGENT_CLIENT_TRACE_FILE=/opt/m2agent/headless-client.jsonl
+M2_AGENT_CLIENT_TRACE_MAX_EVENTS=10000
+M2_AGENT_CLIENT_TRACE_MAX_BYTES=4194304
+```
+
+It records `intent`, `action`, `client_packet`, and `observation` events.
+`action` events carry bounded movement fields, attack type, target VID, target
+coordinates, and CRC readiness; packet events carry direction, numeric header,
+registered packet name, and wire size. Every event carries a monotonic
+timestamp. It never records packet payloads, login fields, chat text,
+addresses, or cipher material. The client trace is written in the MCP
+container's private `agent-spool` volume; the server trace remains in the game
+container and is the authoritative dispatch side of a comparison. Both lanes
+are disabled unless explicitly configured.
+
+The two redacted lanes can be compared without a privileged observer:
+
+```sh
+python3 linux-port/compare-agent-traces.py \
+  --client-trace /path/to/headless-client.jsonl \
+  --server-trace /path/to/server.jsonl \
+  --output /tmp/m2-agent-trace-report.json
+```
+
+The report compares ordered `(header, name, wire_bytes)` tuples first. When
+both lanes contain `action`, `move_dispatch`, or `attack_dispatch` events, it
+also compares normalized semantic actions: movement is relative to each
+trace's first movement origin, target VIDs are mapped by first-seen order,
+dispatch acceptance is compared, and relative event timing is checked with a
+1-second tolerance when both timestamps are present. It never copies payloads
+into the report and returns `blocked` when either lane has no comparable
+packets. A packet or semantic `match` is evidence for that scenario; it is not
+a claim that the client is a complete visual or gameplay reference.
+
+
+When either trace lane is enabled, the game entrypoint prepares the shared
+`agent-spool` directory with the fixed `m2spool` group before dropping
+privileges. No trace setting opens a host port or grants database access.
+
+The native client now buffers decrypted TCP chunks through a client-owned
+framer. It handles partial and concatenated fixed or length-prefixed packets,
+answers only complete ping frames, and fails closed on unknown headers or
+invalid lengths. Recognized phase, character, point, movement, actor,
+inventory, and ground-item packets update the client-owned PlayerView; other
+valid packets are validated and discarded by the current session loop.
 
 It is disabled by default. For a benchmark-only installation, set:
 
@@ -493,9 +600,120 @@ Both support `ping`, `tools/list` and `tools/call`.
 
 Current limits are explicit: one headless game session per MCP stdio process;
 one configured channel entry point; existing accounts and characters only; no
-character creation/deletion, quest-dialog, shop, or general chat tools; no
-client-derived world model yet; and only the structured state/action primitives
-above. These are missing APIs, not a screenshot or browser dependency.
+character creation/deletion, active-skill, quest-dialog, NPC shop, refine,
+exchange, private-shop, marketplace, or chat tools; the client-derived
+`PlayerView` currently covers only the packet domains listed above; and only the
+structured state/action primitives above. These are missing APIs, not a
+screenshot or browser dependency. The product backlog and architecture-review
+questions are tracked in [../../AGENT-ROADMAP.md](../../AGENT-ROADMAP.md).
+
+### Optional exact client-source reference
+
+The bundled client source is an optional research input, not a build
+dependency. `linux-port/resolve-client-source.py` never downloads it and never
+adds it to a player image. Give the helper an archive or extracted directory
+you already own:
+
+```sh
+python3 linux-port/resolve-client-source.py import \
+  --archive /path/to/ClientVS22.zip \
+  --sha256 <64-hex-digest> \
+  --cache ~/.cache/metin2/client-source
+python3 linux-port/resolve-client-source.py verify \
+  --cache ~/.cache/metin2/client-source
+```
+
+The import records the archive digest, a content-addressed source-tree digest,
+required client-source markers, the high-level player-input/controller sources,
+the `client.sln` plus `vs_files/UserInterface/UserInterface.vcxproj` link, and
+per-file hashes. ZIP/TAR extraction rejects absolute paths, traversal, symlinks,
+non-regular members, oversized files and oversized archives. `status` reports
+separate `status_dimensions` for artifact presence, archive integrity,
+provenance pinning, source validation, and protocol compatibility. The aggregate
+`status` remains `candidate` or `verified` for resolver compatibility; an
+unpinned local import is still a candidate until its provenance is pinned.
+Archive/source drift changes the affected dimension and adds a concrete
+`blockers` entry. `clean` removes only the resolver cache and refuses symlink
+or unsafe cache paths. The source tree remains outside the normal server build
+unless a later, explicit reference-client integration consumes this verified
+lock.
+
+### Comparing a candidate client protocol
+
+The server image's builder stage emits a machine-readable manifest without
+running a Windows client. With an already-built builder image and an owned,
+resolved `ClientVS22` source tree:
+
+```sh
+podman run --rm --entrypoint /out/m2-protocol-manifest \
+  localhost/metin2/game:40250-player-view > /tmp/m2-protocol-manifest.json
+python3 linux-port/compare-client-protocol.py \
+  --source-dir /path/to/ClientVS22 \
+  --server-manifest /tmp/m2-protocol-manifest.json \
+  --source-tree-sha256 <source-tree-digest>
+```
+
+The comparison is deliberately conservative: it checks numeric packet headers
+and critical packed layouts, skips server entries explicitly marked unsupported,
+and reports `candidate`, `verified` (only with `--pinned`), or `incompatible`.
+Its `status_dimensions` keep source validity, provenance, static compatibility,
+and runtime execution separate; `verified` here means only that the pinned
+static comparison passed. It does not make a source tree authoritative and
+never runs or modifies the client.
+
+### Compiled reference-client lane
+
+The supplied `Reference_Client.zip` is tracked as an owned compiled artifact,
+not as an instrumented conformance client. Check its acquisition/preparation
+state without exposing its contents:
+
+```sh
+docker compose run --rm client-builder status --json
+```
+
+That status proves archive and prepared-client digests only. A compiled-client
+conformance result requires an instrumented build or packet capture from the
+same client revision on a Windows-capable runner. Feed its redacted
+`client_packet` JSONL together with the server `packet` JSONL to
+`compare-agent-traces.py`; do not classify the archive itself as protocol
+evidence.
+
+### Manual full-client conformance harness
+
+The full client remains a Windows-only reference. The Linux checkout provides
+`linux-port/reference-client-harness.py` as a file-based manual harness; it
+never launches a Windows process, reads a Windows filesystem, or accepts
+database/GM state. Prepare a run and print the exact scenario:
+
+```sh
+python3 linux-port/reference-client-harness.py prepare --run-id ref-20260818
+```
+
+Collecting the server trace is sufficient for a normal manual run; no Windows
+client instrumentation and no `client.jsonl` file are required:
+
+```sh
+python3 linux-port/reference-client-harness.py collect --run-id ref-20260818 \
+  --server-trace /path/to/server.jsonl
+python3 linux-port/reference-client-harness.py status --run-id ref-20260818 --json
+```
+
+An optional redacted client trace enables the packet/semantic comparison:
+
+```sh
+python3 linux-port/reference-client-harness.py collect --run-id ref-20260818 \
+  --client-trace /path/to/client.jsonl \
+  --server-trace /path/to/server.jsonl
+python3 linux-port/reference-client-harness.py compare --run-id ref-20260818
+```
+
+`collect` rejects unknown fields, payloads, credentials, and nested state, and
+normalizes the older flat server trace shape into the nested comparator shape.
+`compare` returns `match`, `mismatch`, or `blocked`; a match is evidence for
+the captured scenario only, not complete-client verification. Mark manual
+milestones with `mark --name ...`, and remove generated data explicitly with
+`cleanup --run-id ... --yes`.
+
 
 ## Troubleshooting
 
@@ -994,6 +1212,7 @@ Full annotated list with defaults: **`.env.example`**.
 | Variable | Default | Purpose |
 |---|---|---|
 | `M2_PUBLIC_ADDRESS` | *(none)* | Address advertised to clients. IP or hostname. |
+| `M2_PORT_BIND_ADDRESS` | `0.0.0.0` | Host bind address for published auth/channel ports; use `127.0.0.1` for local WSL2-to-Windows forwarding. |
 | `M2_DB_ROOT_PASSWORD` | *(required)* | MariaDB root password. |
 | `M2_DB_PASSWORD` | *(required)* | Password for the game's SQL user. |
 | `M2_DB_USER` | `metin2` | The game's SQL user. |

@@ -1,0 +1,322 @@
+"""Isolated fixture guard for live Metin2 agent tests.
+
+The guard exists so that automated sessions can never touch a personal account
+again:
+
+- identity assertions fail before login whenever a configured run targets a
+  non-dedicated login or character;
+- a per-account file lock in the shared agent spool serializes live sessions;
+- a lost session is classified as ``duplicate_login_session_preempted`` only
+  when the game-core syslog proves a second login entered the same character
+  during the run (the preemption case), never as parser or keepalive drift.
+
+Credentials live in a private mode-0600 file that is ignored by git.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping
+
+FIXTURE_BOT_ACCOUNT = "agentcombotest"
+FIXTURE_BOT_CHARACTER = "AgentComboBot"
+FIXTURE_OBSERVER_ACCOUNT = "comboobserver"
+FIXTURE_OBSERVER_CHARACTER = "ComboObserver"
+FIXTURE_EMPIRE = 3
+FIXTURE_MAP_INDEX = 41
+# Exact Jinno creation point from server/game/src/start_position.cpp.
+FIXTURE_X = 957300
+FIXTURE_Y = 255200
+FIXTURE_SPAWN_RADIUS = 5000
+FIXTURE_LEVEL = 1
+MOUNTED_FIXTURE_LEVEL = 50
+MOUNTED_FIXTURE_HORSE_LEVEL = 30
+MOUNTED_FIXTURE_HORSE_HP = 50
+MOUNTED_FIXTURE_HORSE_STAMINA = 200
+
+DEFAULT_CREDENTIALS_PATH = Path(__file__).with_name(".fixture-credentials.json")
+
+
+class FixtureGuardError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class FixtureCredentials:
+    bot_login: str
+    bot_password: str
+    bot_character: str
+    observer_login: str
+    observer_password: str
+    observer_character: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {
+            "bot_login": self.bot_login,
+            "bot_password": self.bot_password,
+            "bot_character": self.bot_character,
+            "observer_login": self.observer_login,
+            "observer_password": self.observer_password,
+            "observer_character": self.observer_character,
+        }
+
+    @classmethod
+    def from_dict(cls, value: Any) -> "FixtureCredentials":
+        if not isinstance(value, dict):
+            raise FixtureGuardError("fixture credentials must be an object")
+        missing = {"bot_login", "bot_password", "bot_character", "observer_login", "observer_password", "observer_character"} - set(value)
+        if missing:
+            raise FixtureGuardError(f"fixture credentials are missing fields: {', '.join(sorted(missing))}")
+        return cls(**{key: str(value[key]) for key in value})
+
+
+def load_credentials(path: str | Path = DEFAULT_CREDENTIALS_PATH) -> FixtureCredentials:
+    credentials_path = Path(path)
+    if not credentials_path.is_file():
+        raise FixtureGuardError(f"fixture credentials file is missing: {credentials_path}")
+    try:
+        with credentials_path.open(encoding="utf-8") as handle:
+            return FixtureCredentials.from_dict(json.load(handle))
+    except (OSError, json.JSONDecodeError) as error:
+        raise FixtureGuardError(f"cannot read fixture credentials: {error}") from error
+
+
+def write_credentials(value: FixtureCredentials, path: str | Path = DEFAULT_CREDENTIALS_PATH) -> Path:
+    credentials_path = Path(path)
+    credentials_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = credentials_path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(value.as_dict(), indent=2) + "\n", encoding="utf-8")
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, credentials_path)
+    os.chmod(credentials_path, 0o600)
+    return credentials_path
+
+
+def assert_fixture_identity(credentials: FixtureCredentials, *, login: str | None = None, character: str | None = None) -> None:
+    """Fail closed when a live test targets anything other than the fixture."""
+    if login is not None and login != credentials.bot_login:
+        raise FixtureGuardError(
+            f"not_isolated_fixture: login {login!r} is not the dedicated fixture account {credentials.bot_login!r}"
+        )
+    if character is not None and character != credentials.bot_character:
+        raise FixtureGuardError(
+            f"not_isolated_fixture: character {character!r} is not the dedicated fixture character {credentials.bot_character!r}"
+        )
+
+def assert_fixture_world(view: Mapping[str, Any]) -> None:
+    """Fail closed unless the selected fixture is at the normal Jinno spawn."""
+    player = view.get("player")
+    if not isinstance(player, Mapping):
+        raise FixtureGuardError("fixture_world_unavailable: client PlayerView has no player")
+    empire = player.get("empire")
+    if empire != FIXTURE_EMPIRE:
+        raise FixtureGuardError(
+            f"not_jinno_fixture: empire {empire!r} is not Jinno ({FIXTURE_EMPIRE})"
+        )
+    x = player.get("x")
+    y = player.get("y")
+    if isinstance(x, bool) or not isinstance(x, int) or isinstance(y, bool) or not isinstance(y, int):
+        raise FixtureGuardError("fixture_world_unavailable: client PlayerView has no position")
+    if (x - FIXTURE_X) ** 2 + (y - FIXTURE_Y) ** 2 > FIXTURE_SPAWN_RADIUS**2:
+        raise FixtureGuardError(
+            f"not_jinno_spawn: position ({x}, {y}) is outside the Jinno creation area"
+        )
+
+
+def _spool_root() -> Path:
+    candidates = [
+        os.environ.get("M2_AGENT_SPOOL_DIR", ""),
+        os.path.expanduser("~/.local/share/containers/storage/volumes/metin2-agent-spool/_data"),
+    ]
+    for candidate in candidates:
+        if candidate:
+            path = Path(candidate).expanduser()
+            if path.is_dir():
+                return path
+    raise FixtureGuardError("agent spool directory is unavailable")
+
+
+def run_marker() -> Path:
+    path = _spool_root() / "runs"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def create_run_marker(run_id: str, credentials: FixtureCredentials) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", run_id):
+        raise FixtureGuardError("run id must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+    marker = run_marker() / f"{run_id}.json"
+    marker.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "run_id": run_id,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "fixture_login": credentials.bot_login,
+                "fixture_character": credentials.bot_character,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    os.chmod(marker, 0o600)
+    return marker
+
+
+def acquire_account_lock(run_id: str, credentials: FixtureCredentials) -> Path:
+    """Exclusively claim the fixture account for one run."""
+    lock_root = _spool_root() / "locks"
+    lock_root.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_root / f"{credentials.bot_login}.lock"
+    try:
+        descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError as error:
+        raise FixtureGuardError(
+            f"session_lock_busy: fixture account lock {lock_path} is held by another run"
+        ) from error
+    with os.fdopen(descriptor, "w") as handle:
+        handle.write(run_id + "\n")
+    return lock_path
+
+
+def release_account_lock(run_id: str, credentials: FixtureCredentials) -> None:
+    lock_path = _spool_root() / "locks" / f"{credentials.bot_login}.lock"
+    try:
+        owner = lock_path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return
+    if owner and owner != run_id:
+        raise FixtureGuardError(
+            f"session_lock_mismatch: lock {lock_path} belongs to {owner!r}, not {run_id!r}"
+        )
+    try:
+        lock_path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def game_entergame_count(credentials: FixtureCredentials, game_container: str = "metin2-game") -> int:
+    """Count ``ENTEREGAME`` log lines for the fixture character across cores."""
+    pattern = re.compile(rf"ENTEREGAME\s*:\s*{re.escape(credentials.bot_character)}\s")
+    total = 0
+    for core in ("first", "game1", "game2"):
+        try:
+            result = subprocess.run(
+                ["podman", "exec", game_container, "cat", f"/opt/metin2/var/channel1/{core}/syslog"],
+                capture_output=True,
+                timeout=20,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if result.returncode == 0:
+            text = result.stdout.decode("utf-8", errors="replace")
+            total += len([line for line in text.splitlines() if pattern.search(line)])
+    return total
+
+
+def classify_preemption(
+    run_id: str,
+    credentials: FixtureCredentials,
+    game_container: str = "metin2-game",
+    *,
+    own_entergames: int = 1,
+) -> str | None:
+    """Return the preemption code when the game core proves a foreign login.
+
+    A session preemption (the fixture account logged in elsewhere) appears in
+    the game-core syslog as an extra ``ENTEREGAME`` for the same character that
+    the run itself did not produce.  Everything else in the drop window stays
+    classified by its actual evidence (protocol errors, keepalive failures,
+    parser rejection).
+    """
+    marker = run_marker() / f"{run_id}.json"
+    expected = own_entergames
+    if marker.is_file():
+        try:
+            payload = json.loads(marker.read_text(encoding="utf-8"))
+            expected = max(expected, int(payload.get("entergames_expected", own_entergames)))
+        except (json.JSONDecodeError, ValueError):
+            pass
+    count = game_entergame_count(credentials, game_container)
+    if count > expected:
+        return "duplicate_login_session_preempted"
+    return None
+
+
+def build_fixture_sql(
+    credentials: FixtureCredentials,
+    *,
+    mounted_bot: bool = False,
+) -> tuple[str, str]:
+    """SQL that (re)creates the two dedicated fixture accounts/characters.
+
+    Returns (account_sql, player_sql); the game keeps ``account`` and
+    ``player`` in separate databases.
+    """
+    account_statements: list[str] = []
+    player_statements: list[str] = []
+
+    def esc(value: str) -> str:
+        return value.replace("'", "''")
+
+    for login, password, character in (
+        (credentials.bot_login, credentials.bot_password, credentials.bot_character),
+        (credentials.observer_login, credentials.observer_password, credentials.observer_character),
+    ):
+        account_statements.append(
+            f"-- fixture account {esc(login)}\n"
+            f"INSERT INTO account (login, password, social_id, email, create_time, is_testor, status, securitycode, empire, name_checked, last_play)\n"
+            f"VALUES ('{esc(login)}', PASSWORD('{esc(password)}'), '0000000', '', NOW(), 1, 'OK', '', {FIXTURE_EMPIRE}, 1, NOW())\n"
+            f"ON DUPLICATE KEY UPDATE password=VALUES(password), status='OK', empire={FIXTURE_EMPIRE}, name_checked=1, last_play=NOW();\n"
+        )
+        is_mounted_profile = mounted_bot and login == credentials.bot_login
+        if is_mounted_profile:
+            # Deterministic, naturally attainable level-50 warrior state:
+            # 49 level gains at their midpoint (40 HP / 20 SP), all 147 stat
+            # points assigned to ST then HT, and a full level-30 military horse.
+            hp, mp, stamina = 5240, 1240, 1135
+            random_hp, random_sp = 1960, 980
+            level, st, ht, dx, iq = MOUNTED_FIXTURE_LEVEL, 90, 67, 3, 3
+            horse_level = MOUNTED_FIXTURE_HORSE_LEVEL
+            horse_riding = 1
+            horse_hp = MOUNTED_FIXTURE_HORSE_HP
+            horse_stamina = MOUNTED_FIXTURE_HORSE_STAMINA
+            horse_hp_droptime = "UNIX_TIMESTAMP() + 259200"
+            skill_blob = "INSERT(REPEAT(CHAR(0), 1530), 788, 1, CHAR(10))"
+        else:
+            hp, mp, stamina = 760, 260, 800
+            random_hp = random_sp = 0
+            level, st, ht, dx, iq = FIXTURE_LEVEL, 6, 4, 3, 3
+            horse_level = horse_riding = horse_hp = horse_stamina = 0
+            horse_hp_droptime = "0"
+            skill_blob = "REPEAT(CHAR(0), 1530)"
+        player_statements.append(
+            f"-- fixture character {esc(character)}\n"
+            f"SET @aid_{esc(login)} = (SELECT id FROM account.account WHERE login='{esc(login)}');\n"
+            f"SET @old_pid_{esc(login)} = (SELECT id FROM player WHERE name='{esc(character)}' LIMIT 1);\n"
+            f"DELETE FROM item WHERE owner_id=@old_pid_{esc(login)};\n"
+            f"DELETE FROM player_index WHERE id=@aid_{esc(login)} OR pid1=@old_pid_{esc(login)} OR pid2=@old_pid_{esc(login)} OR pid3=@old_pid_{esc(login)} OR pid4=@old_pid_{esc(login)};\n"
+            f"DELETE FROM player WHERE id=@old_pid_{esc(login)} OR (account_id=@aid_{esc(login)} AND name='{esc(character)}');\n"
+            f"INSERT INTO player (account_id, name, job, voice, dir, x, y, z, map_index, exit_x, exit_y, exit_map_index, hp, mp, stamina, random_hp, random_sp, level, level_step, st, ht, dx, iq, exp, gold, stat_point, skill_point, skill_group, skill_level, alignment, horse_level, horse_riding, horse_hp, horse_hp_droptime, horse_stamina, last_play)\n"
+            f"VALUES (@aid_{esc(login)}, '{esc(character)}', 0, 0, 0, {FIXTURE_X}, {FIXTURE_Y}, 0, {FIXTURE_MAP_INDEX}, {FIXTURE_X}, {FIXTURE_Y}, {FIXTURE_MAP_INDEX}, {hp}, {mp}, {stamina}, {random_hp}, {random_sp}, {level}, 0, {st}, {ht}, {dx}, {iq}, 0, 0, 0, 0, 0, {skill_blob}, 0, {horse_level}, {horse_riding}, {horse_hp}, {horse_hp_droptime}, {horse_stamina}, NOW());\n"
+            f"SET @pid_{esc(login)} = LAST_INSERT_ID();\n"
+            f"INSERT INTO player_index (id, pid1, empire) VALUES (@aid_{esc(login)}, @pid_{esc(login)}, {FIXTURE_EMPIRE});\n"
+            f"INSERT INTO item (owner_id, window, pos, count, vnum) VALUES (@pid_{esc(login)}, 'EQUIPMENT', 4, 1, 10);\n"
+            f"INSERT INTO item (owner_id, window, pos, count, vnum) VALUES (@pid_{esc(login)}, 'INVENTORY', 0, 50, 27001);\n"
+        )
+        if is_mounted_profile:
+            player_statements.append(
+                f"INSERT INTO item (owner_id, window, pos, count, vnum) VALUES (@pid_{esc(login)}, 'INVENTORY', 2, 1, 50053);\n"
+            )
+    return "\n".join(account_statements), "\n".join(player_statements)
+
+
+_SQL_ESCAPE_OK = True

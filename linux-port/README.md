@@ -21,7 +21,7 @@ patch**:
 
 | | |
 |---|---|
-| [`patches/0001-r40250-linux-port.patch`](patches/0001-r40250-linux-port.patch) | 119 KB, **30 files**, 68 hunks, +1999 / −40. Every source change made to the server: the port, plus one clearly-labelled feature — see *WHAT IS NOT PART OF THE PORT* in the patch's own header. |
+| [`patches/0001-r40250-linux-port.patch`](patches/0001-r40250-linux-port.patch) | 145 KB, **37 files**, 81 hunks, +2614 / −43. Every source change made to the server: the port, plus the clearly-labelled agent bridge, trace, and quest features — see *WHAT IS NOT PART OF THE PORT* in the patch's own header. |
 | [`build-deps-40250.sh`](build-deps-40250.sh) | Builds the 32-bit dependency tree the r40250 Makefiles expect (Crypto++ 8.4.0, DevIL 1.8.0, MariaDB Connector/C 3.3.10, OpenSSL, zlib, libmd, and 40250's own forked Lua 5.0.3). |
 | [`fetch-sources.sh`](fetch-sources.sh) | Turns a clean checkout into a buildable Docker context: obtains the upstream archive, extracts source + `share/` + SQL dumps, applies the patch, runs `docker/prepare-context.sh`. |
 | [`docker/`](docker/) | The deployment. See [docker/README.md](docker/README.md). |

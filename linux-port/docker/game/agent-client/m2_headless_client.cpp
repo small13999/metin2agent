@@ -8,6 +8,9 @@
 #include "cipher.h"
 #include "tables.h"
 #include "packet.h"
+#include "char.h"
+#include "m2_packet_stream.h"
+#include "m2_attack_crc.h"
 #include "sequence.h"
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -17,12 +20,15 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <atomic>
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
+#include <fstream>
 #include <cstdint>
 #include <limits>
 #include <cstring>
+#include <deque>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -31,6 +37,8 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <array>
+#include <map>
 #include <vector>
 
 namespace
@@ -69,8 +77,157 @@ static_assert(sizeof(MovePacket) == 16, "move wire size");
 static_assert(sizeof(TargetPacket) == 5, "target wire size");
 static_assert(sizeof(ItemPickupPacket) == 5, "item pickup wire size");
 static_assert(sizeof(ItemPosition) == 3, "item position wire size");
-static_assert(sizeof(ItemUsePacket) == 4, "item use wire size");
 static_assert(sizeof(ChatPacket) == 4, "chat wire size");
+static_assert(sizeof(TPacketGCCreateFly) == 10, "create fly wire size");
+static_assert(sizeof(packet_quest_info) == 6, "quest info base wire size");
+
+constexpr size_t quest_info_packet_size(const uint8_t *data, size_t available)
+{
+    constexpr uint8_t IS_BEGIN = 1u << 0;
+    constexpr uint8_t TITLE = 1u << 1;
+    constexpr uint8_t CLOCK_NAME = 1u << 2;
+    constexpr uint8_t CLOCK_VALUE = 1u << 3;
+    constexpr uint8_t COUNTER_NAME = 1u << 4;
+    constexpr uint8_t COUNTER_VALUE = 1u << 5;
+    constexpr uint8_t ICON_FILE = 1u << 6;
+    constexpr uint8_t KNOWN_FLAGS =
+        IS_BEGIN | TITLE | CLOCK_NAME | CLOCK_VALUE |
+        COUNTER_NAME | COUNTER_VALUE | ICON_FILE;
+
+    if (available < sizeof(packet_quest_info))
+        return 0;
+
+    const uint8_t flags = data[offsetof(packet_quest_info, flag)];
+    if (flags & static_cast<uint8_t>(~KNOWN_FLAGS))
+        return m2::PACKET_NO_LENGTH;
+
+    size_t size = sizeof(packet_quest_info);
+    if (flags & IS_BEGIN)
+        size += 1;
+    if (flags & TITLE)
+        size += 30 + 1;
+    if (flags & CLOCK_NAME)
+        size += 16 + 1;
+    if (flags & CLOCK_VALUE)
+        size += sizeof(int);
+    if (flags & COUNTER_NAME)
+        size += 16 + 1;
+    if (flags & COUNTER_VALUE)
+        size += sizeof(int);
+    if (flags & ICON_FILE)
+        size += 24 + 1;
+    return size;
+}
+
+const m2::PacketRegistry &incoming_packet_registry()
+{
+    static const m2::PacketRegistry registry = [] {
+        m2::PacketRegistry value;
+        const auto fixed = [&value](uint8_t header, const char *name, size_t size) {
+            value.add(m2::fixed_packet(header, name, size));
+        };
+        const auto sized = [&value](
+            uint8_t header,
+            const char *name,
+            size_t offset,
+            size_t minimum
+        ) {
+            value.add(m2::length_prefixed_packet(
+                header,
+                name,
+                offset,
+                sizeof(uint16_t),
+                minimum,
+                std::numeric_limits<uint16_t>::max()
+            ));
+        };
+
+        fixed(HEADER_GC_HANDSHAKE, "handshake", sizeof(TPacketGCHandshake));
+        fixed(HEADER_GC_KEY_AGREEMENT, "key_agreement", sizeof(TPacketKeyAgreement));
+        fixed(HEADER_GC_KEY_AGREEMENT_COMPLETED, "key_agreement_completed", sizeof(TPacketKeyAgreementCompleted));
+        fixed(HEADER_GC_PHASE, "phase", sizeof(TPacketGCPhase));
+        fixed(HEADER_GC_PING, "ping", sizeof(TPacketGCPing));
+        fixed(HEADER_GC_AUTH_SUCCESS, "auth_success", sizeof(TPacketGCAuthSuccess));
+        fixed(HEADER_GC_AUTH_SUCCESS_OPENID, "auth_success_openid", sizeof(TPacketGCAuthSuccessOpenID));
+        fixed(HEADER_GC_EMPIRE, "empire", sizeof(TPacketGCEmpire));
+        fixed(HEADER_GC_LOGIN_SUCCESS_NEWSLOT, "login_success_newslot", sizeof(TPacketGCLoginSuccess));
+        fixed(HEADER_GC_LOGIN_FAILURE, "login_failure", sizeof(TPacketGCLoginFailure));
+
+        fixed(HEADER_GC_CHARACTER_ADD, "character_add", sizeof(TPacketGCCharacterAdd));
+        fixed(HEADER_GC_CHAR_ADDITIONAL_INFO, "character_additional_info", sizeof(TPacketGCCharacterAdditionalInfo));
+        fixed(HEADER_GC_CHARACTER_DEL, "character_del", sizeof(TPacketGCCharacterDelete));
+        fixed(HEADER_GC_CHARACTER_UPDATE, "character_update", sizeof(TPacketGCCharacterUpdate));
+        fixed(HEADER_GC_CHARACTER_UPDATE_NEW, "character_update_new", sizeof(TPacketGCCharacterUpdate));
+        fixed(HEADER_GC_MAIN_CHARACTER_OLD, "main_character_old", sizeof(TPacketGCMainCharacter));
+        fixed(HEADER_GC_MAIN_CHARACTER, "main_character", sizeof(TPacketGCMainCharacter));
+        fixed(HEADER_GC_MAIN_CHARACTER3_BGM, "main_character3_bgm", sizeof(TPacketGCMainCharacter3_BGM));
+        fixed(HEADER_GC_MAIN_CHARACTER4_BGM_VOL, "main_character4_bgm_vol", sizeof(TPacketGCMainCharacter4_BGM_VOL));
+        fixed(HEADER_GC_CHARACTER_POINTS, "character_points", sizeof(TPacketGCPoints));
+        fixed(HEADER_GC_CHARACTER_POINT_CHANGE, "character_point_change", sizeof(TPacketGCPointChange));
+        fixed(HEADER_GC_STUN, "stun", sizeof(TPacketGCStun));
+        fixed(HEADER_GC_DEAD, "dead", sizeof(TPacketGCDead));
+        fixed(HEADER_GC_MOVE, "move", sizeof(TPacketGCMove));
+        fixed(HEADER_GC_TIME, "time", sizeof(TPacketGCTime));
+        fixed(HEADER_GC_CHANNEL, "channel", sizeof(TPacketGCChannel));
+        fixed(HEADER_GC_WALK_MODE, "walk_mode", sizeof(TPacketGCWalkMode));
+        fixed(HEADER_GC_SKILL_GROUP, "skill_group", sizeof(TPacketGCChangeSkillGroup));
+        fixed(HEADER_GC_SKILL_LEVEL, "skill_level", sizeof(TPacketGCSkillLevel));
+        fixed(HEADER_GC_ITEM_SET, "item_set", sizeof(TPacketGCItemSet));
+        fixed(HEADER_GC_ITEM_DEL, "item_del", sizeof(TPacketGCItemDel));
+        fixed(HEADER_GC_ITEM_USE, "item_use", sizeof(packet_item_use));
+        fixed(HEADER_GC_ITEM_UPDATE, "item_update", sizeof(TPacketGCItemUpdate));
+        fixed(HEADER_GC_ITEM_GROUND_ADD, "item_ground_add", sizeof(TPacketGCItemGroundAdd));
+        fixed(HEADER_GC_ITEM_GROUND_DEL, "item_ground_del", sizeof(TPacketGCItemGroundDel));
+        fixed(HEADER_GC_ITEM_OWNERSHIP, "item_ownership", sizeof(TPacketGCItemOwnership));
+        fixed(HEADER_GC_QUICKSLOT_ADD, "quickslot_add", sizeof(packet_quickslot_add));
+        fixed(HEADER_GC_QUICKSLOT_DEL, "quickslot_del", sizeof(packet_quickslot_del));
+        fixed(HEADER_GC_QUICKSLOT_SWAP, "quickslot_swap", sizeof(packet_quickslot_swap));
+        fixed(HEADER_GC_MOTION, "motion", sizeof(packet_motion));
+        fixed(HEADER_GC_SHOP_SIGN, "shop_sign", sizeof(TPacketGCShopSign));
+        fixed(HEADER_GC_EXCHANGE, "exchange", sizeof(packet_exchange));
+        fixed(HEADER_GC_CHARACTER_POSITION, "character_position", sizeof(packet_position));
+        fixed(HEADER_GC_TARGET, "target", sizeof(TPacketGCTarget));
+        fixed(HEADER_GC_WARP, "warp", sizeof(TPacketGCWarp));
+        fixed(HEADER_GC_OWNERSHIP, "ownership", sizeof(TPacketGCOwnership));
+        fixed(HEADER_GC_SEPCIAL_EFFECT, "special_effect", sizeof(TPacketGCSpecialEffect));
+        fixed(HEADER_GC_AFFECT_ADD, "affect_add", sizeof(TPacketGCAffectAdd));
+        fixed(HEADER_GC_AFFECT_REMOVE, "affect_remove", sizeof(TPacketGCAffectRemove));
+        fixed(HEADER_GC_TARGET_CREATE, "target_create", sizeof(TPacketGCTargetCreate));
+        fixed(HEADER_GC_TARGET_UPDATE, "target_update", sizeof(TPacketGCTargetUpdate));
+        fixed(HEADER_GC_TARGET_DELETE, "target_delete", sizeof(TPacketGCTargetDelete));
+        fixed(HEADER_GC_PARTY_ADD, "party_add", sizeof(TPacketGCPartyAdd));
+        fixed(HEADER_GC_PARTY_UPDATE, "party_update", sizeof(TPacketGCPartyUpdate));
+        fixed(HEADER_GC_PARTY_REMOVE, "party_remove", sizeof(TPacketGCPartyRemove));
+        fixed(HEADER_GC_PARTY_LINK, "party_link", sizeof(TPacketGCPartyLink));
+        fixed(HEADER_GC_PARTY_UNLINK, "party_unlink", sizeof(TPacketGCPartyUnlink));
+        fixed(HEADER_GC_CREATE_FLY, "create_fly", sizeof(TPacketGCCreateFly));
+        fixed(HEADER_GC_DAMAGE_INFO, "damage_info", sizeof(TPacketGCDamageInfo));
+
+        sized(HEADER_GC_CHAT, "chat", offsetof(TPacketGCChat, size), sizeof(TPacketGCChat));
+        sized(HEADER_GC_WHISPER, "whisper", offsetof(TPacketGCWhisper, wSize), sizeof(TPacketGCWhisper));
+        sized(HEADER_GC_SCRIPT, "script", offsetof(packet_script, size), sizeof(packet_script));
+        sized(HEADER_GC_SYNC_POSITION, "sync_position", offsetof(TPacketGCSyncPosition, wSize), sizeof(TPacketGCSyncPosition));
+        sized(HEADER_GC_SHOP, "shop", offsetof(TPacketGCShop, size), sizeof(TPacketGCShop));
+        value.add(m2::resolved_packet(
+            HEADER_GC_QUEST_INFO,
+            "quest_info",
+            sizeof(packet_quest_info),
+            sizeof(packet_quest_info) + 99,
+            quest_info_packet_size
+        ));
+        sized(HEADER_GC_MESSENGER, "messenger", offsetof(packet_messenger, size), sizeof(packet_messenger));
+        sized(HEADER_GC_GUILD, "guild", offsetof(packet_guild, size), sizeof(packet_guild));
+        sized(HEADER_GC_DUNGEON, "dungeon", offsetof(packet_dungeon, size), sizeof(packet_dungeon));
+        sized(HEADER_GC_NPC_POSITION, "npc_position", offsetof(TPacketGCNPCPosition, size), sizeof(TPacketGCNPCPosition));
+        sized(HEADER_GC_SYMBOL_DATA, "symbol_data", offsetof(packet_symbol_data, size), sizeof(packet_symbol_data));
+        sized(HEADER_GC_LAND_LIST, "land_list", offsetof(packet_land_list, size), sizeof(packet_land_list));
+        return value;
+    }();
+    return registry;
+}
+
+using IncomingFrame = m2::PacketFrame;
+
 class ClientError : public std::runtime_error
 {
 public:
@@ -166,11 +323,252 @@ uint32_t parse_uint32(const std::string &value, const char *name)
     return static_cast<uint32_t>(parsed);
 }
 
+uint32_t parse_crc_environment(const char *name)
+{
+    const char *value = std::getenv(name);
+    if (!value || !*value || value[0] == '-')
+        throw ClientError(std::string("missing ") + name);
+
+    char *end = nullptr;
+    errno = 0;
+    const unsigned long long parsed = std::strtoull(value, &end, 0);
+    if (
+        errno || !end || end == value || *end ||
+        parsed > std::numeric_limits<uint32_t>::max()
+    )
+        throw ClientError(std::string("invalid ") + name);
+    return static_cast<uint32_t>(parsed);
+}
+
+class AttackCrcState
+{
+public:
+    void configure_from_environment()
+    {
+        crc_.clear();
+        source_ = "unconfigured";
+
+        const char *mode = std::getenv("M2_ATTACK_CRC_MODE");
+        if (mode && *mode)
+        {
+            if (std::strcmp(mode, "zero") != 0)
+                throw ClientError("M2_ATTACK_CRC_MODE must be zero");
+            crc_.configure(0, 0);
+            source_ = "zero-locale";
+            return;
+        }
+
+        const char *process = std::getenv("M2_ATTACK_CRC_PROC");
+        const char *file = std::getenv("M2_ATTACK_CRC_FILE");
+        if ((!process || !*process) && (!file || !*file))
+            return;
+        if (!process || !*process || !file || !*file)
+            throw ClientError("M2_ATTACK_CRC_PROC and M2_ATTACK_CRC_FILE are both required");
+
+        crc_.configure(
+            parse_crc_environment("M2_ATTACK_CRC_PROC"),
+            parse_crc_environment("M2_ATTACK_CRC_FILE")
+        );
+        source_ = "reference-values";
+    }
+
+    void reset()
+    {
+        crc_.reset();
+    }
+
+    bool configured() const
+    {
+        return crc_.configured();
+    }
+
+    m2::AttackCrcPair next_pair()
+    {
+        return crc_.next_pair();
+    }
+
+    std::string status_json() const
+    {
+        std::ostringstream out;
+        out << "{\"status\":" << json_string(configured() ? "ready" : "blocked")
+            << ",\"source\":" << json_string(source_)
+            << ",\"next_piece_index\":" << crc_.next_piece_index() << "}";
+        return out.str();
+    }
+
+private:
+    m2::AttackCrc crc_;
+    std::string source_ = "unconfigured";
+};
+
 std::string action_json(const char *name)
 {
     return std::string("{\"ok\":true,\"action\":{\"name\":") + json_string(name) +
         ",\"sent\":true,\"transport\":\"client-protocol-unverified\"}}";
 }
+uint64_t monotonic_millis()
+{
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()
+        ).count()
+    );
+}
+
+class NativeTrace
+{
+public:
+    void event(const char *name, const std::string &body)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!initialize_locked() || event_count_ >= max_events_)
+            return;
+        std::ostringstream line;
+        line << "{\"schema_version\":1,\"event_id\":" << (event_count_ + 1)
+             << ",\"monotonic_ms\":" << monotonic_millis()
+             << ",\"event\":\"" << name << "\",\"body\":" << body << "}\n";
+        const std::string serialized = line.str();
+        if (bytes_written_ + serialized.size() > max_bytes_)
+        {
+            output_.close();
+            enabled_ = false;
+            return;
+        }
+        output_ << serialized;
+        output_.flush();
+        if (!output_)
+        {
+            output_.close();
+            enabled_ = false;
+            return;
+        }
+        bytes_written_ += serialized.size();
+        ++event_count_;
+    }
+
+    void packet(const char *direction, uint8_t header, const char *name, size_t bytes)
+    {
+        std::ostringstream body;
+        body << "{\"direction\":\"" << direction
+             << "\",\"header\":" << static_cast<unsigned>(header)
+             << ",\"name\":\"" << name
+             << "\",\"wire_bytes\":" << bytes << "}";
+        event("client_packet", body.str());
+    }
+
+    void move_action(
+        uint8_t function,
+        uint8_t argument,
+        uint8_t rotation,
+        int32_t x,
+        int32_t y
+    )
+    {
+        std::ostringstream body;
+        body << "{\"name\":\"move\",\"function\":" << static_cast<unsigned>(function)
+             << ",\"argument\":" << static_cast<unsigned>(argument)
+             << ",\"rotation\":" << static_cast<unsigned>(rotation)
+             << ",\"x\":" << x << ",\"y\":" << y << "}";
+        event("action", body.str());
+    }
+
+    void attack_action(
+        uint8_t attack_type,
+        uint32_t target_vid,
+        int32_t target_x,
+        int32_t target_y,
+        uint8_t crc_process_piece,
+        uint8_t crc_file_piece
+    )
+    {
+        std::ostringstream body;
+        body << "{\"name\":\"attack\",\"attack_type\":" << static_cast<unsigned>(attack_type)
+             << ",\"target_vid\":" << target_vid
+             << ",\"target_x\":" << target_x
+             << ",\"target_y\":" << target_y
+             << ",\"crc_process_piece\":" << static_cast<unsigned>(crc_process_piece)
+             << ",\"crc_file_piece\":" << static_cast<unsigned>(crc_file_piece)
+             << ",\"crc_ready\":true}";
+        event("action", body.str());
+    }
+
+private:
+    bool initialize_locked()
+    {
+        if (initialized_)
+            return enabled_;
+        initialized_ = true;
+        const char *path = std::getenv("M2_AGENT_CLIENT_TRACE_FILE");
+        if (!path || !*path)
+            return false;
+        max_events_ = parse_limit("M2_AGENT_CLIENT_TRACE_MAX_EVENTS", 10000, 1000000);
+        max_bytes_ = parse_limit("M2_AGENT_CLIENT_TRACE_MAX_BYTES", 4 * 1024 * 1024, 64 * 1024 * 1024);
+        output_.open(path, std::ios::out | std::ios::app);
+        enabled_ = output_.good();
+        if (enabled_)
+        {
+            output_.seekp(0, std::ios::end);
+            const std::streamoff existing = output_.tellp();
+            if (existing > 0)
+                bytes_written_ = static_cast<size_t>(existing);
+            if (bytes_written_ >= max_bytes_ || (event_count_ = count_existing_events(path, max_events_)) >= max_events_)
+            {
+                output_.close();
+                enabled_ = false;
+            }
+        }
+        return enabled_;
+    }
+
+    static size_t count_existing_events(const char *path, size_t limit)
+    {
+        std::ifstream existing(path, std::ios::binary);
+        size_t count = 0;
+        char buffer[4096];
+        while (existing && count < limit)
+        {
+            existing.read(buffer, sizeof(buffer));
+            const std::streamsize received = existing.gcount();
+            for (std::streamsize index = 0; index < received && count < limit; ++index)
+                if (buffer[index] == '\n')
+                    ++count;
+        }
+        return count;
+    }
+
+    static size_t parse_limit(const char *name, size_t fallback, size_t maximum)
+    {
+        const char *value = std::getenv(name);
+        if (!value || !*value)
+            return fallback;
+        char *end = nullptr;
+        const unsigned long long parsed = std::strtoull(value, &end, 10);
+        if (end == value || *end || parsed == 0)
+            return fallback;
+        return static_cast<size_t>(std::min<unsigned long long>(parsed, maximum));
+    }
+
+    std::mutex mutex_;
+    std::ofstream output_;
+    bool initialized_ = false;
+    bool enabled_ = false;
+    size_t event_count_ = 0;
+    size_t bytes_written_ = 0;
+    size_t max_events_ = 10000;
+    size_t max_bytes_ = 4 * 1024 * 1024;
+};
+
+NativeTrace &native_trace()
+{
+    static NativeTrace trace;
+    return trace;
+}
+
+void trace_intent(const char *name)
+{
+    native_trace().event("intent", std::string("{\"name\":\"") + name + "\"}");
+}
+
 
 class Wire
 {
@@ -371,6 +769,56 @@ private:
     std::mutex send_mutex_;
 };
 
+class IncomingReader
+{
+public:
+    explicit IncomingReader(Wire &wire)
+        : wire_(wire), framer_(incoming_packet_registry()) {}
+
+    IncomingFrame next()
+    {
+        while (pending_.empty())
+        {
+            uint8_t buffer[8192];
+            const ssize_t received = wire_.receive_encrypted_some(buffer, sizeof(buffer));
+            if (received <= 0)
+            {
+                throw ClientError(
+                    received == 0
+                        ? "Metin2 server closed the connection"
+                        : "Metin2 socket read failed"
+                );
+            }
+            std::vector<IncomingFrame> frames = framer_.push(
+                buffer,
+                static_cast<size_t>(received)
+            );
+            for (IncomingFrame &frame : frames)
+                pending_.push_back(std::move(frame));
+        }
+        IncomingFrame frame = std::move(pending_.front());
+        pending_.pop_front();
+        return frame;
+    }
+
+    IncomingFrame next_non_ping()
+    {
+        while (true)
+        {
+            IncomingFrame frame = next();
+            if (frame.spec->header != HEADER_GC_PING)
+                return frame;
+            const uint8_t pong = HEADER_CG_PONG;
+            wire_.send_encrypted(&pong, sizeof(pong));
+        }
+    }
+
+private:
+    Wire &wire_;
+    m2::PacketFramer framer_;
+    std::deque<IncomingFrame> pending_;
+};
+
 struct Character
 {
     size_t index;
@@ -385,17 +833,85 @@ struct Character
     uint8_t skill_group;
 };
 
+struct ClientActor
+{
+    uint32_t vid = 0;
+    std::string name;
+    std::string kind = "character";
+    uint16_t race = 0;
+    int32_t level = 0;
+    int32_t x = 0;
+    int32_t y = 0;
+    int32_t z = 0;
+    uint8_t rotation = 0;
+    bool dead = false;
+    int32_t hp_percent = -1;
+    uint32_t owner_vid = 0;
+    uint32_t mount_vnum = 0;
+};
+
+struct ClientInventoryItem
+{
+    uint16_t slot = 0;
+    uint32_t vnum = 0;
+    uint8_t count = 0;
+};
+
+struct ClientGroundItem
+{
+    uint32_t vid = 0;
+    uint32_t vnum = 0;
+    uint8_t count = 1;
+    int32_t x = 0;
+    int32_t y = 0;
+    int32_t z = 0;
+    std::string owner;
+};
+
+struct PlayerView
+{
+    uint8_t phase = PHASE_CLOSE;
+    uint64_t sequence = 0;
+    uint64_t map_generation = 0;
+    bool player_received = false;
+    uint32_t player_vid = 0;
+    std::string player_name;
+    uint16_t player_race = 0;
+    uint8_t player_empire = 0;
+    int32_t player_x = 0;
+    int32_t player_y = 0;
+    int32_t player_z = 0;
+    uint8_t player_rotation = 0;
+    std::string player_position_source;
+    uint8_t player_skill_group = 0;
+    uint32_t player_mount_vnum = 0;
+    std::array<int32_t, POINT_MAX_NUM> points{};
+    bool points_received = false;
+    std::map<uint32_t, ClientActor> actors;
+    std::map<uint16_t, ClientInventoryItem> inventory;
+    std::map<uint32_t, ClientGroundItem> ground_items;
+
+    void clear()
+    {
+        *this = PlayerView{};
+    }
+};
+
 class HeadlessClient
 {
 public:
     HeadlessClient()
         : auth_port_(0), game_port_(0), connected_game_port_(0), login_key_(0),
-          in_world_(false), player_x_(0), player_y_(0), target_vid_(0), draining_(false) {}
+          in_world_(false), player_x_(0), player_y_(0),
+          observation_valid_(false), target_vid_(0), draining_(false) {}
+
     ~HeadlessClient() { reset(); }
 
     void create(const std::string &host, int auth_port, int game_port, const std::string &login, const std::string &password)
     {
+        trace_intent("client_create");
         reset();
+        attack_crc_.configure_from_environment();
         if (login.empty() || login.size() >= LOGIN_LEN || password.empty() || password.size() >= PASSWORD_LEN)
             throw ClientError("login or password exceeds the Metin2 protocol limit");
         host_ = host;
@@ -414,6 +930,7 @@ public:
         std::memcpy(request.passwd, password.data(), password.size());
         std::memcpy(request.adwClientKey, client_key_, sizeof(client_key_));
         auth.send_encrypted(&request, sizeof(request));
+        native_trace().packet("outgoing", HEADER_CG_LOGIN3, "login3", sizeof(request));
         login_key_ = read_auth_result(auth);
         auth.close();
         connect_game(game_port_);
@@ -426,8 +943,23 @@ public:
         return characters_;
     }
 
+    std::string attack_crc_status() const
+    {
+        return std::string("{\"ok\":true,\"attack_crc\":") + attack_crc_.status_json() + "}";
+    }
+
+    std::string player_view() const
+    {
+        native_trace().event("observation", "{\"name\":\"state\"}");
+        require_world();
+        if (!observation_valid_ || !draining_)
+            throw ClientError("client packet observation is unavailable");
+        return player_view_json();
+    }
+
     Character select(size_t index)
     {
+        trace_intent("login_with_character");
         if (!game_ || index >= characters_.size() || characters_[index].id == 0)
             throw ClientError("character index is unavailable");
         Character selected = characters_[index];
@@ -439,26 +971,37 @@ public:
             selected = characters_[index];
         }
 
+        {
+            std::lock_guard<std::mutex> lock(view_mutex_);
+            view_.clear();
+        }
+        player_x_ = selected.x;
+        player_y_ = selected.y;
+        target_vid_ = 0;
+        start_drain();
+
         const uint8_t request[2] = {HEADER_CG_CHARACTER_SELECT, static_cast<uint8_t>(index)};
         game_->send_encrypted(request, sizeof(request));
+        native_trace().packet("outgoing", HEADER_CG_CHARACTER_SELECT, "character_select", sizeof(request));
         wait_for_phase(PHASE_LOADING);
         ClientVersionPacket version{};
         version.header = HEADER_CG_CLIENT_VERSION2;
         std::strcpy(version.filename, "m2-headless-client");
         std::strcpy(version.timestamp, "1215955205");
         game_->send_encrypted(&version, sizeof(version));
+        native_trace().packet("outgoing", HEADER_CG_CLIENT_VERSION2, "client_version", sizeof(version));
+
         const uint8_t enter = HEADER_CG_ENTERGAME;
         game_->send_encrypted(&enter, sizeof(enter));
-        player_x_ = selected.x;
-        player_y_ = selected.y;
-        target_vid_ = 0;
+        native_trace().packet("outgoing", HEADER_CG_ENTERGAME, "entergame", sizeof(enter));
         in_world_ = true;
-        start_drain();
+        observation_valid_ = true;
+        wait_for_initial_view();
         return selected;
     }
-
     void reset()
     {
+        observation_valid_ = false;
         draining_ = false;
         if (game_)
             game_->close();
@@ -466,6 +1009,10 @@ public:
             drain_thread_.join();
         game_.reset();
         characters_.clear();
+        {
+            std::lock_guard<std::mutex> lock(view_mutex_);
+            view_.clear();
+        }
         login_.clear();
         login_key_ = 0;
         connected_game_port_ = 0;
@@ -473,51 +1020,214 @@ public:
         player_x_ = 0;
         player_y_ = 0;
         target_vid_ = 0;
+        attack_crc_.reset();
     }
 
-    std::string move_to(int32_t x, int32_t y)
+    std::string move_state(
+        int32_t packet_x,
+        int32_t packet_y,
+        int32_t actual_x,
+        int32_t actual_y,
+        uint32_t rotation
+    )
     {
+        trace_intent("move_state");
         require_world();
-        const double dx = static_cast<double>(x) - player_x_;
-        const double dy = static_cast<double>(y) - player_y_;
+        const double dx = static_cast<double>(packet_x) - player_x_;
+        const double dy = static_cast<double>(packet_y) - player_y_;
         if (std::hypot(dx, dy) > MAX_CLIENT_MOVE_DISTANCE)
-            throw ClientError("move exceeds the normal client packet distance limit");
-        send_move(FUNC_MOVE, 0, x, y, rotation_to(x, y));
-        player_x_ = x;
-        player_y_ = y;
-        return action_json("move_to");
+            throw ClientError("move state exceeds the normal client packet distance limit");
+        if (rotation >= 72)
+            throw ClientError("move rotation must be a 5-degree wire value in [0, 71]");
+        send_move(
+            FUNC_MOVE,
+            0,
+            packet_x,
+            packet_y,
+            static_cast<uint8_t>(rotation)
+        );
+        {
+            std::lock_guard<std::mutex> lock(view_mutex_);
+            player_x_ = actual_x;
+            player_y_ = actual_y;
+            if (view_.player_received)
+            {
+                view_.player_x = actual_x;
+                view_.player_y = actual_y;
+                view_.player_rotation = static_cast<uint8_t>(rotation);
+                view_.player_position_source = "client_motion_model";
+            }
+        }
+        return action_json("move_state");
+    }
+    std::string select_target(uint32_t vid)
+    {
+        trace_intent("select_target");
+        require_world();
+        if (!vid)
+            throw ClientError("target VID must be positive");
+        const TargetPacket target = {HEADER_CG_TARGET, vid};
+        game_->send_encrypted(&target, sizeof(target));
+        native_trace().packet("outgoing", HEADER_CG_TARGET, "target", sizeof(target));
+        target_vid_ = vid;
+        return action_json("select_target");
     }
 
     std::string attack(uint32_t vid, int32_t target_x, int32_t target_y)
     {
+        trace_intent("attack");
         require_world();
         if (!vid)
             throw ClientError("target VID must be positive");
+        if (!attack_crc_.configured())
+            throw ClientError(
+                "attack CRC is not configured; set M2_ATTACK_CRC_MODE=zero or "
+                "M2_ATTACK_CRC_PROC and M2_ATTACK_CRC_FILE"
+            );
         if (target_vid_ != vid)
         {
             const TargetPacket target = {HEADER_CG_TARGET, vid};
             game_->send_encrypted(&target, sizeof(target));
+            native_trace().packet("outgoing", HEADER_CG_TARGET, "target", sizeof(target));
             target_vid_ = vid;
         }
         const uint8_t rotation = rotation_to(target_x, target_y);
         send_move(FUNC_ATTACK, 0, player_x_, player_y_, rotation);
-        const AttackPacket attack = {HEADER_CG_ATTACK, 0, vid, 0, 0};
+        const m2::AttackCrcPair crc = attack_crc_.next_pair();
+        const AttackPacket attack = {
+            HEADER_CG_ATTACK,
+            0,
+            vid,
+            crc.process_piece,
+            crc.file_piece,
+        };
         game_->send_encrypted(&attack, sizeof(attack));
+        native_trace().packet("outgoing", HEADER_CG_ATTACK, "attack", sizeof(attack));
+        native_trace().attack_action(
+            0,
+            vid,
+            target_x,
+            target_y,
+            crc.process_piece,
+            crc.file_piece
+        );
         return action_json("attack");
+    }
+
+    std::string combo_state(uint32_t motion_index, uint32_t rotation)
+    {
+        trace_intent("combo_state");
+        require_world();
+        if (motion_index > 254)
+            throw ClientError("combo motion index must fit the packet argument byte");
+        if (rotation >= 72)
+            throw ClientError("combo rotation must be a 5-degree wire value in [0, 71]");
+        send_move(
+            FUNC_COMBO,
+            static_cast<uint8_t>(motion_index),
+            player_x_,
+            player_y_,
+            static_cast<uint8_t>(rotation)
+        );
+        return action_json("combo_state");
+    }
+
+    std::string attack_victims(const std::vector<uint32_t> &victim_vids)
+    {
+        trace_intent("attack_victims");
+        require_world();
+        if (victim_vids.empty())
+            throw ClientError("attack_victims requires at least one victim VID");
+        if (victim_vids.size() > 16)
+            throw ClientError("attack_victims exceeds the client per-swing victim limit");
+        if (!attack_crc_.configured())
+            throw ClientError(
+                "attack CRC is not configured; set M2_ATTACK_CRC_MODE=zero or "
+                "M2_ATTACK_CRC_PROC and M2_ATTACK_CRC_FILE"
+            );
+        for (uint32_t victim_vid : victim_vids)
+        {
+            if (!victim_vid)
+                throw ClientError("attack victim VID must be positive");
+            const m2::AttackCrcPair crc = attack_crc_.next_pair();
+            const AttackPacket attack = {
+                HEADER_CG_ATTACK,
+                0,
+                victim_vid,
+                crc.process_piece,
+                crc.file_piece,
+            };
+            game_->send_encrypted(&attack, sizeof(attack));
+            native_trace().packet("outgoing", HEADER_CG_ATTACK, "attack", sizeof(attack));
+            native_trace().attack_action(
+                0,
+                victim_vid,
+                player_x_,
+                player_y_,
+                crc.process_piece,
+                crc.file_piece
+            );
+        }
+        return action_json("attack_victims");
+    }
+
+    std::string sync_victims(const std::vector<std::array<int32_t, 3>> &elements)
+    {
+        trace_intent("sync_victims");
+        require_world();
+        if (elements.empty())
+            throw ClientError("sync_victims requires at least one element");
+        if (elements.size() > 16)
+            throw ClientError("sync_victims exceeds the per-flush victim limit");
+        const size_t payload_size =
+            sizeof(TPacketCGSyncPosition) +
+            sizeof(TPacketCGSyncPositionElement) * elements.size();
+        std::vector<uint8_t> packet(payload_size);
+        TPacketCGSyncPosition header{};
+        header.bHeader = HEADER_CG_SYNC_POSITION;
+        header.wSize = static_cast<uint16_t>(payload_size);
+        std::memcpy(packet.data(), &header, sizeof(header));
+        for (size_t index = 0; index < elements.size(); ++index)
+        {
+            TPacketCGSyncPositionElement element{};
+            element.dwVID = static_cast<uint32_t>(elements[index][0]);
+            element.lX = elements[index][1];
+            element.lY = elements[index][2];
+            std::memcpy(packet.data() + sizeof(header) + index * sizeof(element), &element, sizeof(element));
+        }
+        game_->send_encrypted(packet.data(), packet.size());
+        {
+            std::lock_guard<std::mutex> lock(view_mutex_);
+            for (const auto &element : elements)
+            {
+                const uint32_t vid = static_cast<uint32_t>(element[0]);
+                auto actor = view_.actors.find(vid);
+                if (actor != view_.actors.end())
+                {
+                    actor->second.x = element[1];
+                    actor->second.y = element[2];
+                }
+            }
+        }
+        native_trace().packet("outgoing", HEADER_CG_SYNC_POSITION, "sync_position", packet.size());
+        return action_json("sync_victims");
     }
 
     std::string pickup(uint32_t vid)
     {
+        trace_intent("pickup");
         require_world();
         if (!vid)
             throw ClientError("item VID must be positive");
         const ItemPickupPacket packet = {HEADER_CG_ITEM_PICKUP, vid};
         game_->send_encrypted(&packet, sizeof(packet));
+        native_trace().packet("outgoing", HEADER_CG_ITEM_PICKUP, "item_pickup", sizeof(packet));
         return action_json("pickup");
     }
 
     std::string use_item(uint32_t slot)
     {
+        trace_intent("use_item");
         require_world();
         if (slot >= INVENTORY_SLOT_COUNT)
             throw ClientError("inventory slot is unavailable");
@@ -526,36 +1236,40 @@ public:
         packet.Cell.window_type = INVENTORY;
         packet.Cell.cell = static_cast<uint16_t>(slot);
         game_->send_encrypted(&packet, sizeof(packet));
+        native_trace().packet("outgoing", HEADER_CG_ITEM_USE, "item_use", sizeof(packet));
         return action_json("use_item");
     }
 
     std::string revive()
     {
+        trace_intent("revive");
         require_world();
         send_chat("/restart_here");
         return action_json("revive");
     }
 
+    std::string ride()
+    {
+        trace_intent("ride");
+        require_world();
+        send_chat("/ride");
+        return action_json("ride");
+    }
+
     std::string stop()
     {
+        trace_intent("stop");
         require_world();
         send_move(FUNC_WAIT, 0, player_x_, player_y_, 0);
         return action_json("stop");
     }
 
-    std::string sync_state(int32_t x, int32_t y)
-    {
-        require_world();
-        player_x_ = x;
-        player_y_ = y;
-        return "{\"ok\":true,\"synced\":true}";
-    }
 
 private:
     void require_world() const
     {
-        if (!game_ || !in_world_)
-            throw ClientError("select a character before sending gameplay actions");
+        if (!game_ || !in_world_ || !observation_valid_ || !draining_)
+            throw ClientError("client packet session is unavailable");
     }
 
     uint32_t client_time() const
@@ -563,6 +1277,540 @@ private:
         if (!game_)
             throw ClientError("Metin2 game session is unavailable");
         return game_->server_time();
+    }
+
+    static const char *actor_kind(uint8_t type)
+    {
+        switch (type)
+        {
+            case CHAR_TYPE_MONSTER: return "monster";
+            case CHAR_TYPE_NPC: return "npc";
+            case CHAR_TYPE_STONE: return "stone";
+            case CHAR_TYPE_WARP: return "warp";
+            case CHAR_TYPE_DOOR: return "door";
+            case CHAR_TYPE_BUILDING: return "building";
+            case CHAR_TYPE_HORSE: return "horse";
+            case CHAR_TYPE_GOTO: return "goto";
+            default: return "character";
+        }
+    }
+
+    static bool fixed_frame(const IncomingFrame &frame, size_t size)
+    {
+        return frame.bytes.size() == size;
+    }
+
+    void apply_frame(const IncomingFrame &frame)
+    {
+        if (frame.bytes.empty())
+            return;
+        native_trace().packet(
+            "incoming",
+            frame.spec->header,
+            frame.spec->name,
+            frame.bytes.size()
+        );
+
+        std::lock_guard<std::mutex> lock(view_mutex_);
+        ++view_.sequence;
+        const uint8_t header = frame.bytes[0];
+
+        if (header == HEADER_GC_PHASE && fixed_frame(frame, sizeof(TPacketGCPhase)))
+        {
+            TPacketGCPhase packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            view_.phase = packet.phase;
+            if (packet.phase == PHASE_CLOSE)
+            {
+                view_.actors.clear();
+                view_.inventory.clear();
+                view_.ground_items.clear();
+            }
+            return;
+        }
+
+        if (
+            (header == HEADER_GC_MAIN_CHARACTER || header == HEADER_GC_MAIN_CHARACTER_OLD) &&
+            fixed_frame(frame, sizeof(TPacketGCMainCharacter))
+        )
+        {
+            TPacketGCMainCharacter packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            view_.player_received = true;
+            view_.player_vid = packet.dwVID;
+            view_.player_name = fixed_string(packet.szName, sizeof(packet.szName));
+            view_.player_race = packet.wRaceNum;
+            view_.player_empire = packet.empire;
+            view_.player_x = packet.lx;
+            view_.player_y = packet.ly;
+            view_.player_z = packet.lz;
+            view_.player_skill_group = packet.skill_group;
+            view_.actors.erase(packet.dwVID);
+            player_x_ = packet.lx;
+            player_y_ = packet.ly;
+            return;
+        }
+        if (header == HEADER_GC_MAIN_CHARACTER3_BGM && fixed_frame(frame, sizeof(TPacketGCMainCharacter3_BGM)))
+        {
+            TPacketGCMainCharacter3_BGM packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            view_.player_received = true;
+            view_.player_vid = packet.dwVID;
+            view_.player_name = fixed_string(packet.szChrName, sizeof(packet.szChrName));
+            view_.player_race = packet.wRaceNum;
+            view_.player_empire = packet.empire;
+            view_.player_x = packet.lx;
+            view_.player_y = packet.ly;
+            view_.player_z = packet.lz;
+            view_.player_skill_group = packet.skill_group;
+            view_.actors.erase(packet.dwVID);
+            player_x_ = packet.lx;
+            player_y_ = packet.ly;
+            return;
+        }
+
+        if (header == HEADER_GC_MAIN_CHARACTER4_BGM_VOL && fixed_frame(frame, sizeof(TPacketGCMainCharacter4_BGM_VOL)))
+        {
+            TPacketGCMainCharacter4_BGM_VOL packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            view_.player_received = true;
+            view_.player_vid = packet.dwVID;
+            view_.player_name = fixed_string(packet.szChrName, sizeof(packet.szChrName));
+            view_.player_race = packet.wRaceNum;
+            view_.player_empire = packet.empire;
+            view_.player_x = packet.lx;
+            view_.player_y = packet.ly;
+            view_.player_z = packet.lz;
+            view_.player_skill_group = packet.skill_group;
+            view_.actors.erase(packet.dwVID);
+            player_x_ = packet.lx;
+            player_y_ = packet.ly;
+            return;
+        }
+
+        if (header == HEADER_GC_CHARACTER_POINTS && fixed_frame(frame, sizeof(TPacketGCPoints)))
+        {
+            TPacketGCPoints packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            for (size_t index = 0; index < view_.points.size(); ++index)
+                view_.points[index] = packet.points[index];
+            view_.points_received = true;
+            return;
+        }
+
+        if (
+            header == HEADER_GC_CHARACTER_POINT_CHANGE &&
+            fixed_frame(frame, sizeof(TPacketGCPointChange))
+        )
+        {
+            TPacketGCPointChange packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            if (packet.type < view_.points.size())
+            {
+                view_.points[packet.type] = static_cast<int32_t>(packet.value);
+                view_.points_received = true;
+            }
+            return;
+        }
+
+        if (header == HEADER_GC_CHARACTER_ADD && fixed_frame(frame, sizeof(TPacketGCCharacterAdd)))
+        {
+            TPacketGCCharacterAdd packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            ClientActor &actor = view_.actors[packet.dwVID];
+            actor.vid = packet.dwVID;
+            actor.kind = actor_kind(packet.bType);
+            actor.race = packet.wRaceNum;
+            actor.x = packet.x;
+            actor.y = packet.y;
+            actor.z = packet.z;
+            actor.rotation = static_cast<uint8_t>(packet.angle);
+            actor.dead = (packet.bStateFlag & ADD_CHARACTER_STATE_DEAD) != 0;
+            if (packet.dwVID == view_.player_vid)
+            {
+                view_.player_x = packet.x;
+                view_.player_y = packet.y;
+                view_.player_z = packet.z;
+                view_.player_rotation = actor.rotation;
+                view_.player_position_source = "server_packet";
+                view_.actors.erase(packet.dwVID);
+                player_x_ = packet.x;
+                player_y_ = packet.y;
+            }
+            return;
+        }
+
+        if (
+            header == HEADER_GC_CHAR_ADDITIONAL_INFO &&
+            fixed_frame(frame, sizeof(TPacketGCCharacterAdditionalInfo))
+        )
+        {
+            TPacketGCCharacterAdditionalInfo packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            if (packet.dwVID == view_.player_vid)
+            {
+                view_.player_received = true;
+                view_.player_name = fixed_string(packet.name, sizeof(packet.name));
+                view_.player_mount_vnum = packet.dwMountVnum;
+                return;
+            }
+            ClientActor &actor = view_.actors[packet.dwVID];
+            actor.vid = packet.dwVID;
+            actor.name = fixed_string(packet.name, sizeof(packet.name));
+            actor.level = static_cast<int32_t>(packet.dwLevel);
+            actor.mount_vnum = packet.dwMountVnum;
+            return;
+        }
+
+        if (
+            (header == HEADER_GC_CHARACTER_UPDATE || header == HEADER_GC_CHARACTER_UPDATE_NEW) &&
+            fixed_frame(frame, sizeof(TPacketGCCharacterUpdate))
+        )
+        {
+            TPacketGCCharacterUpdate packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            if (packet.dwVID == view_.player_vid)
+                view_.player_mount_vnum = packet.dwMountVnum;
+            else
+            {
+                ClientActor &actor = view_.actors[packet.dwVID];
+                actor.vid = packet.dwVID;
+                actor.mount_vnum = packet.dwMountVnum;
+            }
+            return;
+        }
+
+        if (header == HEADER_GC_CHARACTER_DEL && fixed_frame(frame, sizeof(TPacketGCCharacterDelete)))
+        {
+            TPacketGCCharacterDelete packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            view_.actors.erase(packet.id);
+            if (packet.id == view_.player_vid)
+                view_.player_received = false;
+            return;
+        }
+
+        if (header == HEADER_GC_MOVE && fixed_frame(frame, sizeof(TPacketGCMove)))
+        {
+            TPacketGCMove packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            if (packet.dwVID == view_.player_vid)
+            {
+                view_.player_x = packet.lX;
+                view_.player_y = packet.lY;
+                view_.player_rotation = packet.bRot;
+                view_.player_position_source = "server_packet";
+                player_x_ = packet.lX;
+                player_y_ = packet.lY;
+            }
+            else
+            {
+                ClientActor &actor = view_.actors[packet.dwVID];
+                actor.vid = packet.dwVID;
+                actor.x = packet.lX;
+                actor.y = packet.lY;
+                actor.rotation = packet.bRot;
+                actor.dead = false;
+            }
+            return;
+        }
+
+        if (header == HEADER_GC_SYNC_POSITION && frame.bytes.size() >= sizeof(TPacketGCSyncPosition))
+        {
+            TPacketGCSyncPosition packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            if (packet.wSize != frame.bytes.size())
+                return;
+            const size_t offset = sizeof(packet);
+            const size_t count = (frame.bytes.size() - offset) / sizeof(TPacketGCSyncPositionElement);
+            for (size_t index = 0; index < count; ++index)
+            {
+                TPacketGCSyncPositionElement element{};
+                std::memcpy(
+                    &element,
+                    frame.bytes.data() + offset + index * sizeof(element),
+                    sizeof(element)
+                );
+                if (element.dwVID == view_.player_vid)
+                {
+                    view_.player_x = element.lX;
+                    view_.player_y = element.lY;
+                    view_.player_position_source = "server_packet";
+                    player_x_ = element.lX;
+                    player_y_ = element.lY;
+                }
+                else
+                {
+                    ClientActor &actor = view_.actors[element.dwVID];
+                    actor.vid = element.dwVID;
+                    actor.x = element.lX;
+                    actor.y = element.lY;
+                }
+            }
+            return;
+        }
+
+        if (header == HEADER_GC_WARP && fixed_frame(frame, sizeof(TPacketGCWarp)))
+        {
+            TPacketGCWarp packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            view_.player_x = packet.lX;
+            view_.player_y = packet.lY;
+            view_.actors.clear();
+            view_.ground_items.clear();
+            ++view_.map_generation;
+            player_x_ = packet.lX;
+            player_y_ = packet.lY;
+            return;
+        }
+
+        if (header == HEADER_GC_DEAD && fixed_frame(frame, sizeof(TPacketGCDead)))
+        {
+            TPacketGCDead packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            if (packet.vid == view_.player_vid)
+            {
+                view_.points[POINT_HP] = 0;
+                view_.points_received = true;
+            }
+            else
+            {
+                ClientActor &actor = view_.actors[packet.vid];
+                actor.vid = packet.vid;
+                actor.dead = true;
+            }
+            return;
+        }
+
+        if (header == HEADER_GC_TARGET && fixed_frame(frame, sizeof(TPacketGCTarget)))
+        {
+            TPacketGCTarget packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            ClientActor &actor = view_.actors[packet.dwVID];
+            actor.vid = packet.dwVID;
+            actor.hp_percent = packet.bHPPercent;
+            if (packet.bHPPercent == 0)
+                actor.dead = true;
+            return;
+        }
+
+        if (header == HEADER_GC_OWNERSHIP && fixed_frame(frame, sizeof(TPacketGCOwnership)))
+        {
+            TPacketGCOwnership packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            ClientActor &actor = view_.actors[packet.dwVictimVID];
+            actor.vid = packet.dwVictimVID;
+            actor.owner_vid = packet.dwOwnerVID;
+            return;
+        }
+
+        if (header == HEADER_GC_ITEM_SET && fixed_frame(frame, sizeof(TPacketGCItemSet)))
+        {
+            TPacketGCItemSet packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            if (
+                packet.Cell.window_type == INVENTORY &&
+                packet.Cell.cell < INVENTORY_SLOT_COUNT
+            )
+            {
+                if (packet.count == 0)
+                    view_.inventory.erase(packet.Cell.cell);
+                else
+                    view_.inventory[packet.Cell.cell] = {
+                        packet.Cell.cell,
+                        packet.vnum,
+                        packet.count,
+                    };
+            }
+            return;
+        }
+
+        if (header == HEADER_GC_ITEM_UPDATE && fixed_frame(frame, sizeof(TPacketGCItemUpdate)))
+        {
+            TPacketGCItemUpdate packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            if (
+                packet.Cell.window_type == INVENTORY &&
+                packet.Cell.cell < INVENTORY_SLOT_COUNT
+            )
+            {
+                if (packet.count == 0)
+                    view_.inventory.erase(packet.Cell.cell);
+                else
+                {
+                    ClientInventoryItem &item = view_.inventory[packet.Cell.cell];
+                    item.slot = packet.Cell.cell;
+                    item.count = packet.count;
+                }
+            }
+            return;
+        }
+
+        if (header == HEADER_GC_ITEM_DEL && fixed_frame(frame, sizeof(TPacketGCItemDel)))
+        {
+            TPacketGCItemDel packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            view_.inventory.erase(packet.pos);
+            return;
+        }
+
+        if (
+            header == HEADER_GC_ITEM_GROUND_ADD &&
+            fixed_frame(frame, sizeof(TPacketGCItemGroundAdd))
+        )
+        {
+            TPacketGCItemGroundAdd packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            view_.ground_items[packet.dwVID] = {
+                packet.dwVID,
+                packet.dwVnum,
+                1,
+                packet.x,
+                packet.y,
+                packet.z,
+                {},
+            };
+            return;
+        }
+
+        if (
+            header == HEADER_GC_ITEM_GROUND_DEL &&
+            fixed_frame(frame, sizeof(TPacketGCItemGroundDel))
+        )
+        {
+            TPacketGCItemGroundDel packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            view_.ground_items.erase(packet.dwVID);
+            return;
+        }
+
+        if (
+            header == HEADER_GC_ITEM_OWNERSHIP &&
+            fixed_frame(frame, sizeof(TPacketGCItemOwnership))
+        )
+        {
+            TPacketGCItemOwnership packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            ClientGroundItem &item = view_.ground_items[packet.dwVID];
+            item.vid = packet.dwVID;
+            item.owner = fixed_string(packet.szName, sizeof(packet.szName));
+        }
+    }
+
+    std::string player_view_json() const
+    {
+        std::lock_guard<std::mutex> lock(view_mutex_);
+        std::ostringstream out;
+        out << "{\"ok\":true,\"view_source\":\"client_packets\""
+            << ",\"phase\":" << static_cast<unsigned>(view_.phase)
+            << ",\"sequence\":" << view_.sequence
+            << ",\"map_generation\":" << view_.map_generation
+            << ",\"player\":";
+        if (!view_.player_received)
+            out << "null";
+        else
+        {
+            const auto point = [this](size_t index) -> int32_t {
+                return view_.points_received ? view_.points[index] : 0;
+            };
+            out << "{\"vid\":" << view_.player_vid
+                << ",\"name\":" << json_string(view_.player_name)
+                << ",\"race\":" << view_.player_race
+                << ",\"empire\":" << static_cast<unsigned>(view_.player_empire)
+                << ",\"x\":" << view_.player_x
+                << ",\"y\":" << view_.player_y
+                << ",\"z\":" << view_.player_z
+                << ",\"rotation\":" << static_cast<unsigned>(view_.player_rotation)
+                << ",\"position_source\":" << json_string(view_.player_position_source)
+                << ",\"skill_group\":" << static_cast<unsigned>(view_.player_skill_group)
+                << ",\"level\":" << point(POINT_LEVEL)
+                << ",\"exp\":" << point(POINT_EXP)
+                << ",\"next_exp\":" << point(POINT_NEXT_EXP)
+                << ",\"hp\":" << point(POINT_HP)
+                << ",\"max_hp\":" << point(POINT_MAX_HP)
+                << ",\"sp\":" << point(POINT_SP)
+                << ",\"max_sp\":" << point(POINT_MAX_SP)
+                << ",\"move_speed\":" << point(POINT_MOV_SPEED)
+                << ",\"attack_speed\":" << point(POINT_ATT_SPEED)
+                << ",\"gold\":" << point(POINT_GOLD)
+                << ",\"mount_vnum\":" << view_.player_mount_vnum
+                << ",\"dead\":" << (point(POINT_HP) <= 0 ? "true" : "false")
+                << '}';
+        }
+
+        out << ",\"entities\":[";
+        bool first = true;
+        for (const auto &entry : view_.actors)
+        {
+            const ClientActor &actor = entry.second;
+            if (!first)
+                out << ',';
+            first = false;
+            out << "{\"vid\":" << actor.vid
+                << ",\"name\":" << json_string(actor.name)
+                << ",\"kind\":" << json_string(actor.kind)
+                << ",\"race\":" << actor.race
+                << ",\"level\":" << actor.level
+                << ",\"x\":" << actor.x
+                << ",\"y\":" << actor.y
+                << ",\"z\":" << actor.z
+                << ",\"rotation\":" << static_cast<unsigned>(actor.rotation)
+                << ",\"dead\":" << (actor.dead ? "true" : "false")
+                << ",\"mount_vnum\":" << actor.mount_vnum;
+            if (actor.hp_percent >= 0)
+                out << ",\"hp_percent\":" << actor.hp_percent;
+            if (actor.owner_vid != 0)
+                out << ",\"owner_vid\":" << actor.owner_vid;
+            if (view_.player_received)
+            {
+                const double dx = static_cast<double>(view_.player_x) - actor.x;
+                const double dy = static_cast<double>(view_.player_y) - actor.y;
+                out << ",\"distance\":" << static_cast<int32_t>(std::hypot(dx, dy));
+            }
+            out << '}';
+        }
+        out << ']';
+
+        out << ",\"ground_items\":[";
+        first = true;
+        for (const auto &entry : view_.ground_items)
+        {
+            const ClientGroundItem &item = entry.second;
+            if (!first)
+                out << ',';
+            first = false;
+            out << "{\"vid\":" << item.vid
+                << ",\"vnum\":" << item.vnum
+                << ",\"count\":" << static_cast<unsigned>(item.count)
+                << ",\"x\":" << item.x
+                << ",\"y\":" << item.y
+                << ",\"z\":" << item.z;
+            if (!item.owner.empty())
+                out << ",\"owner\":" << json_string(item.owner);
+            if (view_.player_received)
+            {
+                const double dx = static_cast<double>(view_.player_x) - item.x;
+                const double dy = static_cast<double>(view_.player_y) - item.y;
+                out << ",\"distance\":" << static_cast<int32_t>(std::hypot(dx, dy));
+            }
+            out << '}';
+        }
+        out << ']';
+
+        out << ",\"inventory\":[";
+        first = true;
+        for (const auto &entry : view_.inventory)
+        {
+            const ClientInventoryItem &item = entry.second;
+            if (!first)
+                out << ',';
+            first = false;
+            out << "{\"slot\":" << item.slot
+                << ",\"vnum\":" << item.vnum
+                << ",\"count\":" << static_cast<unsigned>(item.count) << '}';
+        }
+        out << "]}";
+        return out.str();
     }
 
     uint8_t rotation_to(int32_t x, int32_t y) const
@@ -601,6 +1849,21 @@ private:
             client_time(),
         };
         game_->send_encrypted(&packet, sizeof(packet));
+        if (function == FUNC_MOVE)
+        {
+            std::lock_guard<std::mutex> lock(view_mutex_);
+            player_x_ = x;
+            player_y_ = y;
+            if (view_.player_received)
+            {
+                view_.player_x = x;
+                view_.player_y = y;
+                view_.player_rotation = rotation;
+                view_.player_position_source = "client_move_packet";
+            }
+        }
+        native_trace().packet("outgoing", HEADER_CG_MOVE, "move", sizeof(packet));
+        native_trace().move_action(function, argument, rotation, x, y);
     }
 
     void send_chat(const std::string &message)
@@ -615,32 +1878,39 @@ private:
         std::memcpy(packet.data(), &header, sizeof(header));
         std::memcpy(packet.data() + sizeof(header), message.data(), message.size());
         game_->send_encrypted(packet.data(), packet.size());
+        native_trace().packet("outgoing", HEADER_CG_CHAT, "chat", packet.size());
     }
     uint32_t read_auth_result(Wire &wire)
     {
-        std::vector<uint8_t> pending;
-        pending.reserve(4096);
-        while (pending.size() < 1024 * 1024)
+        IncomingReader reader(wire);
+        for (size_t count = 0; count < 1024 * 1024; ++count)
         {
-            const std::vector<uint8_t> chunk = wire.receive_encrypted(1);
-            pending.push_back(chunk[0]);
-            if (pending.size() >= 10 && pending[pending.size() - 10] == HEADER_GC_LOGIN_FAILURE)
-            {
-                const std::string status(reinterpret_cast<const char *>(&pending[pending.size() - 9]), 9);
-                throw ClientError("authentication failed: " + fixed_string(status.data(), status.size()));
-            }
-            if (pending.size() >= 6 && pending[pending.size() - 6] == HEADER_GC_AUTH_SUCCESS && pending.back() == 1)
-            {
-                uint32_t key = 0;
-                std::memcpy(&key, &pending[pending.size() - 5], sizeof(key));
-                if (key)
-                    return key;
-            }
-            if (chunk[0] == HEADER_GC_PING)
+            IncomingFrame frame = reader.next();
+            if (frame.spec->header == HEADER_GC_PING)
             {
                 const uint8_t pong = HEADER_CG_PONG;
-                wire.send_encrypted(&pong, 1);
+                wire.send_encrypted(&pong, sizeof(pong));
+                continue;
             }
+            if (frame.spec->header == HEADER_GC_LOGIN_FAILURE)
+            {
+                throw ClientError(
+                    "authentication failed: " +
+                    fixed_string(
+                        reinterpret_cast<const char *>(frame.bytes.data() + 1),
+                        frame.bytes.size() - 1
+                    )
+                );
+            }
+            if (frame.spec->header != HEADER_GC_AUTH_SUCCESS || frame.bytes.size() != 6)
+                throw ClientError("unexpected packet during authentication");
+            if (frame.bytes[5] != 1)
+                throw ClientError("authentication was rejected");
+            uint32_t key = 0;
+            std::memcpy(&key, frame.bytes.data() + 1, sizeof(key));
+            if (key)
+                return key;
+            throw ClientError("authentication returned an empty login key");
         }
         throw ClientError("authentication response exceeded its limit");
     }
@@ -659,44 +1929,45 @@ private:
         request.dwLoginKey = login_key_;
         std::memcpy(request.adwClientKey, client_key_, sizeof(client_key_));
         game_->send_encrypted(&request, sizeof(request));
+        native_trace().packet("outgoing", HEADER_CG_LOGIN2, "login2", sizeof(request));
         read_character_list();
     }
 
-    uint8_t read_header_skipping_ping()
-    {
-        while (true)
-        {
-            const uint8_t header = game_->receive_encrypted(1)[0];
-            if (header != HEADER_GC_PING)
-                return header;
-            const uint8_t pong = HEADER_CG_PONG;
-            game_->send_encrypted(&pong, 1);
-        }
-    }
 
     void read_character_list()
     {
-        const uint8_t first = read_header_skipping_ping();
-        if (first == HEADER_GC_LOGIN_FAILURE)
+        IncomingReader reader(*game_);
+        IncomingFrame first = reader.next_non_ping();
+        if (first.spec->header == HEADER_GC_LOGIN_FAILURE)
         {
-            const std::vector<uint8_t> status = game_->receive_encrypted(9);
-            throw ClientError("game login failed: " + fixed_string(reinterpret_cast<const char *>(status.data()), status.size()));
+            throw ClientError(
+                "game login failed: " +
+                fixed_string(
+                    reinterpret_cast<const char *>(first.bytes.data() + 1),
+                    first.bytes.size() - 1
+                )
+            );
         }
-        if (first != HEADER_GC_EMPIRE)
+        if (first.spec->header != HEADER_GC_EMPIRE)
             throw ClientError("game login did not return an empire");
-        game_->receive_encrypted(1);
 
-        const std::vector<uint8_t> phase = game_->receive_encrypted(2);
-        if (phase[0] != HEADER_GC_PHASE || phase[1] != PHASE_SELECT)
+        const IncomingFrame phase = reader.next_non_ping();
+        if (
+            phase.spec->header != HEADER_GC_PHASE ||
+            phase.bytes.size() != sizeof(TPacketGCPhase) ||
+            phase.bytes[1] != PHASE_SELECT
+        )
             throw ClientError("game server did not enter character selection");
 
-        LoginSuccessPacket response{};
-        response.bHeader = read_header_skipping_ping();
-        if (response.bHeader != HEADER_GC_LOGIN_SUCCESS_NEWSLOT)
+        const IncomingFrame frame = reader.next_non_ping();
+        if (
+            frame.spec->header != HEADER_GC_LOGIN_SUCCESS_NEWSLOT ||
+            frame.bytes.size() != sizeof(LoginSuccessPacket)
+        )
             throw ClientError("game server did not return a character list");
-        const std::vector<uint8_t> remainder = game_->receive_encrypted(sizeof(response) - 1);
-        std::memcpy(reinterpret_cast<uint8_t *>(&response) + 1, remainder.data(), remainder.size());
 
+        LoginSuccessPacket response{};
+        std::memcpy(&response, frame.bytes.data(), sizeof(response));
         characters_.clear();
         for (size_t index = 0; index < PLAYER_COUNT; ++index)
         {
@@ -715,25 +1986,38 @@ private:
             });
         }
     }
-
     void wait_for_phase(uint8_t expected)
     {
-        uint8_t previous = 0;
-        for (size_t count = 0; count < 1024 * 1024; ++count)
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+        while (std::chrono::steady_clock::now() < deadline)
         {
-            const uint8_t value = game_->receive_encrypted(1)[0];
-            if (previous == HEADER_GC_PHASE && value == expected)
-                return;
-            if (value == HEADER_GC_PING)
             {
-                const uint8_t pong = HEADER_CG_PONG;
-                game_->send_encrypted(&pong, 1);
+                std::lock_guard<std::mutex> lock(view_mutex_);
+                if (view_.phase == expected)
+                    return;
             }
-            previous = value;
+            if (!draining_)
+                break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        throw ClientError("phase transition response exceeded its limit");
+        throw ClientError("Metin2 server did not enter the expected protocol phase");
     }
 
+
+    void wait_for_initial_view()
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < deadline)
+        {
+            {
+                std::lock_guard<std::mutex> lock(view_mutex_);
+                if (view_.player_received && view_.points_received)
+                    return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        throw ClientError("game server did not provide an initial client PlayerView");
+    }
     void start_drain()
     {
         if (draining_)
@@ -741,30 +2025,52 @@ private:
         draining_ = true;
         drain_thread_ = std::thread([this]() {
             uint8_t buffer[8192];
-            auto last_pong = std::chrono::steady_clock::time_point::min();
-            while (draining_ && game_)
+            auto last_pong = std::chrono::steady_clock::now() - std::chrono::seconds(3);
+            m2::PacketFramer framer(incoming_packet_registry());
+            try
             {
-                const ssize_t received = game_->receive_encrypted_some(buffer, sizeof(buffer));
-                if (received <= 0)
-                    break;
-                bool ping = false;
-                for (ssize_t i = 0; i < received; ++i)
-                    ping = ping || buffer[i] == HEADER_GC_PING;
-                const auto now = std::chrono::steady_clock::now();
-                if (ping && now - last_pong > std::chrono::seconds(2))
+                while (draining_ && game_)
                 {
-                    try
-                    {
-                        const uint8_t pong = HEADER_CG_PONG;
-                        game_->send_encrypted(&pong, 1);
-                        last_pong = now;
-                    }
-                    catch (...)
-                    {
+                    const ssize_t received = game_->receive_encrypted_some(buffer, sizeof(buffer));
+                    if (received <= 0)
                         break;
+                    const std::vector<IncomingFrame> frames = framer.push(
+                        buffer,
+                        static_cast<size_t>(received)
+                    );
+                    for (const IncomingFrame &frame : frames)
+                    {
+                        apply_frame(frame);
+                        if (frame.spec->header != HEADER_GC_PING)
+                            continue;
+                        const auto now = std::chrono::steady_clock::now();
+                        if (now - last_pong <= std::chrono::seconds(2))
+                            continue;
+                        const uint8_t pong = HEADER_CG_PONG;
+                        game_->send_encrypted(&pong, sizeof(pong));
+                        native_trace().packet("outgoing", HEADER_CG_PONG, "pong", sizeof(pong));
+                        last_pong = now;
                     }
                 }
             }
+            catch (const std::exception &error)
+            {
+                std::string message(error.what());
+                if (message.size() > 128)
+                {
+                    message.resize(125);
+                    message += "...";
+                }
+                native_trace().event(
+                    "protocol_error",
+                    std::string("{\"name\":") + json_string(message) + "}"
+                );
+            }
+            catch (...)
+            {
+                native_trace().event("protocol_error", "{\"name\":\"unknown\"}");
+            }
+            observation_valid_ = false;
             draining_ = false;
         });
     }
@@ -777,13 +2083,17 @@ private:
     uint32_t login_key_;
     uint32_t client_key_[4]{};
     bool in_world_;
-    int32_t player_x_;
-    int32_t player_y_;
+    std::atomic<int32_t> player_x_;
+    std::atomic<int32_t> player_y_;
+    std::atomic<bool> observation_valid_;
     uint32_t target_vid_;
+    AttackCrcState attack_crc_;
     std::unique_ptr<Wire> game_;
     std::vector<Character> characters_;
     std::atomic<bool> draining_;
     std::thread drain_thread_;
+    mutable std::mutex view_mutex_;
+    PlayerView view_;
 };
 
 std::string characters_json(const std::vector<Character> &characters)
@@ -861,22 +2171,36 @@ int main()
                 client.reset();
                 std::cout << "{\"ok\":true,\"closed\":true}" << std::endl;
             }
-            else if (fields[0] == "sync")
+            else if (fields[0] == "view")
             {
-                if (fields.size() != 3)
-                    throw ClientError("sync requires x and y");
-                std::cout << client.sync_state(
-                    parse_int32(fields[1], "x"),
-                    parse_int32(fields[2], "y")
+                if (fields.size() != 1)
+                    throw ClientError("view takes no arguments");
+                std::cout << client.player_view() << std::endl;
+            }
+            else if (fields[0] == "attack_status")
+            {
+                if (fields.size() != 1)
+                    throw ClientError("attack_status takes no arguments");
+                std::cout << client.attack_crc_status() << std::endl;
+            }
+            else if (fields[0] == "move_state")
+            {
+                if (fields.size() != 6)
+                    throw ClientError("move_state requires packet x/y, actual x/y and rotation");
+                std::cout << client.move_state(
+                    parse_int32(fields[1], "packet x"),
+                    parse_int32(fields[2], "packet y"),
+                    parse_int32(fields[3], "actual x"),
+                    parse_int32(fields[4], "actual y"),
+                    parse_uint32(fields[5], "rotation")
                 ) << std::endl;
             }
-            else if (fields[0] == "move")
+            else if (fields[0] == "select_target")
             {
-                if (fields.size() != 3)
-                    throw ClientError("move requires x and y");
-                std::cout << client.move_to(
-                    parse_int32(fields[1], "x"),
-                    parse_int32(fields[2], "y")
+                if (fields.size() != 2)
+                    throw ClientError("select_target requires a target VID");
+                std::cout << client.select_target(
+                    parse_uint32(fields[1], "target VID")
                 ) << std::endl;
             }
             else if (fields[0] == "attack")
@@ -888,6 +2212,42 @@ int main()
                     parse_int32(fields[2], "target x"),
                     parse_int32(fields[3], "target y")
                 ) << std::endl;
+            }
+            else if (fields[0] == "combo_state")
+            {
+                if (fields.size() != 3)
+                    throw ClientError("combo_state requires a motion index and rotation");
+                std::cout << client.combo_state(
+                    parse_uint32(fields[1], "motion index"),
+                    parse_uint32(fields[2], "rotation")
+                ) << std::endl;
+            }
+            else if (fields[0] == "attack_victims")
+            {
+                if (fields.size() < 2 || fields.size() > 17)
+                    throw ClientError("attack_victims requires 1 to 16 victim VIDs");
+                std::vector<uint32_t> victim_vids;
+                victim_vids.reserve(fields.size() - 1);
+                for (size_t index = 1; index < fields.size(); ++index)
+                    victim_vids.push_back(parse_uint32(fields[index], "victim VID"));
+                std::cout << client.attack_victims(victim_vids) << std::endl;
+            }
+            else if (fields[0] == "sync_victims")
+            {
+                const size_t count = fields.size() - 1;
+                if (count == 0 || count % 3 != 0 || count / 3 > 16)
+                    throw ClientError("sync_victims requires 1 to 16 VID,x,y triples");
+                std::vector<std::array<int32_t, 3>> elements;
+                elements.reserve(count / 3);
+                for (size_t index = 1; index < fields.size(); index += 3)
+                {
+                    elements.push_back({
+                        static_cast<int32_t>(parse_uint32(fields[index], "victim VID")),
+                        parse_int32(fields[index + 1], "sync x"),
+                        parse_int32(fields[index + 2], "sync y"),
+                    });
+                }
+                std::cout << client.sync_victims(elements) << std::endl;
             }
             else if (fields[0] == "pickup")
             {
@@ -906,6 +2266,12 @@ int main()
                 if (fields.size() != 1)
                     throw ClientError("revive takes no arguments");
                 std::cout << client.revive() << std::endl;
+            }
+            else if (fields[0] == "ride")
+            {
+                if (fields.size() != 1)
+                    throw ClientError("ride takes no arguments");
+                std::cout << client.ride() << std::endl;
             }
             else if (fields[0] == "stop")
             {

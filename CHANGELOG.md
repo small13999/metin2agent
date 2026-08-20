@@ -17,6 +17,20 @@ every version here.
 
 ---
 
+## Unreleased
+
+### Added
+
+- **The optional structured-agent profile now controls a real encrypted client-protocol session.** Its MCP surface exposes client-visible state and bounded movement, combat, pickup, item-use, revive, stop, and AutoHunt intentions. Mutations enter through the ordinary game packet handlers; the in-core bridge is read-only. Packet manifests and bounded, redacted client/server traces support conformance work without exposing the database or server-only world state.
+
+### Fixed
+
+- **Headless combat no longer loses the packet stream when the server emits a fly-effect packet.** The exact r40250 `CreateFly` layout is registered and size-checked, so combat observation continues after the effect.
+- **AutoHunt now walks into legal pickup range before sending a pickup packet.** The detour remains bounded, and the visible item and ownership are checked again after the approach instead of waiting for an inventory change from an out-of-range packet.
+- **Long-lived headless sessions now answer the server's first keepalive.** The initial Pong throttle timestamp used the clock's minimum value; subtracting it could overflow and suppress the first response, so the server closed an otherwise healthy session. The client now initializes the throttle to a safe elapsed time and emits the normal sequenced Pong packet.
+
+---
+
 ## 1.15.6 — 2026-08-14
 
 ### Fixed

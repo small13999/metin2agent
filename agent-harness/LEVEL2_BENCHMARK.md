@@ -1,6 +1,8 @@
 # Level-two benchmark
 
-Status: contract v3 records action transport; MCP mutations now use an unverified client-protocol path while state remains verifier telemetry.
+Status: contract v3 records action transport; MCP mutations use an unverified
+client-protocol path and `metin_state` now returns a bounded packet-derived
+PlayerView. Server/database telemetry remains verifier-only for strict scoring.
 
 Date of this contract: 2026-08-16.
 
@@ -199,7 +201,9 @@ The benchmark must distinguish:
 ## Current implementation order
 
 1. **Implemented:** state-changing MCP actions now run in the encrypted headless client and emit move, target/attack, pickup, item-use, restart-chat, and stop packets through `CInputMain`; the game-core bridge accepts `state` only.
-2. Parse server gameplay packets into a client-owned world model and remove server audit state from gameplay policy decisions.
+2. **Implemented (bounded):** the headless client parses phase, character,
+   points, movement, actors, inventory, and ground-item packets into a local
+   PlayerView; server audit state is no longer used by gameplay policy.
 3. Replace placeholder attack CRC pieces with reference-client values and verify packet timing and ordering against a capture.
 4. Rebuild composite autohunt on client-received state, automatic pickup, and pack-oriented target selection.
 5. Add integration checks proving a second client sees the same movement and attacks.
@@ -222,26 +226,29 @@ read-only audit telemetry and is unavailable to the gameplay policy. Client
 state is derived from packets the controlled client received; server/database
 state remains verifier-only.
 
-The first cutover slice is intentionally classified
-`client-protocol-unverified`: mutations cross the correct game socket and the
-bridge is read-only, but observations still come from the bridge, attack CRC
-pieces are placeholders, and observer equivalence has not yet passed.
+The transport remains intentionally classified `client-protocol-unverified`.
+Mutations cross the correct encrypted game socket, the bridge is read-only, and
+observations come from the packet-derived PlayerView. Attack CRC pieces are now
+source-modeled and runtime-configured from a private matching profile; live
+server traces accepted their packet sequences and attack dispatches. Strict
+equivalence still requires a bounded run of the exact Windows reference
+executable and a second-client observer check.
 
-The MCP surface should expose one shared primitive implementation plus a
-convenience policy:
+The MCP surface uses one shared primitive implementation plus a bounded policy:
 
-- `metin_scan`: bounded client-visible actors, ground items, and player state;
-- `metin_click_target`: reproduce one normal right-click target interaction;
-- `metin_autohunt`: repeatedly scan, select an eligible visible pack, click its
-  anchor mob, kill the remaining spatial cluster, then select the next pack;
-- `metin_stop_autohunt`: stop after the current atomic client action.
+- `metin_state` returns bounded client-visible player, actor, ground-item, and
+  inventory state;
+- `metin_move_to`, `metin_attack`, `metin_pickup`, `metin_use_item`,
+  `metin_revive`, and `metin_stop` emit normal client packets;
+- `metin_autohunt_start`, `metin_autohunt_status`, and
+  `metin_autohunt_cancel` compose those same primitives under one session
+  lease.
 
-`metin_autohunt` accepts target selectors (race/name and level bounds), a
-duration or pack-count bound, a maximum roam radius, and an auto-pickup flag
-that defaults true. It may expose speed versus harder-target presets, but may
-not increase movement, attack, item, or revive rates beyond client behavior.
-Visible dropped items and yang are approached and picked up with normal client
-packets.
+AutoHunt accepts a client-visible circle, race and level filters, a duration,
+optional kill and failure bounds, HP/SP stop thresholds, and a bounded pickup
+policy. It does not increase movement, attack, item, or revive rates beyond the
+primitive implementation. Visible dropped items and yang are approached before
+normal pickup packets are sent.
 
 Static knowledge is a separate read-only convenience API. It may index
 `Setting.txt`, `regen.txt`, `group_group.txt`, `group.txt`, and `mob_proto.txt`
@@ -266,4 +273,13 @@ A transport becomes strict only when integration checks prove:
 - Whether pathfinding belongs in the MCP server or in a separate reusable harness library.
 - How much state history each harness may retain before comparisons become materially different.
 
-The control plane, fixed comparison contract, read-only core bridge, and unverified client-packet mutation path are implemented. Client-derived world state, reference packet equivalence, verified observer presentation, reusable harness runners, automatic reconnection, and bounded state delivery remain.
+The control plane, fixed comparison contract, read-only core bridge, encrypted
+client-packet mutation path, bounded packet-derived PlayerView, shared semantic
+primitives, bounded AutoHunt controller, protocol manifest, and redacted trace
+lanes are implemented. A two-minute live AutoHunt run completed, and a separate
+ten-minute session remained healthy across three accepted sequenced Pong
+exchanges. Strict status remains blocked on the matching full-client trace,
+second-client observer equivalence, broader timing/collision/anti-cheat parity,
+and repeated multi-client benchmark trials. Automatic reconnection and broader
+incoming packet coverage also remain engineering work, but are not hidden by
+the transport label.

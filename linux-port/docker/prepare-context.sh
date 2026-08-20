@@ -119,6 +119,14 @@ rm -rf "$GAME_CTX/server"/*/src/OBJDIR "$GAME_CTX/server"/*/src/.obj \
        "$GAME_CTX/server"/*/OBJDIR "$GAME_CTX/server"/*/.obj
 info "$(du -sh "$GAME_CTX/server" | cut -f1)"
 
+# Keep the exact port patch identity beside the staged source.  The manifest
+# build consumes this one-line value; the patch itself never enters the Docker
+# context or the runtime image.
+PATCH_FILE="$HERE/../patches/0001-r40250-linux-port.patch"
+[ -f "$PATCH_FILE" ] || die "$PATCH_FILE not found"
+sha256sum "$PATCH_FILE" | awk '{print $1}' > "$GAME_CTX/port-patch.sha256"
+info "port patch sha256  $(cat "$GAME_CTX/port-patch.sha256")"
+
 # The regression that must be present. Checked here as well as in the
 # Dockerfile so that a bad context is caught before a 10-minute build.
 grep -q 'return fdwatch_sndbuf_left(fd);' "$GAME_CTX/server/libthecore/src/fdwatch.c" \

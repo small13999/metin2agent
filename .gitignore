@@ -57,6 +57,11 @@
 *.tgz
 *.epk
 *.eix
+
+# Optional exact client-source imports are external research inputs.  The
+# resolver stores its default cache under ~/.cache; this protects a checkout
+# when an operator intentionally points it inside the repository.
+/client-source-cache/
 *.exe
 *.dll
 *.lib
@@ -140,6 +145,8 @@ core.*
 # Benchmark runs contain generated credentials and machine-specific telemetry.
 # Their schema and tooling are tracked; individual episodes are not.
 agent-harness/runs/
+# Manual full-client harness runs contain generated trace metadata.
+linux-port/reference-harness/runs/
 
 # -----------------------------------------------------------------------------
 #  Python
@@ -191,3 +198,6 @@ C:/
 # here first. Ignored so that copy never becomes a second source of truth.
 linux-port/docker/fetch-web-client.sh
 linux-port/docker/artifacts.json
+
+# Dedicated live-test fixture credentials (mode 0600, generated).
+linux-port/docker/agent-mcp/.fixture-credentials.json

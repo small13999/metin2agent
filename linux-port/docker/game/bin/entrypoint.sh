@@ -54,6 +54,12 @@ M2_RATES_SPOOL="${M2_RATES_SPOOL:-/opt/m2spool}"
 # Empty keeps the bridge disabled.
 M2_AGENT_BRIDGE_DIR="${M2_AGENT_BRIDGE_DIR:-}"
 M2_AGENT_CHARACTER_PREFIX="${M2_AGENT_CHARACTER_PREFIX:-}"
+# Optional bounded, redacted server packet trace. Empty keeps it disabled.
+M2_AGENT_TRACE_DIR="${M2_AGENT_TRACE_DIR:-}"
+M2_AGENT_TRACE_FILE="${M2_AGENT_TRACE_FILE:-}"
+M2_AGENT_TRACE_MAX_EVENTS="${M2_AGENT_TRACE_MAX_EVENTS:-10000}"
+M2_AGENT_CLIENT_TRACE_FILE="${M2_AGENT_CLIENT_TRACE_FILE:-}"
+M2_AGENT_TRACE_MAX_BYTES="${M2_AGENT_TRACE_MAX_BYTES:-4194304}"
 
 
 M2_RUN_AS_ROOT="${M2_RUN_AS_ROOT:-0}"
@@ -67,6 +73,9 @@ export M2_PUBLIC_ADDRESS M2_BIND_IP M2_LOG_KEEP_DAYS
 export M2_TABLE_POSTFIX M2_MAX_LEVEL M2_PLAYER_DELETE_LEVEL_LIMIT
 export M2_TEST_SERVER M2_MALL_URL M2_ADMINPAGE_PASSWORD M2_ADMINPAGE_IP
 export M2_RATES_SPOOL M2_AGENT_BRIDGE_DIR M2_AGENT_CHARACTER_PREFIX
+export M2_AGENT_TRACE_DIR M2_AGENT_TRACE_FILE
+export M2_AGENT_TRACE_MAX_EVENTS M2_AGENT_TRACE_MAX_BYTES
+export M2_AGENT_CLIENT_TRACE_FILE
 
 # -----------------------------------------------------------------------------
 # 0. Validate.  Fail loudly here rather than let a core abort ten seconds later
@@ -141,6 +150,28 @@ if [ -n "$M2_AGENT_BRIDGE_DIR" ]; then
   chgrp m2spool "$M2_AGENT_BRIDGE_DIR" 2>/dev/null \
     && chmod 2770 "$M2_AGENT_BRIDGE_DIR" 2>/dev/null \
     || die "could not secure agent bridge spool $M2_AGENT_BRIDGE_DIR"
+
+fi
+M2_AGENT_TRACE_PARENT=""
+if [ -n "$M2_AGENT_TRACE_DIR" ]; then
+  M2_AGENT_TRACE_PARENT="$M2_AGENT_TRACE_DIR"
+elif [ -n "$M2_AGENT_TRACE_FILE" ]; then
+  case "$M2_AGENT_TRACE_FILE" in
+    */*) M2_AGENT_TRACE_PARENT="${M2_AGENT_TRACE_FILE%/*}" ;;
+    *) M2_AGENT_TRACE_PARENT="$VAR_DIR" ;;
+  esac
+elif [ -n "$M2_AGENT_CLIENT_TRACE_FILE" ]; then
+  case "$M2_AGENT_CLIENT_TRACE_FILE" in
+    */*) M2_AGENT_TRACE_PARENT="${M2_AGENT_CLIENT_TRACE_FILE%/*}" ;;
+    *) M2_AGENT_TRACE_PARENT="$VAR_DIR" ;;
+  esac
+fi
+if [ -n "$M2_AGENT_TRACE_PARENT" ]; then
+  mkdir -p "$M2_AGENT_TRACE_PARENT" \
+    || die "could not create agent trace directory $M2_AGENT_TRACE_PARENT"
+  chgrp m2spool "$M2_AGENT_TRACE_PARENT" 2>/dev/null \
+    && chmod 2770 "$M2_AGENT_TRACE_PARENT" 2>/dev/null \
+    || die "could not secure agent trace directory $M2_AGENT_TRACE_PARENT"
 fi
 
 # -----------------------------------------------------------------------------

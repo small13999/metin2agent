@@ -11,8 +11,17 @@ import select
 import subprocess
 import sys
 import time
+import threading
 from pathlib import Path
 from typing import Any
+try:
+    from .autohunt import AutoHuntController
+    from .semantic_actions import ActionError, SemanticActionLayer
+except ImportError:
+    # The server is also launched as a standalone script from this directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from autohunt import AutoHuntController
+    from semantic_actions import ActionError, SemanticActionLayer
 
 SERVER_VERSION = "0.5.0"
 MODERN_PROTOCOL = "2026-07-28"
@@ -33,6 +42,121 @@ LOGIN_SCHEMA = {
     "maxLength": 30,
     "description": "Metin2 account login. Used only for the private native session.",
 }
+AUTOHUNT_CONFIG_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "area": {
+            "type": "object",
+            "properties": {
+                "type": {"const": "circle"},
+                "map_index": {"type": "integer", "minimum": 0},
+                "center": {
+                    "type": "object",
+                    "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "z": {"type": "integer"}},
+                    "required": ["x", "y"],
+                    "additionalProperties": False,
+                },
+                "radius": {"type": "integer", "minimum": 1, "maximum": 10000},
+            },
+            "required": ["center", "radius"],
+            "additionalProperties": False,
+        },
+        "target": {
+            "type": "object",
+            "properties": {
+                "allowed_races": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                "allowed_race_vnums": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                "excluded_races": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                "allowed_names": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 64}},
+                "min_level": {"type": "integer", "minimum": 0, "maximum": 255},
+                "max_level": {"type": "integer", "minimum": 0, "maximum": 255},
+                "priority": {"enum": ["nearest", "lowest_level", "highest_level", "lowest_hp"]},
+                "max_shape_distance": {"type": "integer", "minimum": 1},
+                "max_target_distance": {"type": "integer", "minimum": 1, "maximum": 2500},
+            },
+            "not": {"required": ["allowed_races", "allowed_race_vnums"]},
+            "additionalProperties": False,
+        },
+        "loot": {
+            "type": "object",
+            "properties": {
+                "enabled": {"type": "boolean"},
+                "allowed_item_vnums": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                "excluded_item_vnums": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                "ownership_only": {"type": "boolean"},
+                "max_detour_distance": {"type": "integer", "minimum": 0, "maximum": 2500},
+            },
+            "additionalProperties": False,
+        },
+        "duration_seconds": {"type": "integer", "minimum": 1, "maximum": 600},
+        "max_kills": {"type": "integer", "minimum": 1, "maximum": 10000},
+        "stop_conditions": {
+            "type": "object",
+            "properties": {
+                "max_target_failures": {"type": "integer", "minimum": 1, "maximum": 32},
+                "max_consecutive_action_errors": {"type": "integer", "minimum": 1, "maximum": 32},
+                "no_target_seconds": {"type": "integer", "minimum": 1, "maximum": 600},
+                "hp_below_percent": {"type": "integer", "minimum": 1, "maximum": 100},
+                "sp_below_percent": {"type": "integer", "minimum": 1, "maximum": 100},
+                "poll_seconds": {"type": "number", "minimum": 0.05, "maximum": 2},
+            },
+            "additionalProperties": False,
+        },
+        "finish": {
+            "type": "object",
+            "properties": {"send_stop": {"type": "boolean"}, "return_to_anchor": {"type": "boolean"}},
+            "additionalProperties": False,
+        },
+    },
+    "required": ["area"],
+    "additionalProperties": False,
+}
+
+VISIBLE_TARGET_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "vid": {"type": "integer", "minimum": 1},
+        "race": {"type": "integer", "minimum": 0},
+        "name": {"type": "string", "maxLength": 64},
+        "position": {
+            "type": "object",
+            "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "z": {"type": "integer"}},
+            "required": ["x", "y"],
+            "additionalProperties": False,
+        },
+        "entity_type": {"const": "monster"},
+        "generation": {"type": "integer", "minimum": 1},
+        "first_seen_revision": {"type": "integer", "minimum": 0},
+        "view_revision": {"type": "integer", "minimum": 0},
+        "level": {"type": "integer", "minimum": 0, "maximum": 255},
+        "alive": {"const": True},
+        "attackable": {"const": True},
+        "hp_percent": {"type": "integer", "minimum": 0, "maximum": 100},
+    },
+    "required": ["vid", "race", "position", "generation", "first_seen_revision", "view_revision"],
+    "additionalProperties": False,
+}
+
+GROUND_ITEM_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "vid": {"type": "integer", "minimum": 1},
+        "vnum": {"type": "integer", "minimum": 0},
+        "count": {"type": "integer", "minimum": 1},
+        "position": {
+            "type": "object",
+            "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}, "z": {"type": "integer"}},
+            "required": ["x", "y"],
+            "additionalProperties": False,
+        },
+        "owner": {"type": "string", "maxLength": 64},
+        "generation": {"type": "integer", "minimum": 1},
+        "first_seen_revision": {"type": "integer", "minimum": 0},
+        "view_revision": {"type": "integer", "minimum": 0},
+    },
+    "required": ["vid", "vnum", "count", "position", "generation", "first_seen_revision", "view_revision"],
+    "additionalProperties": False,
+}
 
 PASSWORD_SCHEMA = {
     "type": "string",
@@ -44,10 +168,7 @@ PASSWORD_SCHEMA = {
 TOOLS = [
     {
         "name": "metin_client_create",
-        "description": (
-            "Create an encrypted headless Metin2 client, authenticate it, connect to the "
-            "configured channel, and return its character list. Replaces any current session."
-        ),
+        "description": "Create an encrypted headless client, authenticate, and return its character list.",
         "inputSchema": {
             "type": "object",
             "properties": {"login": LOGIN_SCHEMA, "password": PASSWORD_SCHEMA},
@@ -64,10 +185,7 @@ TOOLS = [
     },
     {
         "name": "metin_login_with_character",
-        "description": (
-            "Select one listed character, route to its game core, enter the world, and keep "
-            "the encrypted client session alive so gameplay tools can control it."
-        ),
+        "description": "Enter the world as one listed character and keep the encrypted client session alive.",
         "inputSchema": {
             "type": "object",
             "properties": {"character": CHARACTER_SCHEMA},
@@ -78,16 +196,13 @@ TOOLS = [
     },
     {
         "name": "metin_client_close",
-        "description": "Disconnect and discard the current headless Metin2 client session.",
+        "description": "Disconnect and discard the current headless client session.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     {
         "name": "metin_state",
-        "description": (
-            "Return authoritative player state, occupied inventory slots, ground items, "
-            "and entities currently in the character's client-visible set."
-        ),
+        "description": "Return the selected character's client-visible packet-derived PlayerView.",
         "inputSchema": {
             "type": "object",
             "properties": {"character": CHARACTER_SCHEMA},
@@ -98,10 +213,7 @@ TOOLS = [
     },
     {
         "name": "metin_move_to",
-        "description": (
-            "Send a normal HEADER_CG_MOVE packet toward an absolute map coordinate. Each call "
-            "is limited to the normal 2500-unit client packet distance."
-        ),
+        "description": "Send one bounded normal client movement packet and wait for visible position evidence.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -116,38 +228,45 @@ TOOLS = [
     },
     {
         "name": "metin_attack",
-        "description": (
-            "Send normal target, attack-animation, and basic-attack client packets for one "
-            "client-visible character VID. The server may still reject the attempted attack."
-        ),
+        "description": "Perform one bounded basic attack from a generation-safe visible target handle.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "character": CHARACTER_SCHEMA,
+                "target": VISIBLE_TARGET_SCHEMA,
                 "target_vid": {"type": "integer", "minimum": 1},
             },
-            "required": ["character", "target_vid"],
+            "required": ["character"],
+            "oneOf": [{"required": ["target"]}, {"required": ["target_vid"]}],
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
     },
     {
+        "name": "metin_attack_status",
+        "description": "Report whether source-modeled attack CRC values are runtime-configured; values are never exposed.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
         "name": "metin_pickup",
-        "description": "Send a normal client pickup packet for one visible ground-item VID.",
+        "description": "Confirm and pick up one generation-safe visible ground item.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "character": CHARACTER_SCHEMA,
+                "item": GROUND_ITEM_SCHEMA,
                 "item_vid": {"type": "integer", "minimum": 1},
             },
-            "required": ["character", "item_vid"],
+            "required": ["character"],
+            "oneOf": [{"required": ["item"]}, {"required": ["item_vid"]}],
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
     },
     {
         "name": "metin_use_item",
-        "description": "Send a normal client item-use packet for an occupied inventory slot.",
+        "description": "Use one occupied inventory slot and wait for client-visible inventory or point evidence.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -161,10 +280,7 @@ TOOLS = [
     },
     {
         "name": "metin_revive",
-        "description": (
-            "Send the normal restart_here client chat command for a dead character. Server "
-            "death delay and penalty rules decide whether it succeeds."
-        ),
+        "description": "Send the normal restart_here client chat command for a dead character.",
         "inputSchema": {
             "type": "object",
             "properties": {"character": CHARACTER_SCHEMA},
@@ -174,28 +290,66 @@ TOOLS = [
         "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
     },
     {
-        "name": "metin_grind",
-        "description": (
-            "Run a bounded transitional combat loop using normal client action packets and "
-            "read-only server audit state. The action transport enters through CInputMain, but "
-            "the state source and packet equivalence are not yet strict-benchmark verified."
-        ),
+        "name": "metin_set_riding",
+        "description": "Mount or dismount through the normal ride chat command and wait for client-visible mount state.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "character": CHARACTER_SCHEMA,
-                "target_level": {"type": "integer", "minimum": 1, "maximum": 120},
-                "max_seconds": {"type": "integer", "minimum": 5, "maximum": 300, "default": 180},
-                "max_monster_level": {"type": "integer", "minimum": 1, "maximum": 120, "default": 1},
+                "riding": {"type": "boolean"},
             },
-            "required": ["character", "target_level"],
+            "required": ["character", "riding"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
+    },
+    {
+        "name": "metin_autohunt_start",
+        "description": "Start a bounded AutoHunt job over client-visible targets and drops.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"character": CHARACTER_SCHEMA, "config": AUTOHUNT_CONFIG_SCHEMA},
+            "required": ["character", "config"],
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
     },
     {
+        "name": "metin_autohunt_status",
+        "description": "Return AutoHunt state, bounded counters, transitions, and stop reason.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"character": CHARACTER_SCHEMA, "job_id": {"type": "string", "minLength": 1, "maxLength": 80}},
+            "required": ["character"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "openWorldHint": True},
+    },
+    {
+        "name": "metin_autohunt_cancel",
+        "description": "Cancel AutoHunt and emit a normal client stop packet.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"character": CHARACTER_SCHEMA, "job_id": {"type": "string", "minLength": 1, "maxLength": 80}},
+            "required": ["character"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
+    },
+    {
+        "name": "metin_control_status",
+        "description": "Return the primitive-action lease and active AutoHunt job status.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"character": CHARACTER_SCHEMA},
+            "required": ["character"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
         "name": "metin_stop",
-        "description": "Send the normal client stop movement packet.",
+        "description": "Send a normal client stop packet and wait for stable visible position.",
         "inputSchema": {
             "type": "object",
             "properties": {"character": CHARACTER_SCHEMA},
@@ -205,7 +359,6 @@ TOOLS = [
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
     },
 ]
-
 TOOL_COMMANDS = {
     "metin_state": ("state", ()),
     "metin_move_to": ("move_to", ("x", "y")),
@@ -213,6 +366,7 @@ TOOL_COMMANDS = {
     "metin_pickup": ("pickup", ("item_vid",)),
     "metin_use_item": ("use_item", ("slot",)),
     "metin_revive": ("revive", ()),
+    "metin_set_riding": ("set_riding", ("riding",)),
     "metin_stop": ("stop", ()),
 }
 
@@ -221,14 +375,16 @@ CLIENT_TOOL_NAMES = {
     "metin_list_characters",
     "metin_login_with_character",
     "metin_client_close",
+    "metin_attack_status",
 }
 
-COMPOSITE_TOOL_NAMES = {"metin_grind"}
+AUTOMATION_TOOL_NAMES = {"metin_autohunt_start", "metin_autohunt_status", "metin_autohunt_cancel", "metin_control_status"}
 
 INSTRUCTIONS = (
     "Control only the selected online character. Gameplay mutations are emitted as normal "
-    "client-protocol packets; state still comes from read-only server audit telemetry. "
-    "Treat this transport as unverified until observer and packet-equivalence checks pass."
+    "client-protocol packets; observation comes only from the authenticated client's "
+    "packet-derived PlayerView. Bounded AutoHunt is only a composition of these actions "
+    "and stops on client-visible map changes. The transport and packet equivalence remain experimental."
 )
 
 
@@ -290,88 +446,6 @@ class SpoolClient:
             response_path.unlink(missing_ok=True)
 
 
-def compact_player(state: dict[str, Any]) -> dict[str, Any]:
-    player = state.get("player")
-    if not isinstance(player, dict):
-        raise BridgeError("game core state did not contain a player")
-    fields = ("name", "level", "exp", "next_exp", "hp", "max_hp", "sp", "max_sp", "map_index", "x", "y", "dead")
-    return {field: player.get(field) for field in fields}
-
-
-def combat_targets(state: dict[str, Any], max_monster_level: int) -> list[dict[str, Any]]:
-    entities = state.get("entities")
-    if not isinstance(entities, list):
-        return []
-    monsters = [
-        entity
-        for entity in entities
-        if isinstance(entity, dict)
-        and entity.get("kind") == "monster"
-        and entity.get("dead") is False
-        and isinstance(entity.get("vid"), int)
-        and isinstance(entity.get("level"), int)
-        and entity["level"] <= max_monster_level
-        and isinstance(entity.get("distance"), int)
-        and isinstance(entity.get("x"), int)
-        and isinstance(entity.get("y"), int)
-    ]
-    return sorted(monsters, key=lambda target: (target["distance"], target.get("hp", 0), target["vid"]))
-
-
-def red_potion_slot(state: dict[str, Any]) -> int | None:
-    inventory = state.get("inventory")
-    if not isinstance(inventory, list):
-        return None
-    for item in inventory:
-        if not isinstance(item, dict):
-            continue
-        vnum = item.get("vnum")
-        slot = item.get("slot")
-        count = item.get("count")
-        if (
-            isinstance(vnum, int)
-            and vnum in {27001, 27002, 27003, 27051}
-            and isinstance(slot, int)
-            and isinstance(count, int)
-            and count > 0
-        ):
-            return slot
-    return None
-
-
-def red_potion_count(state: dict[str, Any]) -> int:
-    inventory = state.get("inventory")
-    if not isinstance(inventory, list):
-        return 0
-    return sum(
-        item["count"]
-        for item in inventory
-        if isinstance(item, dict)
-        and item.get("vnum") in {27001, 27002, 27003, 27051}
-        and isinstance(item.get("count"), int)
-        and item["count"] > 0
-    )
-
-def speed_potion_slots(state: dict[str, Any]) -> list[int]:
-    inventory = state.get("inventory")
-    if not isinstance(inventory, list):
-        return []
-    by_vnum = {
-        item.get("vnum"): item.get("slot")
-        for item in inventory
-        if isinstance(item, dict)
-        and isinstance(item.get("vnum"), int)
-        and isinstance(item.get("slot"), int)
-    }
-    return [by_vnum[vnum] for vnum in (27053, 27054) if vnum in by_vnum]
-
-
-def validate_bounded_integer(name: str, value: Any, minimum: int, maximum: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
-        raise BridgeError(f"{name} must be an integer from {minimum} to {maximum}")
-    return value
-
-
 class M2Client:
     """Persistent Mineflayer-like facade over the native encrypted client."""
 
@@ -380,9 +454,86 @@ class M2Client:
         self.process: subprocess.Popen[str] | None = None
         self._characters: list[dict[str, Any]] = []
         self._selected: str | None = None
+        self._command_lock = threading.RLock()
+        self.semantic: SemanticActionLayer | None = None
+        self.autohunt: AutoHuntController | None = None
+        self.startup_status: dict[str, Any] = {"configured": False, "state": "disabled"}
+
+    @staticmethod
+    def _fixture_identity() -> tuple[str, str]:
+        return (os.environ.get("M2_FIXTURE_ACCOUNT", ""), os.environ.get("M2_FIXTURE_CHARACTER", ""))
+
+    def _assert_fixture(self, *, login: str | None = None, character: str | None = None) -> None:
+        """Fail closed before any live action that is not the dedicated fixture."""
+        expected_login, expected_character = self._fixture_identity()
+        if not expected_login and not expected_character:
+            return
+        if login is not None and expected_login and login != expected_login:
+            raise BridgeError(
+                f"not_isolated_fixture: login {login!r} is not the dedicated fixture account {expected_login!r}"
+            )
+        if character is not None and expected_character and character != expected_character:
+            raise BridgeError(
+                f"not_isolated_fixture: character {character!r} is not the dedicated fixture character {expected_character!r}"
+            )
+
+    def _acquire_session_lock(self) -> None:
+        expected_login, _ = self._fixture_identity()
+        if not expected_login:
+            return
+        lock_dir = os.environ.get("M2_SESSION_LOCK_DIR", "/opt/m2agent/sessions")
+        os.makedirs(lock_dir, exist_ok=True)
+        lock_path = os.path.join(lock_dir, f"{expected_login}.lock")
+        run_id = os.environ.get("M2_RUN_ID", "unknown")
+        try:
+            descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError as error:
+            raise BridgeError(
+                f"session_lock_busy: fixture account lock {lock_path} is held by another run"
+            ) from error
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(run_id + "\n")
+
+    def _release_session_lock(self) -> None:
+        expected_login, _ = self._fixture_identity()
+        if not expected_login:
+            return
+        lock_path = os.path.join(os.environ.get("M2_SESSION_LOCK_DIR", "/opt/m2agent/sessions"), f"{expected_login}.lock")
+        try:
+            os.unlink(lock_path)
+        except FileNotFoundError:
+            pass
+
+    def classify_session_invalid(self) -> str | None:
+        """Classify an unexplained session drop while the fixture is configured.
+
+        Returns ``duplicate_login_session_preempted`` when the native lane
+        ended without any protocol error, meaning the ordinary explanation set
+        (parser drift, keepalive failure, malformed packet) is empty.  The host
+        fixture guard additionally confirms the foreign login in the game-core
+        syslog before this code is used in a report.
+        """
+        expected_login, _ = self._fixture_identity()
+        if not expected_login:
+            return None
+        if self.process is not None and self.process.poll() is None:
+            return None
+        trace_file = os.environ.get("M2_AGENT_CLIENT_TRACE_FILE", "")
+        if trace_file and os.path.isfile(trace_file):
+            try:
+                with open(trace_file, encoding="utf-8", errors="replace") as handle:
+                    tail = handle.readlines()[-50:]
+                if any('"event":"protocol_error"' in line for line in tail):
+                    return None
+            except OSError:
+                return None
+        if self._selected is None:
+            return None
+        return "duplicate_login_session_preempted"
 
     def create(self, login: str, password: str) -> dict[str, Any]:
         self.close()
+        self._assert_fixture(login=login)
         self._validate_field("login", login, 30)
         self._validate_field("password", password, 16)
         binary = os.environ.get("M2_HEADLESS_CLIENT", "/usr/local/bin/m2-headless-client")
@@ -401,18 +552,21 @@ class M2Client:
         host = os.environ.get("M2_GAME_HOST", "game")
         auth_port = os.environ.get("M2_AUTH_PORT", "11000")
         game_port = os.environ.get("M2_GAME_PORT", "13000")
-        result = self._command("create", host, auth_port, game_port, login, password, timeout=30)
-        characters = result.get("characters")
-        if not isinstance(characters, list):
+        try:
+            result = self._command("create", host, auth_port, game_port, login, password, timeout=30)
+            characters = result.get("characters")
+            if not isinstance(characters, list):
+                raise BridgeError("native client returned an invalid character list")
+            self._characters = [
+                character
+                for character in characters
+                if isinstance(character, dict) and isinstance(character.get("id"), int) and character["id"] > 0
+            ]
+            self._selected = None
+            return {"ok": True, "characters": self._characters}
+        except BaseException:
             self.close()
-            raise BridgeError("native client returned an invalid character list")
-        self._characters = [
-            character
-            for character in characters
-            if isinstance(character, dict) and isinstance(character.get("id"), int) and character["id"] > 0
-        ]
-        self._selected = None
-        return {"ok": True, "characters": self._characters}
+            raise
 
     def list_characters(self) -> dict[str, Any]:
         if self.process is None:
@@ -428,10 +582,64 @@ class M2Client:
         ]
         return {"ok": True, "characters": self._characters}
 
+    def attack_status(self) -> dict[str, Any]:
+        if self.process is None:
+            raise BridgeError("call metin_client_create before querying attack CRC status")
+        return self._command("attack_status")
+
+    def session_status(self) -> dict[str, Any]:
+        process = self.process
+        return {
+            "running": process is not None and process.poll() is None,
+            "character": self._selected,
+            "startup": dict(self.startup_status),
+        }
+
+    def player_view(self, character: str) -> dict[str, Any]:
+        self._validate_field("character", character, 24)
+        if self._selected != character:
+            raise BridgeError(f"headless client is not in the world as {character!r}")
+        result = self._command("view")
+        player = result.get("player")
+        if not isinstance(player, dict) or player.get("name") != character:
+            raise BridgeError("native client returned an incomplete client PlayerView")
+        return result
+    def observe(self) -> dict[str, Any]:
+        if self._selected is None:
+            return {"ok": False, "error": "headless client is not in the world"}
+        try:
+            return self.player_view(self._selected)
+        except BridgeError as error:
+            return {"ok": False, "error": str(error)}
+
+    def send_action(self, command: str, arguments: list[int]) -> dict[str, Any]:
+        if self._selected is None:
+            raise BridgeError("headless client is not in the world")
+        try:
+            return self.action(self._selected, command, arguments)
+        except BridgeError as error:
+            return {"ok": False, "reason": "action_rejected", "message": str(error)}
+    def semantic_for(self, character: str) -> SemanticActionLayer:
+        self._validate_field("character", character, 24)
+        if self._selected != character or self.semantic is None:
+            raise BridgeError(f"headless client is not in the world as {character!r}")
+        return self.semantic
+
     def login_with_character(self, character_name: str) -> dict[str, Any]:
         self._validate_field("character", character_name, 24)
+        self._assert_fixture(character=character_name)
         if self.process is None:
             raise BridgeError("call metin_client_create before selecting a character")
+        if self._selected is not None:
+            raise BridgeError(f"headless client is already in the world as {self._selected!r}")
+        self._acquire_session_lock()
+        try:
+            return self._login_with_character_locked(character_name)
+        except BaseException:
+            self._release_session_lock()
+            raise
+
+    def _login_with_character_locked(self, character_name: str) -> dict[str, Any]:
         if self._selected is not None:
             raise BridgeError(f"headless client is already in the world as {self._selected!r}")
         matches = [
@@ -453,14 +661,18 @@ class M2Client:
         index = selected.get("index")
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < 4:
             raise BridgeError("native client returned an invalid character index")
-        result = self._command("select", str(index + 1), timeout=20)
-        selected_name = result.get("character")
-        if not isinstance(selected_name, str) or not selected_name:
-            raise BridgeError("native client did not confirm character selection")
-        state = self.bridge.call(selected_name, "state", [])
-        if not state.get("ok"):
-            raise BridgeError("game core rejected the newly entered character")
-        self._selected = selected_name
+        try:
+            result = self._command("select", str(index + 1), timeout=20)
+            selected_name = result.get("character")
+            if not isinstance(selected_name, str) or not selected_name:
+                raise BridgeError("native client did not confirm character selection")
+            self._selected = selected_name
+            state = self.player_view(selected_name)
+            self.semantic = SemanticActionLayer(self, session_id=selected_name)
+            self.autohunt = AutoHuntController(self.semantic)
+        except BaseException:
+            self.close()
+            raise
         return {
             "ok": True,
             "ready": True,
@@ -479,11 +691,16 @@ class M2Client:
         if self._selected != character:
             raise BridgeError(f"headless client is not in the world as {character!r}")
         native_commands = {
-            "move_to": "move",
+            "move_state": "move_state",
+            "select_target": "select_target",
             "attack": "attack",
+            "combo_state": "combo_state",
+            "attack_victims": "attack_victims",
+            "sync_victims": "sync_victims",
             "pickup": "pickup",
             "use_item": "use_item",
             "revive": "revive",
+            "ride": "ride",
             "stop": "stop",
         }
         try:
@@ -491,20 +708,33 @@ class M2Client:
         except KeyError as error:
             raise BridgeError(f"unsupported native client action: {command}") from error
         if state is None:
-            state = self.bridge.call(character, "state", [])
+            state = self.player_view(character)
         player = state.get("player") if isinstance(state, dict) else None
         if not isinstance(player, dict) or player.get("name") != character:
-            raise BridgeError("authoritative player state is unavailable")
+            raise BridgeError("client PlayerView is unavailable")
         x = player.get("x")
         y = player.get("y")
         if any(
             isinstance(value, bool) or not isinstance(value, int) for value in (x, y)
         ):
-            raise BridgeError("authoritative player position is unavailable")
-        self._command("sync", str(x), str(y))
+            raise BridgeError("client PlayerView position is unavailable")
 
         fields = list(arguments)
-        if command == "attack":
+        if command == "select_target":
+            if len(fields) != 1:
+                raise BridgeError("select_target requires one target VID")
+            entities = state.get("entities")
+            target = next(
+                (
+                    entity
+                    for entity in entities or []
+                    if isinstance(entity, dict) and entity.get("vid") == fields[0]
+                ),
+                None,
+            )
+            if target is None:
+                raise BridgeError("target is not visible to the selected character")
+        elif command == "attack":
             if len(fields) != 1:
                 raise BridgeError("attack requires one target VID")
             entities = state.get("entities")
@@ -527,236 +757,69 @@ class M2Client:
             fields.extend((target["x"], target["y"]))
         return self._command(native_command, *(str(value) for value in fields))
 
-    def grind(
-        self,
-        character: str,
-        target_level: int,
-        max_seconds: int = 180,
-        max_monster_level: int = 1,
-    ) -> dict[str, Any]:
-        self._validate_field("character", character, 24)
-        if self._selected != character:
-            raise BridgeError(f"headless client is not in the world as {character!r}")
-        target_level = validate_bounded_integer("target_level", target_level, 1, 120)
-        max_seconds = validate_bounded_integer("max_seconds", max_seconds, 5, 300)
-        max_monster_level = validate_bounded_integer("max_monster_level", max_monster_level, 1, 120)
-
-        started = time.monotonic()
-        deadline = started + max_seconds
-        counts = {
-            "state_reads": 0,
-            "moves_sent": 0,
-            "attacks_sent": 0,
-            "potions_sent": 0,
-            "potions_consumed": 0,
-            "revives_sent": 0,
-            "targets_defeated": 0,
-            "deaths_observed": 0,
-            "speed_potions_sent": 0,
-        }
-        state = self.bridge.call(character, "state", [])
-        counts["state_reads"] += 1
-        if not state.get("ok"):
-            raise BridgeError("game core rejected the initial grind state")
-        start_player = compact_player(state)
-        if not bool(start_player.get("dead")):
-            for slot in speed_potion_slots(state):
-                response = self.action(character, "use_item", [slot], state)
-                if (response.get("action") or {}).get("sent") is True:
-                    counts["speed_potions_sent"] += 1
-        initial_potion_count = red_potion_count(state)
-        potion_packets_remaining = initial_potion_count
-        counts["red_potions_start"] = initial_potion_count
-        pending_potion_count: int | None = None
-        current_vid: int | None = None
-        target_start_progress: tuple[int, int] | None = None
-        last_move: tuple[int, int, int] | None = None
-        last_move_at = 0.0
-        last_potion_at = 0.0
-        was_dead = bool(start_player.get("dead"))
-        outcome = "timeout"
-
-        while time.monotonic() < deadline:
-            player = compact_player(state)
-            now = time.monotonic()
-            current_potion_count = red_potion_count(state)
-            if pending_potion_count is not None:
-                if current_potion_count < pending_potion_count:
-                    counts["potions_consumed"] += (
-                        pending_potion_count - current_potion_count
-                    )
-                    pending_potion_count = None
-                elif now - last_potion_at >= 5.0:
-                    pending_potion_count = None
-            level = player.get("level")
-            exp = player.get("exp")
-            if isinstance(level, int) and level >= target_level:
-                outcome = "target_level_reached"
-                break
-
-            dead = bool(player.get("dead")) or (
-                isinstance(player.get("hp"), int) and player["hp"] <= 0
-            )
-            if dead:
-                if not was_dead:
-                    counts["deaths_observed"] += 1
-                was_dead = True
-                response = self.action(character, "revive", [], state)
-                if (response.get("action") or {}).get("sent") is True:
-                    counts["revives_sent"] += 1
-                was_dead = False
-                current_vid = None
-                target_start_progress = None
-                last_move = None
-                time.sleep(1.0)
-            else:
-                was_dead = False
-                hp = player.get("hp")
-                max_hp = player.get("max_hp")
-                if (
-                    isinstance(hp, int)
-                    and isinstance(max_hp, int)
-                    and max_hp > 0
-                    and hp * 100 <= max_hp * 50
-                    and pending_potion_count is None
-                    and potion_packets_remaining > 0
-                    and now - last_potion_at >= 5.0
-                ):
-                    slot = red_potion_slot(state)
-                    if slot is not None:
-                        response = self.action(character, "use_item", [slot], state)
-                        last_potion_at = now
-                        if (response.get("action") or {}).get("sent") is True:
-                            counts["potions_sent"] += 1
-                            potion_packets_remaining -= 1
-                            pending_potion_count = current_potion_count
-
-                targets = combat_targets(state, max_monster_level)
-                target = next((item for item in targets if item["vid"] == current_vid), None)
-                if target is None:
-                    if current_vid is not None and target_start_progress is not None:
-                        progress = (
-                            level if isinstance(level, int) else 0,
-                            exp if isinstance(exp, int) else 0,
-                        )
-                        if progress > target_start_progress:
-                            counts["targets_defeated"] += 1
-                    if not targets:
-                        outcome = "no_eligible_targets"
-                        break
-                    target = targets[0]
-                    current_vid = target["vid"]
-                    target_start_progress = (
-                        level if isinstance(level, int) else 0,
-                        exp if isinstance(exp, int) else 0,
-                    )
-                    last_move = None
-
-                distance = target["distance"]
-                if distance > 220:
-                    target_x = target["x"]
-                    target_y = target["y"]
-                    player_x = player.get("x")
-                    player_y = player.get("y")
-                    if not isinstance(player_x, int) or not isinstance(player_y, int):
-                        raise BridgeError("game core state contained invalid player coordinates")
-                    if distance > 2400:
-                        ratio = 2200.0 / distance
-                        target_x = int(player_x + (target_x - player_x) * ratio)
-                        target_y = int(player_y + (target_y - player_y) * ratio)
-                    move = (current_vid, target_x, target_y)
-                    if move != last_move or now - last_move_at >= 1.0:
-                        response = self.action(character, "move_to", [target_x, target_y], state)
-                        last_move = move
-                        last_move_at = now
-                        if (response.get("action") or {}).get("sent") is True:
-                            counts["moves_sent"] += 1
-                    time.sleep(0.2)
-                else:
-                    response = self.action(character, "attack", [current_vid], state)
-                    if (response.get("action") or {}).get("sent") is True:
-                        counts["attacks_sent"] += 1
-                    time.sleep(0.65)
-
-            state = self.bridge.call(character, "state", [])
-            counts["state_reads"] += 1
-            if not state.get("ok"):
-                raise BridgeError("game core rejected a grind state request")
-
-        final_potion_count = red_potion_count(state)
-        if pending_potion_count is not None and final_potion_count < pending_potion_count:
-            counts["potions_consumed"] += pending_potion_count - final_potion_count
-        counts["red_potions_end"] = final_potion_count
-        counts["red_potions_net_change"] = (
-            final_potion_count - initial_potion_count
-        )
-
-        player = compact_player(state)
-        if (
-            outcome == "timeout"
-            and isinstance(player.get("level"), int)
-            and player["level"] >= target_level
-        ):
-            outcome = "target_level_reached"
-        return {
-            "ok": True,
-            "outcome": outcome,
-            "target_level": target_level,
-            "elapsed_seconds": round(time.monotonic() - started, 3),
-            "start_player": start_player,
-            "player": player,
-            "actions": counts,
-        }
-
     def close(self) -> dict[str, Any]:
-        process = self.process
-        if process is None:
-            self._characters = []
-            self._selected = None
-            return {"ok": True, "closed": True}
-        try:
-            if process.poll() is None:
-                try:
-                    self._command("close", timeout=3)
-                except BridgeError:
-                    pass
-            if process.poll() is None:
-                process.terminate()
-            process.wait(timeout=3)
-        except (OSError, subprocess.TimeoutExpired):
-            process.kill()
-            process.wait()
-        finally:
-            self.process = None
-            self._characters = []
-            self._selected = None
+        if self.autohunt is not None:
+            self.autohunt.cancel()
+            self.autohunt.wait(timeout=3.0)
+            self.autohunt = None
+        with self._command_lock:
+            self.semantic = None
+            process = self.process
+            if process is None:
+                self._characters = []
+                self._selected = None
+                return {"ok": True, "closed": True}
+            try:
+                if process.poll() is None:
+                    try:
+                        self._command("close", timeout=3)
+                    except BridgeError:
+                        pass
+                if process.poll() is None:
+                    process.terminate()
+                process.wait(timeout=3)
+            finally:
+                for stream_name in ("stdin", "stdout", "stderr"):
+                    stream = getattr(process, stream_name, None)
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+                self.process = None
+                self._characters = []
+                self._selected = None
+                self.semantic = None
+                self.autohunt = None
+        self._release_session_lock()
         return {"ok": True, "closed": True}
 
     def _command(self, command: str, *fields: str, timeout: float = 15) -> dict[str, Any]:
-        process = self.process
-        if process is None or process.poll() is not None or process.stdin is None or process.stdout is None:
-            raise BridgeError("native Metin2 client is not running")
-        line = "\t".join((command, *fields))
-        try:
-            process.stdin.write(line + "\n")
-            process.stdin.flush()
-        except (BrokenPipeError, OSError) as error:
-            raise BridgeError("native Metin2 client stopped unexpectedly") from error
-        readable, _, _ = select.select([process.stdout], [], [], timeout)
-        if not readable:
-            raise BridgeError(f"native Metin2 client timed out during {command}")
-        response = process.stdout.readline()
-        if not response:
-            raise BridgeError("native Metin2 client stopped without a response")
-        try:
-            result = json.loads(response)
-        except json.JSONDecodeError as error:
-            raise BridgeError("native Metin2 client returned malformed data") from error
-        if not isinstance(result, dict) or not result.get("ok"):
-            detail = result.get("error") if isinstance(result, dict) else None
-            message = detail.get("message") if isinstance(detail, dict) else None
-            raise BridgeError(message if isinstance(message, str) else "native Metin2 client failed")
-        return result
+        with self._command_lock:
+            process = self.process
+            if process is None or process.poll() is not None or process.stdin is None or process.stdout is None:
+                raise BridgeError("native Metin2 client is not running")
+            line = "\t".join((command, *fields))
+            try:
+                process.stdin.write(line + "\n")
+                process.stdin.flush()
+            except (BrokenPipeError, OSError) as error:
+                raise BridgeError("native Metin2 client stopped unexpectedly") from error
+            readable, _, _ = select.select([process.stdout], [], [], timeout)
+            if not readable:
+                raise BridgeError(f"native Metin2 client timed out during {command}")
+            response = process.stdout.readline()
+            if not response:
+                raise BridgeError("native Metin2 client stopped without a response")
+            try:
+                result = json.loads(response)
+            except json.JSONDecodeError as error:
+                raise BridgeError("native Metin2 client returned malformed data") from error
+            if not isinstance(result, dict) or not result.get("ok"):
+                detail = result.get("error") if isinstance(result, dict) else None
+                message = detail.get("message") if isinstance(detail, dict) else None
+                raise BridgeError(message if isinstance(message, str) else "native Metin2 client failed")
+            return result
 
     @staticmethod
     def _validate_field(name: str, value: Any, maximum: int) -> None:
@@ -766,7 +829,72 @@ class M2Client:
             raise BridgeError(f"{name} contains a forbidden control character")
 
 
-def require_arguments(arguments: Any, names: tuple[str, ...]) -> tuple[str, list[int]]:
+def start_configured_fixture(m2_client: M2Client) -> dict[str, Any]:
+    configured_path = os.environ.get("M2_AGENT_FIXTURE_FILE", "")
+    if not configured_path:
+        return m2_client.startup_status
+
+    path = Path(configured_path)
+    status: dict[str, Any] = {"configured": True, "state": "starting"}
+    m2_client.startup_status = status
+    try:
+        file_stat = path.stat()
+        if file_stat.st_mode & 0o777 != 0o600:
+            raise BridgeError("fixture credential file must have mode 0600")
+        if file_stat.st_uid != os.geteuid():
+            raise BridgeError("fixture credential file must be owned by the agent user")
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(fixture, dict) or set(fixture) != {"login", "password", "character"}:
+            raise BridgeError("fixture credential file has an invalid schema")
+        login = fixture["login"]
+        password = fixture["password"]
+        character = fixture["character"]
+        M2Client._validate_field("login", login, 30)
+        M2Client._validate_field("password", password, 16)
+        M2Client._validate_field("character", character, 24)
+    except (OSError, UnicodeError, json.JSONDecodeError, BridgeError) as error:
+        status = {"configured": True, "state": "error", "message": str(error)}
+        m2_client.startup_status = status
+        return status
+
+    try:
+        retries = int(os.environ.get("M2_AGENT_FIXTURE_RETRIES", "12"))
+    except ValueError:
+        retries = 12
+    retries = min(max(retries, 1), 60)
+    delay = 2.0
+    last_error = "native client startup failed"
+    for attempt in range(1, retries + 1):
+        try:
+            m2_client.create(login, password)
+            entered = m2_client.login_with_character(character)
+            status = {
+                "configured": True,
+                "state": "ready",
+                "character": entered["character"],
+                "attempt": attempt,
+            }
+            m2_client.startup_status = status
+            return status
+        except BridgeError as error:
+            last_error = str(error)
+            for secret_value in (login, password):
+                last_error = last_error.replace(secret_value, "[redacted]")
+            m2_client.close()
+            if attempt < retries:
+                time.sleep(delay)
+
+    status = {
+        "configured": True,
+        "state": "error",
+        "attempts": retries,
+        "message": last_error,
+    }
+    m2_client.startup_status = status
+    return status
+
+
+def require_arguments(arguments: Any, names: tuple[str, ...]) -> tuple[str, list[Any]]:
     if not isinstance(arguments, dict):
         raise BridgeError("tool arguments must be an object")
     allowed = {"character", *names}
@@ -779,7 +907,10 @@ def require_arguments(arguments: Any, names: tuple[str, ...]) -> tuple[str, list
     values = []
     for name in names:
         value = arguments.get(name)
-        if isinstance(value, bool) or not isinstance(value, int):
+        if name == "riding":
+            if not isinstance(value, bool):
+                raise BridgeError("riding must be a boolean")
+        elif isinstance(value, bool) or not isinstance(value, int):
             raise BridgeError(f"{name} must be an integer")
         values.append(value)
     return character, values
@@ -804,6 +935,10 @@ def tool_call(
             if arguments:
                 raise BridgeError("metin_list_characters takes no arguments")
             return m2_client.list_characters()
+        if name == "metin_attack_status":
+            if arguments:
+                raise BridgeError("metin_attack_status takes no arguments")
+            return m2_client.attack_status()
         if name == "metin_login_with_character":
             if set(arguments) != {"character"}:
                 raise BridgeError("metin_login_with_character requires only character")
@@ -811,35 +946,104 @@ def tool_call(
         if arguments:
             raise BridgeError("metin_client_close takes no arguments")
         return m2_client.close()
-
-    if name in COMPOSITE_TOOL_NAMES:
+    if name in AUTOMATION_TOOL_NAMES:
         if m2_client is None:
             raise BridgeError("headless client lifecycle is unavailable in this runtime")
         if not isinstance(arguments, dict):
             raise BridgeError("tool arguments must be an object")
-        allowed = {"character", "target_level", "max_seconds", "max_monster_level"}
+        character = arguments.get("character")
+        if not isinstance(character, str):
+            raise BridgeError("character is required")
+        allowed = {"character", "config", "job_id"}
         extra = set(arguments) - allowed
         if extra:
             raise BridgeError(f"unexpected arguments: {', '.join(sorted(extra))}")
-        if not {"character", "target_level"} <= set(arguments):
-            raise BridgeError("metin_grind requires character and target_level")
-        return m2_client.grind(
-            arguments.get("character"),
-            arguments.get("target_level"),
-            arguments.get("max_seconds", 180),
-            arguments.get("max_monster_level", 1),
-        )
+        layer = m2_client.semantic_for(character)
+        controller = m2_client.autohunt
+        if controller is None:
+            raise BridgeError("AutoHunt controller is unavailable before character login")
+        if name == "metin_autohunt_start":
+            if set(arguments) != {"character", "config"}:
+                raise BridgeError("metin_autohunt_start requires character and config")
+            return controller.start(arguments["config"])
+        if name == "metin_autohunt_status":
+            if set(arguments) not in ({"character"}, {"character", "job_id"}):
+                raise BridgeError("metin_autohunt_status accepts character and optional job_id")
+            return {"character": character, "control": layer.status(), **controller.status(arguments.get("job_id"))}
+        if name == "metin_autohunt_cancel":
+            if set(arguments) not in ({"character"}, {"character", "job_id"}):
+                raise BridgeError("metin_autohunt_cancel accepts character and optional job_id")
+            return controller.cancel(arguments.get("job_id"))
+        if set(arguments) != {"character"}:
+            raise BridgeError("metin_control_status requires only character")
+        return {
+            "ok": True,
+            "character": character,
+            "session": m2_client.session_status(),
+            "control": layer.status(),
+            "autohunt": controller.status(),
+        }
+
+    if name in {"metin_attack", "metin_pickup"}:
+        if not isinstance(arguments, dict):
+            raise BridgeError("tool arguments must be an object")
+        character = arguments.get("character")
+        if not isinstance(character, str):
+            raise BridgeError("character is required")
+        allowed = {"character", "target", "target_vid"} if name == "metin_attack" else {"character", "item", "item_vid"}
+        if set(arguments) - allowed:
+            raise BridgeError(f"unexpected arguments: {', '.join(sorted(set(arguments) - allowed))}")
+        identifier_name = "target_vid" if name == "metin_attack" else "item_vid"
+        if identifier_name in arguments:
+            identifier = arguments[identifier_name]
+            if isinstance(identifier, bool) or not isinstance(identifier, int) or identifier <= 0:
+                raise BridgeError(f"{identifier_name} must be an integer")
+        if m2_client is None:
+            raise BridgeError("native client actions are unavailable in this runtime")
+        layer = m2_client.semantic_for(character)
+        view = m2_client.player_view(character)
+        if name == "metin_attack":
+            handle = arguments.get("target")
+            if handle is None:
+                vid = arguments.get("target_vid")
+                if isinstance(vid, bool) or not isinstance(vid, int) or vid <= 0:
+                    raise BridgeError("target or target_vid is required")
+                handle = next((target.as_dict() for target in layer.visible_targets(view) if target.vid == vid), None)
+            if handle is None:
+                return {"ok": False, "reason": "target_lost", "evidence": "client_visible_target_absent"}
+            return layer.attack_once(handle)
+        handle = arguments.get("item")
+        if handle is None:
+            vid = arguments.get("item_vid")
+            if isinstance(vid, bool) or not isinstance(vid, int) or vid <= 0:
+                raise BridgeError("item or item_vid is required")
+            handle = next((item.as_dict() for item in layer.visible_ground_items(view) if item.vid == vid), None)
+        if handle is None:
+            return {"ok": False, "reason": "item_disappeared", "evidence": "client_visible_ground_item_absent"}
+        return layer.pickup(handle)
 
     if name not in TOOL_COMMANDS:
         raise BridgeError(f"unknown tool: {name}")
     command, names = TOOL_COMMANDS[name]
     character, values = require_arguments(arguments, names)
     if command == "state":
-        return client.call(character, command, values)
+        if m2_client is None:
+            raise BridgeError("client PlayerView is unavailable in this runtime")
+        return m2_client.player_view(character)
     if m2_client is None:
         raise BridgeError("native client actions are unavailable in this runtime")
-    state = client.call(character, "state", [])
-    return m2_client.action(character, command, values, state)
+    layer = m2_client.semantic_for(character)
+    if command == "revive":
+        return layer.revive()
+    if command == "set_riding":
+        return layer.set_riding(values[0])
+    if command == "move_to":
+        return layer.move_to({"x": values[0], "y": values[1]})
+    if command == "use_item":
+        return layer.use_item(values[0])
+    if command == "stop":
+        return layer.stop()
+    raise BridgeError(f"unsupported semantic action: {command}")
 
 
 def tool_result(result: dict[str, Any]) -> dict[str, Any]:
@@ -946,6 +1150,17 @@ def dispatch(
         else:
             return jsonrpc_error(request_id, -32601, f"method not found: {method}")
         return {"jsonrpc": "2.0", "id": request_id, "result": result}
+    except ActionError as error:
+        if method == "tools/call":
+            result = {
+                "ok": False,
+                "error": {"code": error.code, "message": str(error), **error.details},
+            }
+            result = tool_result(result)
+            if modern:
+                result["resultType"] = "complete"
+            return {"jsonrpc": "2.0", "id": request_id, "result": result}
+        return jsonrpc_error(request_id, -32602, str(error), {"code": error.code, **error.details})
     except BridgeError as error:
         if method == "tools/call":
             result = {"ok": False, "error": {"code": "bridge_error", "message": str(error)}}
@@ -980,19 +1195,19 @@ def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(description=__doc__)
     root.add_argument("--spool", type=Path, default=Path(os.environ.get("M2_AGENT_SPOOL", "/opt/m2agent")))
     root.add_argument("--timeout", type=float, default=3.0)
-    root.add_argument("--call", choices=sorted((*TOOL_COMMANDS, *CLIENT_TOOL_NAMES, *COMPOSITE_TOOL_NAMES)))
+    root.add_argument("--call", choices=sorted((*TOOL_COMMANDS, *CLIENT_TOOL_NAMES, *AUTOMATION_TOOL_NAMES)))
     root.add_argument("--arguments", default="{}", help="JSON object for --call")
     return root
-
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     client = SpoolClient(args.spool, args.timeout)
     m2_client = M2Client(client)
+    start_configured_fixture(m2_client)
     if args.call:
         try:
             result = tool_call(client, args.call, json.loads(args.arguments), m2_client)
-        except (BridgeError, json.JSONDecodeError) as error:
+        except (ActionError, BridgeError, json.JSONDecodeError) as error:
             print(f"metin2-agent: {error}", file=sys.stderr)
             return 1
         finally:

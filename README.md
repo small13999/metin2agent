@@ -3,7 +3,7 @@
 Tooling that turns a rented Linux server into a working **Metin2** server with a
 web admin panel, without you having to understand Metin2 server files.
 
-It is three things that grew out of each other:
+It is now four things that grew out of each other:
 
 1. **A Linux port of the game server.** The original r40250 binaries only run on
    FreeBSD, which most cheap VPS providers do not offer. The source was ported —
@@ -17,6 +17,12 @@ It is three things that grew out of each other:
    of fifteen languages; make somebody a game master; hand out password-reset
    links. Players use the same site to register and to download a client that
    already points at your server.
+4. **A player-equivalent agent platform.** An MCP semantic control plane drives
+   an authenticated native headless client over the encrypted game protocol.
+   Movement, source-derived foot and mounted combat, item use, pickup, revival
+   and bounded AutoHunt are working; shops, quests, skills, chat and trading are
+   not. The current boundary and remaining product work are recorded in
+   **[AGENT-ROADMAP.md](AGENT-ROADMAP.md)**.
 
 This is a hobby project aimed at small private and single-player servers. It is
 written to be honest about what does not work rather than to sell you anything;
@@ -24,6 +30,28 @@ where something has a catch, the docs say so.
 
 The project used to carry a FreeBSD installer as well. That has been removed
 from this repository — what is here now is Linux and Docker only.
+
+## Agent platform status
+
+The agent work is deliberately part of the server stack rather than a privileged
+admin bot. Player actions enter through the same authenticated game protocol and
+server input handlers used by a normal client. Agent processes have no database
+credentials, and observations come from their packet-derived client view.
+
+The current live baseline includes session lifecycle, world observation, bounded
+movement, inventory/item primitives, pickup, revival, source-derived normal
+combos, military-horse mounting and mounted attacks, and cancellable bounded
+AutoHunt jobs. A matching graphical client has observed the mounted controller
+hunting successfully.
+
+This is not yet a generally playable interface. The next architecture review
+must cover production loot policy, Metin stones, skills and potions, static game
+knowledge, inventory/equipment management, NPC and menu interaction, shops and
+refining, quests, chat, trading, an offline marketplace, navigation, multi-agent
+operation, and reference-client conformance.
+
+Start with **[AGENT-ROADMAP.md](AGENT-ROADMAP.md)** and
+**[METIN2-AGENT-PLATFORM-RECOMMENDATION.md](METIN2-AGENT-PLATFORM-RECOMMENDATION.md)**.
 
 ---
 
@@ -34,8 +62,8 @@ project, and this project cannot give you permission to use it.**
 
 This repository contains **only tooling** — the port, the packaging, the panel —
 and that tooling is MIT licensed. It contains **no game files and no game
-source**. Everything this project changes in the game server is a single 119 KB
-patch touching 30 files; the code it patches is fetched at install time from its
+source**. Everything this project changes in the game server is a single 145 KB
+patch touching 37 files; the code it patches is fetched at install time from its
 own publisher's link.
 
 Running a private server is very likely a copyright infringement wherever you
