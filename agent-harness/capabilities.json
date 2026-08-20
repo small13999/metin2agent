@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
-  "generated_at": "2026-08-19T00:00:00Z",
+  "source_commit": "a08e968dbe6efdbe2b5971d954e5061efef3ced4",
+  "generated_at": "2026-08-20T00:00:00Z",
   "claim_policy": "Strict eligibility requires implementation, passing unit tests, live server dispatch, graphical observation, and exact r40250 reference-client comparison as independent evidence dimensions.",
   "domains": {
     "authentication_world_entry": {
@@ -142,7 +142,7 @@
         "status": "passed"
       },
       "graphical_observer": {
-        "status": "historical_observation"
+        "status": "passed"
       },
       "exact_reference_client_comparison": {
         "status": "not_run"
@@ -193,10 +193,21 @@
           "date": "2026-08-19",
           "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
           "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "graphical_observation",
+          "dimensions": [
+            "graphical_observer"
+          ],
+          "date": "2026-08-20",
+          "source_commit": "a08e968dbe6efdbe2b5971d954e5061efef3ced4",
+          "tracked": true
         }
       ],
       "known_limitations": [
-        "Live server dispatch is not exact graphical client equivalence."
+        "Live server dispatch is not exact graphical client equivalence.",
+        "The current bounded graphical check covered movement into an unarmed attack, not collision or timing parity."
       ]
     },
     "unmounted_normal_melee": {
@@ -210,7 +221,7 @@
         "status": "passed"
       },
       "graphical_observer": {
-        "status": "historical_observation"
+        "status": "passed"
       },
       "exact_reference_client_comparison": {
         "status": "not_run"
@@ -261,10 +272,21 @@
           "date": "2026-08-19",
           "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
           "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "graphical_observation",
+          "dimensions": [
+            "graphical_observer"
+          ],
+          "date": "2026-08-20",
+          "source_commit": "a08e968dbe6efdbe2b5971d954e5061efef3ced4",
+          "tracked": true
         }
       ],
       "known_limitations": [
-        "Live server dispatch is not exact graphical client equivalence."
+        "Live server dispatch is not exact graphical client equivalence.",
+        "The current bounded graphical check covered one unarmed fist strike; equipped sword combo stages remain historical evidence only."
       ]
     },
     "mounted_normal_melee": {

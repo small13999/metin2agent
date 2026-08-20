@@ -1,12 +1,29 @@
-# Historical live-test findings — 2026-08-19/20
+# Live-test findings — 2026-08-19/20
 
-This file preserves observations from the headless combo-controller fixture
-session at the reviewed source commit. It is not a statement that the current
-tree was re-run live. Machine evidence came from bounded redacted server/client
-trace lanes; visual observations were operator reports and are marked as such.
-Current claim status is `../agent-harness/capabilities.json`. Server dispatch,
-graphical observation, and exact r40250 reference-client comparison are separate
+This file preserves historical observations from the headless combo-controller
+fixture session and a later bounded graphical check against the foundation
+checkpoint. Machine evidence came from bounded redacted server/client state;
+visual observations were operator reports and are marked as such. Current claim
+status is `../agent-harness/capabilities.json`. Server dispatch, graphical
+observation, and exact r40250 reference-client comparison are separate
 dimensions; this record does not establish the last of those.
+
+## 2026-08-20 post-checkpoint graphical check
+
+The native headless client authenticated a local test character and entered
+phase 5 with a packet-derived player view. An ordinary graphical client
+was visible to it on map 41. The headless character then approached and stopped
+beside that observer through the bounded movement action and completed one
+normal melee action against a nearby wolf. The operator reported that the
+ordinary client rendered both the movement and the attack.
+
+The character had no sword equipped, so the observer saw a fist strike rather
+than a sword-combo animation. The character subsequently died to the wolves.
+This check therefore establishes current second-client visibility for movement
+and one unarmed normal attack. It does not establish sword-combo stages,
+target damage or reaction equivalence, mounted combat, death/revive, pickup,
+or exact reference-client conformance. After the observation, the headless
+client was closed cleanly.
 
 ## 2026-08-20 follow-up
 
@@ -134,8 +151,8 @@ credentials were rotated or the accounts were replaced.
 
 ## 5. Open items after the follow-up
 
-- Repeat the second-client visual observation under the committed candidate
-  contract; the 2026-08-20 report remains historical evidence only.
+- Repeat the second-client check with an equipped starter sword and a durable
+  target; the bounded post-checkpoint run covered movement and one unarmed hit.
 - Use a durable target that survives 4+ swings to observe a complete
   `14→15→16→17` chain and finisher push live.
 - Reproduce the historical damage anomaly with canonical starter stats.
@@ -147,6 +164,8 @@ credentials were rotated or the accounts were replaced.
 - The hunt loop was stopped; all bot containers removed; the agent-spool
   account lock released; the game stack remained up. No personal character was
   modified; a personal row was read historically to position the fixtures.
+- The post-checkpoint headless client was closed cleanly after its bounded
+  movement and unarmed-attack observation.
 
 ## 7. Files that changed in this session
 
