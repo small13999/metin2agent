@@ -44,6 +44,7 @@ class FakeDriver:
             "phase": 5,
             "sequence": 1,
             "map_generation": 7,
+            "map_identity": {"source": "client_map_resolver", "map_index": 1, "map_name": "test-map"},
             "player": {
                 "name": "M2B1234ABCD",
                 "vid": 9001,
@@ -51,7 +52,6 @@ class FakeDriver:
                 "x": 1000,
                 "y": 1000,
                 "z": 0,
-                "map_index": 1,
                 "hp": 770,
                 "max_hp": 770,
                 "sp": 300,
@@ -280,6 +280,16 @@ class SemanticActionTests(unittest.TestCase):
         self.assertEqual(result["reason"], "target_replaced")
         self.assertEqual(self.driver.calls, [])
 
+    def test_map_generation_invalidates_actor_and_item_handles(self):
+        target = self.layer.visible_targets()[0]
+        item = self.layer.visible_ground_items()[0]
+        self.driver.view["map_generation"] += 1
+        self.layer.observe()
+        with self.assertRaises(semantic.ActionError):
+            self.layer.targets.resolve(target, self.driver.view)
+        with self.assertRaises(semantic.ActionError):
+            self.layer.ground_items.resolve(item, self.driver.view)
+
     def test_attack_until_distinguishes_target_lost_from_target_dead(self):
         target = self.layer.visible_targets()[0].as_dict()
         self.driver.view["entities"] = []
@@ -435,6 +445,20 @@ class AutoHuntTests(unittest.TestCase):
         self.assertEqual(result["stop_reason"], "no_target_timeout")
         self.assertGreaterEqual(clock.now, 1.0)
         self.assertLess(clock.now, 2.0)
+
+    def test_autohunt_rejects_non_client_map_identity(self):
+        clock = FakeClock()
+        driver = FakeDriver()
+        driver.view["map_identity"] = {"source": "database", "map_index": 1}
+        layer = semantic.SemanticActionLayer(driver, clock=clock, sleeper=clock.sleep)
+        result = autohunt.AutoHuntJob(
+            layer,
+            self.config(),
+            clock=clock,
+            sleeper=clock.sleep,
+        ).run()
+        self.assertEqual(result["final_state"], "failed")
+        self.assertEqual(result["stop_reason"], "map_identity_unavailable")
 
     def test_job_uses_target_locked_attack_and_stop_state_machine(self):
         driver = FakeDriver(target_distance=300)

@@ -1,11 +1,11 @@
 # Headless normal-combo controller
 
-Machine-readable summary of the source-derived normal melee combo path and its
-live status.  The reference source is the owned `ClientVS22` import
-(`/home/armin/metin2_reference/client-source-cache-v2/source`, tree SHA-256
-`561d99ab635754175f30dd700b97900c6cef8bd689608ec33079df9c14af7c2a`); the exact
-motion scripts are `data/pc/<race>/<weapon>/combo_XX.msa` from the same share
-tree the game core loads.
+Summary of the source-modeled normal melee combo path and historical live
+status. Exact source and motion data are private inputs and are never committed;
+the reviewed import was fingerprinted
+`561d99ab635754175f30dd700b97900c6cef8bd689608ec33079df9c14af7c2a`.
+Server dispatch, graphical observation, and exact reference-client comparison
+remain separate evidence dimensions in `../agent-harness/capabilities.json`.
 
 ## 1. Old attack path (removed from production)
 
@@ -75,15 +75,19 @@ From `PythonPlayerEventHandler`, `CActorInstance`/`CInstanceBase`,
 
 | Profile | Motion data | status |
 |---|---|---|
-| unmounted melee, main races, one-hand sword (fixture) | `data/pc{2}/<race>/onehand_sword/combo_XX.msa` | live-verified path |
-| dagger / two-handed / bell / fan (unmounted) | same layout, different dirs | source-modeled, unverified live |
+| unmounted warrior, one-hand sword (fixture) | `data/pc/warrior/onehand_sword/combo_XX.msa` | source-modeled; historical server dispatch and graphical observation |
+| mounted warrior, one-hand sword (fixture) | `data/pc/warrior/horse_onehand_sword/*` | source-modeled `14 -> 15/16`; historical server dispatch and graphical observation |
+| dagger / two-handed / bell / fan (unmounted) | same layout, different dirs | source-modeled, not live-verified |
 | bow | `attack.msa` only, no combo stages | unsupported_combat_profile |
-| mount | `horse_*` dirs | unsupported_combat_profile |
 | polymorph | server `bArg==13` path | unsupported_combat_profile |
 | skills | server bType > 0 path | separate path (`FUNC_SKILL`), unsupported here |
 
 Unsupported profiles raise `unsupported_combat_profile` and never fall back to
 the old direct `HEADER_CG_ATTACK`.
+
+Neither historical graphical observation nor accepted server dispatch establishes
+exact Windows reference-client equivalence. Foot and mounted melee remain
+`client-protocol-unverified` and strict-benchmark ineligible.
 
 ## 4. Implementation files
 

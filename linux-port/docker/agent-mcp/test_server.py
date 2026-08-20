@@ -152,13 +152,14 @@ def modern_request(request_id, method, params=None, protocol=None):
 class StartupFixtureTests(unittest.TestCase):
     def test_starts_configured_native_fixture(self):
         native = FakeM2Client()
+        password = "unit-" + "fixture"
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary, "fixture.json")
             path.write_text(
                 json.dumps(
                     {
                         "login": "fixture-account",
-                        "password": "fixture-secret",
+                        "password": password,
                         "character": "M2B1234ABCD",
                     }
                 )
@@ -176,18 +177,19 @@ class StartupFixtureTests(unittest.TestCase):
         self.assertEqual(
             native.calls,
             [
-                ("create", "fixture-account", "fixture-secret"),
+                ("create", "fixture-account", password),
                 ("login", "M2B1234ABCD"),
             ],
         )
 
     def test_rejects_permissive_fixture_credentials(self):
         native = FakeM2Client()
+        password = "unit-" + "permission-only"
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary, "fixture.json")
-            path.write_text(
-                '{"login":"fixture","password":"secret","character":"M2B1234ABCD"}'
-            )
+            path.write_text(json.dumps({
+                "login": "fixture", "password": password, "character": "M2B1234ABCD"
+            }))
             path.chmod(0o640)
             with mock.patch.dict(
                 os.environ, {"M2_AGENT_FIXTURE_FILE": str(path)}, clear=False
@@ -464,6 +466,39 @@ for line in sys.stdin:
 
 
 
+
+    def test_benchmark_discovery_hides_lifecycle_tools(self):
+        native = server.M2Client(FakeClient({"ok": True}), server.BENCHMARK_MODE)
+        listed = server.dispatch(
+            FakeClient({"ok": True}),
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            native,
+        )
+        names = {tool["name"] for tool in listed["result"]["tools"]}
+        self.assertNotIn("metin_client_create", names)
+        self.assertNotIn("metin_login_with_character", names)
+        self.assertIn("metin_state", names)
+
+    def test_benchmark_mode_rejects_direct_lifecycle_call(self):
+        native = server.M2Client(FakeClient({"ok": True}), server.BENCHMARK_MODE)
+        with self.assertRaisesRegex(server.BridgeError, "unavailable in benchmark mode"):
+            server.tool_call(FakeClient({"ok": True}), "metin_client_close", {}, native)
+
+    def test_operator_mode_keeps_existing_tool_surface(self):
+        self.assertEqual(server.tools_for_mode(server.OPERATOR_MODE), server.TOOLS)
+
+    def test_fixture_startup_never_serializes_password(self):
+        native = FakeM2Client()
+        password = "unit-" + "sentinel-secret"
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary, "fixture.json")
+            path.write_text(json.dumps({
+                "login": "m2b1234abcd", "password": password, "character": "M2B1234ABCD"
+            }), encoding="utf-8")
+            path.chmod(0o600)
+            with mock.patch.dict(os.environ, {"M2_AGENT_FIXTURE_FILE": str(path)}, clear=False):
+                status = server.start_configured_fixture(native)
+        self.assertNotIn(password, json.dumps(status))
 
 class SpoolTests(unittest.TestCase):
     def test_round_trip_uses_atomic_request_and_consumes_response(self):

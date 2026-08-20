@@ -1,0 +1,956 @@
+{
+  "schema_version": 1,
+  "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+  "generated_at": "2026-08-19T00:00:00Z",
+  "claim_policy": "Strict eligibility requires implementation, passing unit tests, live server dispatch, graphical observation, and exact r40250 reference-client comparison as independent evidence dimensions.",
+  "domains": {
+    "authentication_world_entry": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "historical_observation"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/server.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_actions.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "graphical_observation",
+          "dimensions": [
+            "graphical_observer"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        }
+      ],
+      "known_limitations": [
+        "Live server dispatch is not exact graphical client equivalence."
+      ]
+    },
+    "packet_derived_player_state": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/game/agent-client/m2_headless_client.cpp",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_actions.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        }
+      ],
+      "known_limitations": [
+        "Live server dispatch is not exact graphical client equivalence.",
+        "No current public evidence supports the dimensions marked not_run."
+      ]
+    },
+    "movement_stop": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "historical_observation"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_actions.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_actions.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "graphical_observation",
+          "dimensions": [
+            "graphical_observer"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        }
+      ],
+      "known_limitations": [
+        "Live server dispatch is not exact graphical client equivalence."
+      ]
+    },
+    "unmounted_normal_melee": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "historical_observation"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_actions.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_actions.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "graphical_observation",
+          "dimensions": [
+            "graphical_observer"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        }
+      ],
+      "known_limitations": [
+        "Live server dispatch is not exact graphical client equivalence."
+      ]
+    },
+    "mounted_normal_melee": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "historical_observation"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/combo_controller.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_actions.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "graphical_observation",
+          "dimensions": [
+            "graphical_observer"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        }
+      ],
+      "known_limitations": [
+        "Live server dispatch is not exact graphical client equivalence."
+      ]
+    },
+    "target_selection": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "historical_observation"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_actions.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_actions.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "graphical_observation",
+          "dimensions": [
+            "graphical_observer"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        }
+      ],
+      "known_limitations": [
+        "Live server dispatch is not exact graphical client equivalence."
+      ]
+    },
+    "pickup": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_actions.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_actions.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        }
+      ],
+      "known_limitations": [
+        "Live server dispatch is not exact graphical client equivalence.",
+        "No current public evidence supports the dimensions marked not_run."
+      ]
+    },
+    "item_use": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_actions.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_actions.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        }
+      ],
+      "known_limitations": [
+        "Live server dispatch is not exact graphical client equivalence."
+      ]
+    },
+    "revival": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_actions.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_actions.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        }
+      ],
+      "known_limitations": [
+        "Live server dispatch is not exact graphical client equivalence."
+      ]
+    },
+    "autohunt": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "historical_observation"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/autohunt.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_actions.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "graphical_observation",
+          "dimensions": [
+            "graphical_observer"
+          ],
+          "date": "2026-08-19",
+          "source_commit": "7438f34c98e17ddd57c72d819fb7a708988fe318",
+          "tracked": true
+        }
+      ],
+      "known_limitations": [
+        "Live server dispatch is not exact graphical client equivalence."
+      ]
+    },
+    "metin_stones": {
+      "implementation": {
+        "status": "not_implemented"
+      },
+      "unit_tests": {
+        "status": "not_run"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "public implementation is not complete",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [],
+      "known_limitations": [
+        "No public end-to-end implementation or conformance evidence is claimed."
+      ]
+    },
+    "inventory_equipment": {
+      "implementation": {
+        "status": "not_implemented"
+      },
+      "unit_tests": {
+        "status": "not_run"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "public implementation is not complete",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [],
+      "known_limitations": [
+        "No public end-to-end implementation or conformance evidence is claimed."
+      ]
+    },
+    "active_toggle_passive_skills": {
+      "implementation": {
+        "status": "not_implemented"
+      },
+      "unit_tests": {
+        "status": "not_run"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "public implementation is not complete",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [],
+      "known_limitations": [
+        "No public end-to-end implementation or conformance evidence is claimed."
+      ]
+    },
+    "npc_dialogs": {
+      "implementation": {
+        "status": "not_implemented"
+      },
+      "unit_tests": {
+        "status": "not_run"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "public implementation is not complete",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [],
+      "known_limitations": [
+        "No public end-to-end implementation or conformance evidence is claimed."
+      ]
+    },
+    "npc_shops": {
+      "implementation": {
+        "status": "not_implemented"
+      },
+      "unit_tests": {
+        "status": "not_run"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "public implementation is not complete",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [],
+      "known_limitations": [
+        "No public end-to-end implementation or conformance evidence is claimed."
+      ]
+    },
+    "direct_exchange": {
+      "implementation": {
+        "status": "not_implemented"
+      },
+      "unit_tests": {
+        "status": "not_run"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "public implementation is not complete",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [],
+      "known_limitations": [
+        "No public end-to-end implementation or conformance evidence is claimed."
+      ]
+    },
+    "normal_private_shops": {
+      "implementation": {
+        "status": "not_implemented"
+      },
+      "unit_tests": {
+        "status": "not_run"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "public implementation is not complete",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [],
+      "known_limitations": [
+        "No public end-to-end implementation or conformance evidence is claimed."
+      ]
+    },
+    "quests": {
+      "implementation": {
+        "status": "not_implemented"
+      },
+      "unit_tests": {
+        "status": "not_run"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "public implementation is not complete",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [],
+      "known_limitations": [
+        "No public end-to-end implementation or conformance evidence is claimed."
+      ]
+    },
+    "chat_whisper": {
+      "implementation": {
+        "status": "not_implemented"
+      },
+      "unit_tests": {
+        "status": "not_run"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "public implementation is not complete",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [],
+      "known_limitations": [
+        "No public end-to-end implementation or conformance evidence is claimed."
+      ]
+    },
+    "offline_marketplace": {
+      "implementation": {
+        "status": "not_implemented"
+      },
+      "unit_tests": {
+        "status": "not_run"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "public implementation is not complete",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [],
+      "known_limitations": [
+        "No public end-to-end implementation or conformance evidence is claimed."
+      ]
+    },
+    "reconnect": {
+      "implementation": {
+        "status": "not_implemented"
+      },
+      "unit_tests": {
+        "status": "not_run"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "public implementation is not complete",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [],
+      "known_limitations": [
+        "No public end-to-end implementation or conformance evidence is claimed."
+      ]
+    },
+    "multi_session_orchestration": {
+      "implementation": {
+        "status": "not_implemented"
+      },
+      "unit_tests": {
+        "status": "not_run"
+      },
+      "live_server_dispatch": {
+        "status": "not_run"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "public implementation is not complete",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [],
+      "known_limitations": [
+        "No public end-to-end implementation or conformance evidence is claimed."
+      ]
+    }
+  }
+}

@@ -147,6 +147,10 @@ core.*
 agent-harness/runs/
 # Manual full-client harness runs contain generated trace metadata.
 linux-port/reference-harness/runs/
+# Agent MCP captures contain live packet-derived observations.
+linux-port/docker/agent-mcp/runs/
+linux-port/docker/agent-mcp/*.jsonl
+linux-port/docker/agent-mcp/*-trace.json
 
 # -----------------------------------------------------------------------------
 #  Python

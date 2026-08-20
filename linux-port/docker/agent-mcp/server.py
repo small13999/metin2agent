@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import datetime as dt
 import secrets
 import select
 import subprocess
@@ -16,18 +17,23 @@ from pathlib import Path
 from typing import Any
 try:
     from .autohunt import AutoHuntController
+    from .map_identity import MapIdentityResolver
     from .semantic_actions import ActionError, SemanticActionLayer
 except ImportError:
     # The server is also launched as a standalone script from this directory.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from autohunt import AutoHuntController
+    from map_identity import MapIdentityResolver
     from semantic_actions import ActionError, SemanticActionLayer
 
-SERVER_VERSION = "0.5.0"
+SERVER_VERSION = "0.6.0"
 MODERN_PROTOCOL = "2026-07-28"
 LEGACY_PROTOCOL = "2025-11-25"
 LEGACY_PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18", LEGACY_PROTOCOL}
 SUPPORTED_PROTOCOLS = [MODERN_PROTOCOL, LEGACY_PROTOCOL]
+OPERATOR_MODE = "operator-v1"
+BENCHMARK_MODE = "benchmark-v1"
+SERVER_MODES = (OPERATOR_MODE, BENCHMARK_MODE)
 
 CHARACTER_SCHEMA = {
     "type": "string",
@@ -72,7 +78,7 @@ AUTOHUNT_CONFIG_SCHEMA = {
                 "max_level": {"type": "integer", "minimum": 0, "maximum": 255},
                 "priority": {"enum": ["nearest", "lowest_level", "highest_level", "lowest_hp"]},
                 "max_shape_distance": {"type": "integer", "minimum": 1},
-                "max_target_distance": {"type": "integer", "minimum": 1, "maximum": 2500},
+                "max_target_distance": {"type": "integer", "minimum": 1, "maximum": 10000},
             },
             "not": {"required": ["allowed_races", "allowed_race_vnums"]},
             "additionalProperties": False,
@@ -380,6 +386,13 @@ CLIENT_TOOL_NAMES = {
 
 AUTOMATION_TOOL_NAMES = {"metin_autohunt_start", "metin_autohunt_status", "metin_autohunt_cancel", "metin_control_status"}
 
+def tools_for_mode(mode: str) -> list[dict[str, Any]]:
+    if mode == OPERATOR_MODE:
+        return TOOLS
+    if mode == BENCHMARK_MODE:
+        return [tool for tool in TOOLS if tool["name"] not in CLIENT_TOOL_NAMES]
+    raise BridgeError(f"unsupported agent mode: {mode}")
+
 INSTRUCTIONS = (
     "Control only the selected online character. Gameplay mutations are emitted as normal "
     "client-protocol packets; observation comes only from the authenticated client's "
@@ -449,19 +462,28 @@ class SpoolClient:
 class M2Client:
     """Persistent Mineflayer-like facade over the native encrypted client."""
 
-    def __init__(self, bridge: SpoolClient) -> None:
+    def __init__(self, bridge: SpoolClient, mode: str = OPERATOR_MODE) -> None:
+        if mode not in SERVER_MODES:
+            raise BridgeError(f"unsupported agent mode: {mode}")
         self.bridge = bridge
+        self.mode = mode
         self.process: subprocess.Popen[str] | None = None
         self._characters: list[dict[str, Any]] = []
         self._selected: str | None = None
+        self._configured_login: str | None = None
+        self._configured_character: str | None = None
+        self._client_instance_id = f"m2c-{secrets.token_hex(12)}"
+        self._map_resolver = MapIdentityResolver.from_path(os.environ.get("M2_CLIENT_MAP_MANIFEST"))
         self._command_lock = threading.RLock()
         self.semantic: SemanticActionLayer | None = None
         self.autohunt: AutoHuntController | None = None
         self.startup_status: dict[str, Any] = {"configured": False, "state": "disabled"}
 
-    @staticmethod
-    def _fixture_identity() -> tuple[str, str]:
-        return (os.environ.get("M2_FIXTURE_ACCOUNT", ""), os.environ.get("M2_FIXTURE_CHARACTER", ""))
+    def _fixture_identity(self) -> tuple[str, str]:
+        return (
+            self._configured_login or os.environ.get("M2_FIXTURE_ACCOUNT", ""),
+            self._configured_character or os.environ.get("M2_FIXTURE_CHARACTER", ""),
+        )
 
     def _assert_fixture(self, *, login: str | None = None, character: str | None = None) -> None:
         """Fail closed before any live action that is not the dedicated fixture."""
@@ -469,13 +491,9 @@ class M2Client:
         if not expected_login and not expected_character:
             return
         if login is not None and expected_login and login != expected_login:
-            raise BridgeError(
-                f"not_isolated_fixture: login {login!r} is not the dedicated fixture account {expected_login!r}"
-            )
+            raise BridgeError("not_isolated_fixture: login is not the dedicated fixture account")
         if character is not None and expected_character and character != expected_character:
-            raise BridgeError(
-                f"not_isolated_fixture: character {character!r} is not the dedicated fixture character {expected_character!r}"
-            )
+            raise BridgeError("not_isolated_fixture: character is not the dedicated fixture character")
 
     def _acquire_session_lock(self) -> None:
         expected_login, _ = self._fixture_identity()
@@ -593,16 +611,30 @@ class M2Client:
             "running": process is not None and process.poll() is None,
             "character": self._selected,
             "startup": dict(self.startup_status),
+            "mode": self.mode,
         }
 
     def player_view(self, character: str) -> dict[str, Any]:
         self._validate_field("character", character, 24)
+        self._assert_fixture(character=character)
         if self._selected != character:
             raise BridgeError(f"headless client is not in the world as {character!r}")
         result = self._command("view")
         player = result.get("player")
         if not isinstance(player, dict) or player.get("name") != character:
             raise BridgeError("native client returned an incomplete client PlayerView")
+        result["map_identity"] = self._map_resolver.resolve(player.get("x"), player.get("y"))
+        sequence = result.get("sequence")
+        generation = result.get("map_generation")
+        result["observation"] = {
+            "source": "client_packets",
+            "client_instance_id": self._client_instance_id,
+            "view_revision": sequence,
+            "map_generation": generation,
+            "captured_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "monotonic_ms": time.monotonic_ns() // 1_000_000,
+            "protocol_build_fingerprint": os.environ.get("M2_PROTOCOL_BUILD_FINGERPRINT") or None,
+        }
         return result
     def observe(self) -> dict[str, Any]:
         if self._selected is None:
@@ -852,6 +884,8 @@ def start_configured_fixture(m2_client: M2Client) -> dict[str, Any]:
         M2Client._validate_field("login", login, 30)
         M2Client._validate_field("password", password, 16)
         M2Client._validate_field("character", character, 24)
+        m2_client._configured_login = login
+        m2_client._configured_character = character
     except (OSError, UnicodeError, json.JSONDecodeError, BridgeError) as error:
         status = {"configured": True, "state": "error", "message": str(error)}
         m2_client.startup_status = status
@@ -922,6 +956,8 @@ def tool_call(
     arguments: Any,
     m2_client: M2Client | None = None,
 ) -> dict[str, Any]:
+    if m2_client is not None and getattr(m2_client, "mode", OPERATOR_MODE) == BENCHMARK_MODE and name in CLIENT_TOOL_NAMES:
+        raise BridgeError("headless client lifecycle tools are unavailable in benchmark mode")
     if name in CLIENT_TOOL_NAMES:
         if m2_client is None:
             raise BridgeError("headless client lifecycle is unavailable in this runtime")
@@ -1110,7 +1146,7 @@ def dispatch(
             result = {
                 "protocolVersion": protocol,
                 "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "metin2-agent", "version": SERVER_VERSION},
+                "serverInfo": {"name": "metin2-agent", "version": SERVER_VERSION, "mode": getattr(m2_client, "mode", OPERATOR_MODE)},
                 "instructions": INSTRUCTIONS,
             }
         elif method == "server/discover":
@@ -1133,7 +1169,8 @@ def dispatch(
         elif method == "ping":
             result = {"resultType": "complete"} if modern else {}
         elif method == "tools/list":
-            result = {"tools": TOOLS}
+            mode = getattr(m2_client, "mode", OPERATOR_MODE)
+            result = {"tools": tools_for_mode(mode)}
             if modern:
                 result["resultType"] = "complete"
                 result["ttlMs"] = 300000
@@ -1195,6 +1232,7 @@ def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(description=__doc__)
     root.add_argument("--spool", type=Path, default=Path(os.environ.get("M2_AGENT_SPOOL", "/opt/m2agent")))
     root.add_argument("--timeout", type=float, default=3.0)
+    root.add_argument("--mode", choices=SERVER_MODES, default=os.environ.get("M2_AGENT_MODE", OPERATOR_MODE))
     root.add_argument("--call", choices=sorted((*TOOL_COMMANDS, *CLIENT_TOOL_NAMES, *AUTOMATION_TOOL_NAMES)))
     root.add_argument("--arguments", default="{}", help="JSON object for --call")
     return root
@@ -1202,8 +1240,11 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     client = SpoolClient(args.spool, args.timeout)
-    m2_client = M2Client(client)
-    start_configured_fixture(m2_client)
+    m2_client = M2Client(client, args.mode)
+    startup = start_configured_fixture(m2_client)
+    if args.mode == BENCHMARK_MODE and startup.get("state") != "ready":
+        print("metin2-agent: benchmark mode requires a ready runner-configured fixture", file=sys.stderr)
+        return 1
     if args.call:
         try:
             result = tool_call(client, args.call, json.loads(args.arguments), m2_client)

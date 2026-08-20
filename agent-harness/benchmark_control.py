@@ -23,9 +23,15 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 2
+LINUX_PORT = Path(__file__).resolve().parents[1] / "linux-port"
+if str(LINUX_PORT) not in sys.path:
+    sys.path.insert(0, str(LINUX_PORT))
+from container_runtime import resolve_container_runtime
+
+SCHEMA_VERSION = 3
+LEGACY_SCHEMA_VERSION = 2
 BENCHMARK_ID = "level1_to_level2"
-BENCHMARK_VERSION = 3
+BENCHMARK_VERSION = 4
 RUN_ID_RE = re.compile(r"^l2-\d{8}T\d{6}Z-[0-9a-f]{8}$")
 EVENT_NAMES = {
     "fixture_created",
@@ -58,6 +64,7 @@ BENCHMARK_EMPIRE_NAME = "Jinno"
 BENCHMARK_MAP_INDEX = 41
 BENCHMARK_SPAWN_X = 957300
 BENCHMARK_SPAWN_Y = 255200
+WORLD_PHASE = 5
 HARNESS_CAPABILITIES = {
     "browser-ui": "ui",
     "browser-telemetry": "client-telemetry",
@@ -85,10 +92,15 @@ def benchmark_contract(harness: str) -> dict[str, Any]:
     except KeyError as error:
         raise ValueError(f"unsupported harness: {harness}") from error
     return {
+        "artifact_contract": "benchmark-v4-explicit-observation",
         "harness": harness,
         "capability_tier": capability,
         "action_transport": action_transport,
-        "strict_player_equivalent": action_transport in {"native-client-input", "client-protocol-verified"},
+        "strict_player_equivalent": False,
+        "strict_blockers": [
+            "live graphical observation is not current for every required capability",
+            "exact reference-client comparison has not been run",
+        ],
         "model_role": BENCHMARK_MODEL_ROLE,
         "model": BENCHMARK_MODEL,
         "thinking_effort": BENCHMARK_THINKING_EFFORT,
@@ -176,16 +188,20 @@ def record_milestone(run_dir: Path, name: str) -> dict[str, Any]:
         raise ValueError(f"{name} requires {prerequisite}")
     return append_event(run_dir, name)
 
-def observe_level2(run_dir: Path, state_path: Path) -> dict[str, Any]:
-    manifest = load_manifest(run_dir)
-    events = read_events(run_dir)
-    if first_event(events, "level2_observed") is not None:
-        raise ValueError("milestone already recorded: level2_observed")
-    if first_event(events, "world_entered") is None:
-        raise ValueError("level2_observed requires world_entered")
-    with state_path.open(encoding="utf-8") as handle:
-        observed = json.load(handle)
-    player = observed.get("player") if isinstance(observed, dict) else None
+def normalize_client_observation(observed: Any, manifest: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(observed, dict) or observed.get("view_source") != "client_packets":
+        raise ValueError("observed state must come from client_packets")
+    phase = observed.get("phase")
+    sequence = observed.get("sequence")
+    generation = observed.get("map_generation")
+    if isinstance(phase, bool) or not isinstance(phase, int) or phase != WORLD_PHASE:
+        raise ValueError("observed client must be in the game world phase")
+    if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 1:
+        raise ValueError("observed sequence must be a positive integer")
+    if isinstance(generation, bool) or not isinstance(generation, int) or generation < 0:
+        raise ValueError("observed map_generation must be a non-negative integer")
+
+    player = observed.get("player")
     if not isinstance(player, dict):
         raise ValueError("observed state must contain a player object")
     expected_character = manifest["fixture"]["character"]
@@ -194,26 +210,95 @@ def observe_level2(run_dir: Path, state_path: Path) -> dict[str, Any]:
     level = player.get("level")
     if isinstance(level, bool) or not isinstance(level, int) or level < 2:
         raise ValueError("observed player level must be at least 2")
-    for field in ("exp", "map_index", "x", "y"):
+    for field in ("exp", "x", "y"):
         value = player.get(field)
         if isinstance(value, bool) or not isinstance(value, int):
             raise ValueError(f"observed player {field} must be an integer")
-    allowed = (
-        "name",
-        "level",
-        "exp",
-        "next_exp",
-        "hp",
-        "max_hp",
-        "sp",
-        "max_sp",
-        "map_index",
-        "x",
-        "y",
-        "dead",
-    )
+
+    identity = observed.get("map_identity")
+    if not isinstance(identity, dict) or identity.get("source") != "client_map_resolver":
+        raise ValueError("level-two observation requires a known client map resolver identity")
+    map_index = identity.get("map_index")
+    if isinstance(map_index, bool) or not isinstance(map_index, int) or map_index != BENCHMARK_MAP_INDEX:
+        raise ValueError(f"observed map identity must be map {BENCHMARK_MAP_INDEX}")
+    if identity.get("coordinate_source") != "exact_r40250_client_atlas":
+        raise ValueError("map identity must identify exact client atlas coordinates")
+    if identity.get("index_binding_source") != "runner_static_configuration":
+        raise ValueError("map identity must identify the runner map-index binding")
+    resolver_fingerprint = identity.get("resolver_fingerprint")
+    if not isinstance(resolver_fingerprint, str) or not resolver_fingerprint.strip():
+        raise ValueError("map identity resolver_fingerprint is required")
+
+    provenance = observed.get("observation")
+    if not isinstance(provenance, dict) or provenance.get("source") != "client_packets":
+        raise ValueError("observation provenance must identify client_packets")
+    instance_id = provenance.get("client_instance_id")
+    if not isinstance(instance_id, str) or not instance_id.strip() or len(instance_id) > 128:
+        raise ValueError("observation client_instance_id is required")
+    if provenance.get("view_revision") != sequence or provenance.get("map_generation") != generation:
+        raise ValueError("observation provenance revision does not match PlayerView")
+    captured_at = provenance.get("captured_at")
+    monotonic_ms = provenance.get("monotonic_ms")
+    if not isinstance(captured_at, str):
+        raise ValueError("observation captured_at is required")
+    try:
+        parse_time(captured_at)
+    except (TypeError, ValueError) as error:
+        raise ValueError("observation captured_at must be RFC3339") from error
+    if isinstance(monotonic_ms, bool) or not isinstance(monotonic_ms, int) or monotonic_ms < 0:
+        raise ValueError("observation monotonic_ms must be a non-negative integer")
+    fingerprint = provenance.get("protocol_build_fingerprint")
+    if fingerprint is not None and (not isinstance(fingerprint, str) or not fingerprint.strip()):
+        raise ValueError("protocol_build_fingerprint must be null or a non-empty string")
+
+    allowed = ("name", "level", "exp", "next_exp", "hp", "max_hp", "sp", "max_sp", "x", "y", "dead")
     state = {field: player[field] for field in allowed if field in player}
-    return append_event(run_dir, "level2_observed", {"state": state})
+    return {
+        "state": state,
+        "map_identity": dict(identity),
+        "provenance": dict(provenance),
+        "phase": phase,
+        "sequence": sequence,
+        "map_generation": generation,
+    }
+
+
+def observe_level2(run_dir: Path, state_path: Path) -> dict[str, Any]:
+    manifest = load_manifest(run_dir, mutable=True)
+    events = read_events(run_dir)
+    if first_event(events, "level2_observed") is not None:
+        raise ValueError("milestone already recorded: level2_observed")
+    if first_event(events, "world_entered") is None:
+        raise ValueError("level2_observed requires world_entered")
+    with state_path.open(encoding="utf-8") as handle:
+        observed = json.load(handle)
+    return append_event(run_dir, "level2_observed", normalize_client_observation(observed, manifest))
+
+
+def validate_recorded_observation(event: Any, manifest: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(event, dict) or event.get("name") != "level2_observed":
+        raise ValueError("a recorded level2_observed event is required")
+    data = event.get("data")
+    expected_fields = {"state", "map_identity", "provenance", "phase", "sequence", "map_generation"}
+    if not isinstance(data, dict) or set(data) != expected_fields:
+        raise ValueError("recorded observation data is malformed")
+    reconstructed = {
+        "view_source": "client_packets",
+        "phase": data["phase"],
+        "sequence": data["sequence"],
+        "map_generation": data["map_generation"],
+        "player": data["state"],
+        "map_identity": data["map_identity"],
+        "observation": data["provenance"],
+    }
+    normalized = normalize_client_observation(reconstructed, manifest)
+    try:
+        parse_time(event["at"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("recorded observation timestamp is invalid") from error
+    if normalized != data:
+        raise ValueError("recorded observation data is not canonical")
+    return data
 
 
 def generate_run_id() -> str:
@@ -227,14 +312,17 @@ def run_directory(runs_dir: Path, run_id: str) -> Path:
     return runs_dir / run_id
 
 
-def load_manifest(run_dir: Path) -> dict[str, Any]:
+def load_manifest(run_dir: Path, *, mutable: bool = False) -> dict[str, Any]:
     try:
         with (run_dir / "manifest.json").open(encoding="utf-8") as handle:
             manifest = json.load(handle)
     except FileNotFoundError as error:
         raise ValueError(f"unknown run: {run_dir.name}") from error
-    if manifest.get("schema_version") != SCHEMA_VERSION:
-        raise ValueError(f"unsupported manifest schema: {manifest.get('schema_version')}")
+    schema = manifest.get("schema_version")
+    if schema not in {LEGACY_SCHEMA_VERSION, SCHEMA_VERSION}:
+        raise ValueError(f"unsupported manifest schema: {schema}")
+    if mutable and schema != SCHEMA_VERSION:
+        raise ValueError("legacy benchmark-v3 artifacts are read-only; create a benchmark-v4 episode")
     return manifest
 
 
@@ -244,15 +332,8 @@ def sql_string(value: str) -> str:
 
 class Database:
     def __init__(self, runtime: str | None = None, container: str = "metin2-db") -> None:
-        self.runtime = runtime or os.environ.get("M2_BENCH_CONTAINER_RUNTIME") or self._detect_runtime()
+        self.runtime = resolve_container_runtime(runtime)
         self.container = os.environ.get("M2_BENCH_DB_CONTAINER", container)
-
-    @staticmethod
-    def _detect_runtime() -> str:
-        for candidate in ("podman", "docker"):
-            if shutil.which(candidate):
-                return candidate
-        raise RuntimeError("neither podman nor docker is available")
 
     def execute(self, sql: str) -> str:
         command = [
@@ -469,7 +550,12 @@ def create_episode(args: argparse.Namespace, database: Database) -> dict[str, An
         database.remove_fixture(login, character)
         shutil.rmtree(run_dir, ignore_errors=True)
         raise
-    return {"run_id": run_id, "run_dir": str(run_dir), "login": login, "password": password, "character": character}
+    return {
+        "run_id": run_id,
+        "run_dir": str(run_dir),
+        "character": character,
+        "credentials_file": str(run_dir / "secrets.json"),
+    }
 
 
 def episode_state(run_dir: Path, database: Database) -> dict[str, Any]:
@@ -491,15 +577,24 @@ def saved_after_level2(state: dict[str, Any], observed: dict[str, Any]) -> bool:
 
 
 def verify_episode(run_dir: Path, database: Database, require_durable: bool) -> dict[str, Any]:
+    manifest = load_manifest(run_dir, mutable=True)
     state = episode_state(run_dir, database)
     events = read_events(run_dir)
     observed = first_event(events, "level2_observed")
-    if state["level"] >= 2 and observed is None:
-        observed = append_event(run_dir, "level2_observed", {"state": state})
+    if observed is not None:
+        validate_recorded_observation(observed, manifest)
     reached = observed is not None and state["level"] >= 2
-    durable = reached and saved_after_level2(state, observed) and durable_after_level2(read_events(run_dir), observed)
-    if durable and first_event(read_events(run_dir), "persistence_verified") is None:
-        append_event(run_dir, "persistence_verified", {"state": state})
+    durable = bool(
+        reached
+        and saved_after_level2(state, observed)
+        and durable_after_level2(events, observed)
+    )
+    if durable and first_event(events, "persistence_verified") is None:
+        append_event(run_dir, "persistence_verified", {
+            "state": state,
+            "observation_event_at": observed["at"],
+            "world_reentered_at": first_event(events, "world_reentered")["at"],
+        })
     result = {"reached_level2": reached, "durable_persistence_verified": durable, "state": state}
     if require_durable and not durable:
         raise RuntimeError(json.dumps(result, sort_keys=True))
@@ -590,6 +685,7 @@ def finish_episode(
         usage = normalize_usage(json.load(handle))
     state = episode_state(run_dir, database)
     events = read_events(run_dir)
+    load_manifest(run_dir, mutable=True)
     required = ["runner_started", "world_entered"]
     if manifest["track"] == "cold":
         required.append("client_ready")
@@ -597,7 +693,23 @@ def finish_episode(
     if missing:
         raise ValueError(f"cannot finish without milestones: {', '.join(missing)}")
     observed = first_event(events, "level2_observed")
-    durable = first_event(events, "persistence_verified") is not None
+    persistence = first_event(events, "persistence_verified")
+    if observed is not None:
+        validate_recorded_observation(observed, manifest)
+    if persistence is not None:
+        if observed is None:
+            raise ValueError("persistence evidence requires a valid observation")
+        reentered = first_event(events, "world_reentered")
+        pdata = persistence.get("data")
+        if (
+            not isinstance(pdata, dict)
+            or pdata.get("observation_event_at") != observed.get("at")
+            or reentered is None
+            or pdata.get("world_reentered_at") != reentered.get("at")
+            or parse_time(reentered["at"]) <= parse_time(observed["at"])
+        ):
+            raise ValueError("persistence evidence does not link a later world re-entry")
+    durable = persistence is not None
     success = bool(observed and durable and state["level"] >= 2)
     failure = outcome_failure(success, failure_kind, failure_detail)
     if first_event(events, "runner_finished") is None:
@@ -689,10 +801,17 @@ def main(argv: list[str] | None = None) -> int:
         else:
             run_dir = run_directory(args.runs_dir, args.run_id)
             if args.command == "status":
-                load_manifest(run_dir)
-                output = episode_state(run_dir, database)
+                manifest = load_manifest(run_dir)
+                output = {
+                    "artifact_contract": (
+                        "benchmark-v4-explicit-observation"
+                        if manifest["schema_version"] == SCHEMA_VERSION
+                        else "benchmark-v3-legacy"
+                    ),
+                    "state": episode_state(run_dir, database),
+                }
             elif args.command == "event":
-                load_manifest(run_dir)
+                load_manifest(run_dir, mutable=True)
                 output = record_milestone(run_dir, args.name)
             elif args.command == "observe":
                 output = observe_level2(run_dir, args.state)

@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 
 MODULE_PATH = Path(__file__).with_name("fixture_guard.py")
@@ -12,12 +13,16 @@ assert SPEC.loader is not None
 sys.modules["fixture_guard"] = fixture_guard
 SPEC.loader.exec_module(fixture_guard)
 
+TEST_BOT_PASSWORD = "unit-" + "bot-only"
+TEST_OBSERVER_PASSWORD = "unit-" + "observer"
+
+
 CREDENTIALS = fixture_guard.FixtureCredentials(
     bot_login="agentcombotest",
-    bot_password="combobot42",
+    bot_password=TEST_BOT_PASSWORD,
     bot_character="AgentComboBot",
     observer_login="comboobserver",
-    observer_password="observer42",
+    observer_password=TEST_OBSERVER_PASSWORD,
     observer_character="ComboObserver",
 )
 
@@ -29,6 +34,19 @@ class FixtureGuardCredentialsTests(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             loaded = fixture_guard.load_credentials(path)
         self.assertEqual(loaded, CREDENTIALS)
+
+    def test_credentials_file_with_broad_permissions_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = fixture_guard.write_credentials(CREDENTIALS, Path(directory) / "creds.json")
+            path.chmod(0o644)
+            with self.assertRaisesRegex(fixture_guard.FixtureGuardError, "mode 0600"):
+                fixture_guard.load_credentials(path)
+
+    def test_credentials_schema_rejects_extra_fields(self):
+        value = CREDENTIALS.as_dict()
+        value["unexpected"] = "value"
+        with self.assertRaisesRegex(fixture_guard.FixtureGuardError, "invalid schema"):
+            fixture_guard.FixtureCredentials.from_dict(value)
 
     def test_identity_assertion_accepts_fixture(self):
         fixture_guard.assert_fixture_identity(
@@ -105,11 +123,82 @@ class FixtureGuardLockTests(unittest.TestCase):
         self.assertIn("AgentComboBot", marker.read_text(encoding="utf-8"))
 
 
+class FixtureGuardPreemptionTests(unittest.TestCase):
+    @staticmethod
+    def which(name):
+        return f"/usr/bin/{name}" if name in {"podman", "docker"} else None
+
+    @staticmethod
+    def success(command, **_kwargs):
+        core = command[-1]
+        line = f"ENTEREGAME : {CREDENTIALS.bot_character} fixture\n"
+        count = 2 if core.endswith("/first/syslog") else 0
+        return SimpleNamespace(returncode=0, stdout=(line * count).encode(), stderr=b"")
+
+    def test_podman_and_docker_are_supported(self):
+        podman = fixture_guard.game_entergame_evidence(
+            CREDENTIALS, runtime="podman", runner=self.success, which=self.which
+        )
+        docker = fixture_guard.game_entergame_evidence(
+            CREDENTIALS, runtime="docker", runner=self.success, which=self.which
+        )
+        self.assertEqual((podman["runtime"], docker["runtime"]), ("podman", "docker"))
+
+    def test_failed_log_command_is_evidence_unavailable(self):
+        def fail_once(command, **_kwargs):
+            return SimpleNamespace(returncode=1 if command[-1].endswith("/game1/syslog") else 0, stdout=b"", stderr=b"missing")
+        evidence = fixture_guard.game_entergame_evidence(
+            CREDENTIALS, runtime="docker", runner=fail_once, which=self.which
+        )
+        self.assertEqual(evidence["status"], "evidence_unavailable")
+
+    def test_missing_runtime_is_evidence_unavailable(self):
+        evidence = fixture_guard.game_entergame_evidence(
+            CREDENTIALS, runner=self.success, which=lambda _name: None
+        )
+        self.assertEqual(evidence["status"], "evidence_unavailable")
+
+    def test_complete_logs_without_extra_login_are_not_duplicate_evidence(self):
+        def one_login(command, **_kwargs):
+            line = f"ENTEREGAME : {CREDENTIALS.bot_character} fixture\n"
+            count = 1 if command[-1].endswith("/first/syslog") else 0
+            return SimpleNamespace(returncode=0, stdout=(line * count).encode(), stderr=b"")
+        with tempfile.TemporaryDirectory() as directory:
+            old_spool = os.environ.get("M2_AGENT_SPOOL_DIR")
+            os.environ["M2_AGENT_SPOOL_DIR"] = directory
+            try:
+                evidence = fixture_guard.classify_preemption(
+                    "run-one", CREDENTIALS, runtime="docker", runner=one_login, which=self.which
+                )
+            finally:
+                if old_spool is None:
+                    os.environ.pop("M2_AGENT_SPOOL_DIR", None)
+                else:
+                    os.environ["M2_AGENT_SPOOL_DIR"] = old_spool
+        self.assertEqual(evidence["status"], "no_duplicate_login_found")
+
+    def test_extra_entergame_proves_duplicate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            old_spool = os.environ.get("M2_AGENT_SPOOL_DIR")
+            os.environ["M2_AGENT_SPOOL_DIR"] = directory
+            try:
+                evidence = fixture_guard.classify_preemption(
+                    "run-one", CREDENTIALS, runtime="docker", runner=self.success, which=self.which
+                )
+            finally:
+                if old_spool is None:
+                    os.environ.pop("M2_AGENT_SPOOL_DIR", None)
+                else:
+                    os.environ["M2_AGENT_SPOOL_DIR"] = old_spool
+        self.assertEqual(evidence["status"], "duplicate_login_proved")
+        self.assertEqual(evidence["reason"], "duplicate_login_session_preempted")
+
+
 class FixtureGuardSqlTests(unittest.TestCase):
     def test_build_fixture_sql_targets_separate_dbs(self):
         account_sql, player_sql = fixture_guard.build_fixture_sql(CREDENTIALS)
         self.assertIn("INSERT INTO account", account_sql)
-        self.assertIn("PASSWORD('combobot42')", account_sql)
+        self.assertIn(f"PASSWORD('{TEST_BOT_PASSWORD}')", account_sql)
         self.assertIn("INSERT INTO player", player_sql)
         self.assertIn("'AgentComboBot'", player_sql)
         self.assertIn("'ComboObserver'", player_sql)

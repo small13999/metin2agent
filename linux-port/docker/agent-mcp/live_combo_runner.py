@@ -27,6 +27,8 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from container_runtime import resolve_container_runtime  # noqa: E402
 from fixture_guard import (  # noqa: E402
     FixtureCredentials,
     acquire_account_lock,
@@ -34,15 +36,15 @@ from fixture_guard import (  # noqa: E402
     assert_fixture_world,
     classify_preemption,
     create_run_marker,
-    game_entergame_count,
     load_credentials,
     release_account_lock,
 )
 
 REPO_ROOT = pathlib.Path(__file__).parent.parent
 GAME_CONTAINER = "metin2-game"
-NETWORK = "metin2_backend"
-AGENT_IMAGE = "localhost/metin2/agent-mcp:40250"
+NETWORK = "metin2_agent-client"
+AGENT_IMAGE = os.environ.get("M2_AGENT_IMAGE")
+AGENT_VOLUME = "metin2_agent-spool"
 SERVER_TRACE_BASE = "/opt/m2agent/server-fixture-combo.jsonl"
 CRC_PROC = "0xe91da06b"
 CRC_FILE = "0xd64fce26"
@@ -53,15 +55,14 @@ class RequestFailed(RuntimeError):
 
 
 class LiveSession:
-    def __init__(self, run_id: str):
+    def __init__(self, run_id: str, runtime: str):
         self.run_id = run_id
+        self.runtime = runtime
         self.process: subprocess.Popen[str] | None = None
         self.next_id_seq = 1
         self.responses: list[dict] = []
 
     def start(self, *, trace_name: str, extra_env: dict[str, str] | None = None) -> None:
-        spool_path = pathlib.Path.home() / ".local/share/containers/storage/volumes/metin2-agent-spool/_data"
-        spool_path.mkdir(parents=True, exist_ok=True)
         environment = {
             "M2_GAME_HOST": "game",
             "M2_AUTH_PORT": "11000",
@@ -78,22 +79,37 @@ class LiveSession:
         if extra_env:
             environment.update(extra_env)
         command = [
-            "podman",
+            self.runtime,
             "run",
             "--rm",
             "-i",
+            "--init",
             "--name",
             f"m2-combo-{self.run_id[:16]}",
             "--network",
             NETWORK,
+            "--user",
+            "2001:2050",
+            "--read-only",
+            "--security-opt",
+            "no-new-privileges",
+            "--cap-drop",
+            "ALL",
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,size=16m",
             "-v",
-            f"{spool_path}:/opt/m2agent",
+            f"{AGENT_VOLUME}:/opt/m2agent",
             "-v",
             f"{pathlib.Path(__file__).parent}:/opt/m2agent-mcp:ro",
         ]
         for key, value in environment.items():
             command.extend(["-e", f"{key}={value}"])
-        command.extend(["--entrypoint", "python3", AGENT_IMAGE, "/opt/m2agent-mcp/server.py", "--spool", "/opt/m2agent"])
+        image = AGENT_IMAGE or (
+            "localhost/metin2/agent-mcp:40250"
+            if self.runtime == "podman"
+            else "metin2/agent-mcp:40250"
+        )
+        command.extend(["--entrypoint", "python3", image, "/opt/m2agent-mcp/server.py", "--spool", "/opt/m2agent"])
         self.process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
@@ -177,13 +193,13 @@ class LiveSession:
                 self.process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 if self.process.poll() is None:
-                    subprocess.run(["podman", "kill", container_name], capture_output=True, timeout=20)
+                    subprocess.run([self.runtime, "kill", container_name], capture_output=True, timeout=20)
                     try:
                         self.process.wait(timeout=10)
                     except subprocess.TimeoutExpired:
                         self.process.kill()
             self.process = None
-        subprocess.run(["podman", "rm", "-f", container_name], capture_output=True, timeout=20)
+        subprocess.run([self.runtime, "rm", "-f", container_name], capture_output=True, timeout=20)
 
 
 def list_characters(session, credentials):
@@ -246,6 +262,7 @@ def main() -> int:
     parser.add_argument("--no-autohunt", action="store_true", help="only login, state, direct swing")
     parser.add_argument("--hold-kills", type=int, default=2, help="kill bound for the held-combo direct run")
     parser.add_argument("--mounted", action="store_true", help="mount the military-horse fixture before combat")
+    parser.add_argument("--runtime", choices=("podman", "docker"))
     args = parser.parse_args()
 
     credentials = load_credentials()
@@ -253,7 +270,7 @@ def main() -> int:
     run_id = f"combo-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
     marker = create_run_marker(run_id, credentials)
     lock = acquire_account_lock(run_id, credentials)
-    session = LiveSession(run_id)
+    session = LiveSession(run_id, resolve_container_runtime(args.runtime))
     report: dict = {"run_id": run_id, "marker": str(marker), "lock": str(lock)}
     try:
         try:
@@ -450,13 +467,12 @@ def main() -> int:
                 except RequestFailed as error:
                     report["close_error"] = str(error)
             session.close()
-        preempted = classify_preemption(run_id, credentials)
-        if preempted:
-            report["session"] = preempted
+        preemption = classify_preemption(run_id, credentials)
+        report["preemption"] = preemption
+        if preemption["status"] == "duplicate_login_proved":
+            report["session"] = preemption["reason"]
         report["trace_paths"] = {
-            "client": str(
-                pathlib.Path.home() / ".local/share/containers/storage/volumes/metin2-agent-spool/_data" / args.trace
-            ),
+            "client": f"volume://{AGENT_VOLUME}/{args.trace}",
             "server": SERVER_TRACE_BASE,
         }
         print(json.dumps(report, indent=2, default=str))

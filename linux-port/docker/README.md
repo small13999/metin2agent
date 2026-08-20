@@ -139,12 +139,10 @@ docker compose ps
 All three services should say `healthy` or `running`. Players can now connect
 their client to **your IP on port 11000**.
 
-Two accounts already exist in the shipped database, for testing:
-`admin` / `123456789` and `test` / `123456789`. **Change both before you tell
-anybody the address.** Those passwords are not a secret — the hashes are inside
-a database dump that thousands of people have — so on a public server they are
-two free administrator accounts for whoever tries them first. `admin` is an
-IMPLEMENTOR.
+The two published demo accounts in the upstream database are deleted on first
+initialization by default, together with their game-master entry. Leave
+`M2_KEEP_DEMO_ACCOUNTS=0`; keeping known public credentials is defensible only
+on a machine nobody else can reach.
 
 ---
 
@@ -463,14 +461,20 @@ client-visible evidence, and a stop reason. The controller refuses unsupported
 configuration fields and non-boolean flags.
 
 AutoHunt refuses to continue after a client-visible map-generation change. A
-configured `map_index` additionally requires that the driver expose a numeric
-map identity; the native headless client currently exposes `map_generation`, not
-the server's privileged map index, so coordinate-only circles are the supported
-native configuration. A pickup outside the normal interaction range is first
-approached with a bounded client movement packet; the item and its ownership
-are revalidated before the pickup packet is sent. Completion requires a visible
-ground-item removal or inventory count increase, and items owned by another
-visible player are rejected when `ownership_only` is enabled.
+configured `map_index` requires top-level `map_identity` provenance. The MCP
+process may resolve packet-derived global coordinates through an untracked
+runner manifest: bounds/names come from the exact r40250 client Atlas data,
+while numeric indices are explicit runner-static bindings. Missing, malformed,
+unreadable, unmapped, or overlapping data produces `source: unknown` and fails
+closed. Database and bridge state are never map-identity sources. The manifest
+lives under `.agent-private/` and is mounted read-only at
+`/run/m2agent-private/map-manifest.json`.
+
+A pickup outside the normal interaction range is first approached with a
+bounded client movement packet; the item and its ownership are revalidated
+before the pickup packet is sent. Completion requires a visible ground-item
+removal or inventory count increase, and items owned by another visible player
+are rejected when `ownership_only` is enabled.
 
 Normal warrior sword attacks use source-derived motion scripts, hit windows,
 multi-victim geometry, and push synchronization rather than a one-packet attack
@@ -485,14 +489,15 @@ its normal movement fanout and server checks. The game-core bridge rejects
 every command except `state`.
 
 The transport remains experimental rather than universally verified. Basic foot
-and mounted combat now have source-derived packet/motion models, protocol traces,
-live server evidence, and matching graphical-client observation. That evidence
-does not automatically validate unimplemented domains such as skills, shops,
-quests, chat, or trading. Attack CRC pieces are source-modeled, but the exact
-process/file CRC values remain executable-dependent. The client blocks attack
-until `M2_ATTACK_CRC_MODE=zero` is explicitly selected for a known zero-CRC
-locale or both `M2_ATTACK_CRC_PROC` and `M2_ATTACK_CRC_FILE` are supplied from a
-matching reference run.
+and mounted combat have source-derived packet/motion models, protocol traces,
+live server evidence, and historical graphical-client observation. That
+evidence does not automatically validate unimplemented domains such as skills,
+shops, quests, chat, or trading, and it is not a current exact reference-client
+comparison. Attack CRC pieces are source-modeled, but the exact process/file CRC
+values remain executable-dependent. The client blocks attack until
+`M2_ATTACK_CRC_MODE=zero` is explicitly selected for a known zero-CRC locale or
+both `M2_ATTACK_CRC_PROC` and `M2_ATTACK_CRC_FILE` are supplied from a matching
+reference run.
 
 The game image also builds `/usr/local/bin/m2-protocol-manifest` and places its
 current output at `/opt/metin2/protocol-manifest.json`. The manifest is compiled
@@ -582,10 +587,11 @@ M2_AGENT_CHARACTER_PREFIX=M2B
 
 Then rebuild and restart `game`. The prefix restricts which characters may use
 the read-only audit bridge; gameplay packets themselves belong to the
-authenticated, selected client character. The MCP container has no published
-port and no database credentials. Its only network use is the encrypted client
-connection to `game`; bounded read-only bridge requests and responses cross the
-private `agent-spool` volume.
+authenticated, selected client character. The MCP container is read-only,
+capability-free, has no published port or database credentials, and joins only
+the internal `agent-client` network shared with `game`. It cannot join the
+MariaDB/panel `backend` network. Bounded read-only bridge requests and responses
+cross the private `agent-spool` volume.
 
 Run the MCP server over stdio:
 
@@ -593,6 +599,40 @@ Run the MCP server over stdio:
 docker compose --profile agent build agent-mcp
 docker compose --profile agent run --rm -T agent-mcp
 ```
+
+Podman is also supported. On WSL, `podman compose` can inherit a stale Docker
+Desktop provider path even when `podman-compose` is installed. Select the native
+provider explicitly for the shell:
+
+```sh
+export PODMAN_COMPOSE_PROVIDER=podman-compose
+podman compose --profile agent config --quiet
+podman compose --profile agent run --rm -T agent-mcp
+```
+
+To persist that choice, set the provider in
+`~/.config/containers/containers.conf`:
+
+```toml
+[engine]
+compose_provider = "podman-compose"
+```
+
+The environment variable remains useful for one-off commands and overrides the
+persistent setting.
+
+This provider selection is a Compose-runtime setting, not evidence that Docker
+must be installed.
+
+`operator-v1` is the default and retains the lifecycle tools above.
+`benchmark-v1` requires `M2_AGENT_FIXTURE_FILE` to name a runner-owned mode-0600,
+UID-2001 JSON file with exactly `login`, `password`, and `character`. Provision
+it under the ignored `.agent-private/` directory and use the container path
+`/run/m2agent-private/fixture.json`; Compose mounts that private directory
+read-only. Startup must reach the ready world session before MCP is served. In
+that mode lifecycle and credential-bearing tools are omitted from discovery and
+rejected if called directly; the playing model receives only observation and
+gameplay controls. Remove the host-side fixture file with the run artifacts.
 
 It is a dual-era MCP server: current `2026-07-28` clients use
 `server/discover`, while legacy clients through `2025-11-25` use `initialize`.
@@ -1231,11 +1271,14 @@ Full annotated list with defaults: **`.env.example`**.
 | `M2_ADMINPAGE_PASSWORD` | *(empty)* | The server's built-in admin text page. |
 | `M2_CORE_DUMPS` | `0` | Write core dumps on crash. |
 | `M2_BRAND`, `M2_CLIENT_NAME`, `M2_CLIENT_URL` | *(empty)* | Panel branding and client link. |
-| `M2_INVENTORY_SLOTS` | `45` | Inventory size the panel assumes. **The default is one page, and r40250 has four** — set this to `180`, or the panel will refuse to give items to a character whose first page is full. |
+| `M2_INVENTORY_SLOTS` | `180` | Inventory size the panel assumes: all four r40250 pages. |
 | `M2_PANEL_STATUS_PORTS` | `11000,13000` | Ports the panel probes for "is the game up". |
 | `M2_MAKE_JOBS` | *(all cores)* | Build parallelism. |
 | `M2_STRIP_BINARIES` | `1` | Strip debug symbols. `0` keeps them for gdb. |
 | `M2_BASE_IMAGE` | `ubuntu:24.04` | Base image for build and runtime. |
+| `M2_AGENT_MODE` | `operator-v1` | `benchmark-v1` preconfigures one isolated runner-owned fixture and hides lifecycle/credential tools. |
+| `M2_AGENT_FIXTURE_FILE` | *(empty)* | Container path to the mode-0600, UID-2001 fixture JSON; use `/run/m2agent-private/fixture.json`. |
+| `M2_CLIENT_MAP_MANIFEST` | *(empty)* | Container path to the exact-client-atlas resolver manifest; use `/run/m2agent-private/map-manifest.json`. |
 
 The client builder — read only by `docker compose run --rm client-builder`, and
 every one of them optional:

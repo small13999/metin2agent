@@ -57,28 +57,26 @@ The current implementation is an authenticated native headless client behind an
 MCP semantic control plane. It has no database credentials and gameplay traffic
 uses the encrypted Metin2 protocol.
 
-Implemented and exercised:
+The machine-readable source of current claims is
+[`agent-harness/capabilities.json`](agent-harness/capabilities.json). Its
+dimensions are intentionally independent: implementation, unit tests, live
+server dispatch, graphical observation, and exact r40250 reference-client
+comparison. No domain is currently strict-benchmark eligible.
 
-- authentication, character listing, character selection, world entry, ping
-  handling, disconnect, and packet-derived `PlayerView`;
+Implemented and exercised in public tests:
+
+- authentication, character selection, world entry, and packet-derived
+  `PlayerView`;
 - client-visible player points, position, inventory, visible actors, ground
   items, actor generations, and map-generation invalidation;
-- bounded movement and stop, target selection, revival, item use, pickup, and
-  runtime-configured source-derived attack CRC handling;
-- source-derived warrior one-handed-sword normal combos, including animation
-  timing, hit windows, multi-victim arcs, push synchronization, target following,
-  and cancellation;
-- military-horse state, summon/mount handling, and mounted warrior attacks using
-  the server-valid `14 -> 15/16` cadence;
-- bounded AutoHunt with a circle, target filters, duration and kill limits,
-  health/resource/error stop conditions, cancellation, optional pickup policy,
-  action traces, and bounded return-to-anchor movement; and
-- isolated live fixtures plus packet, unit, protocol, and second-client visual
-  verification.
+- bounded movement and stop, target selection, revival, item use, pickup, foot
+  and mounted normal warrior melee; and
+- bounded AutoHunt composition with cancellation and stop conditions.
 
-The mounted live run on 2026-08-20 completed 20 swings, 8 kills, 4 mounted combo
-chains, normal return-to-anchor movement, and no action errors while a matching
-graphical client observed the character.
+The 2026-08-19/20 live findings are historical server-dispatch and graphical
+observations attached to the reviewed commit named in the ledger. They are not
+an exact reference-client comparison and are not silently promoted to current
+strict conformance.
 
 Important qualification: AutoHunt already contains optional looting and ownership
 checks. It is not yet a finished loot system. Loot policy, inventory-pressure
@@ -213,7 +211,9 @@ A playable quest interface needs both observation and controlled dialog actions:
 
 Point-to-point bounded movement works, but general play also requires:
 
-- map identity and coordinate transforms in the native `PlayerView`;
+- optional client-static map identity resolution from runner-supplied exact
+  client map data (unknown or ambiguous coordinates fail closed), while native
+  packet warp handling supplies map-generation invalidation;
 - collision-aware local navigation and recovery from blocked motion;
 - routes between maps through portals, NPC transport, and teleport items;
 - safe return-to-town and respawn policies;
@@ -341,6 +341,9 @@ Before creating or mirroring a public GitHub repository:
 - remove `.env`, fixture credentials, account passwords, database passwords,
   tokens, host addresses, and generated spool data from both the working tree and
   Git history;
+- run `python3 agent-harness/public_tree_secret_check.py` before publication;
+  credential rotation remains required because deleting plaintext from the
+  current tree does not remove it from existing public Git history;
 - inspect large files and ignored staging directories before the first push;
 - retain `LICENSE`, `NOTICE.md`, source provenance, and the existing explanation
   that Metin2 assets and source are not licensed by this project;

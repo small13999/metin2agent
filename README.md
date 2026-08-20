@@ -17,12 +17,13 @@ It is now four things that grew out of each other:
    of fifteen languages; make somebody a game master; hand out password-reset
    links. Players use the same site to register and to download a client that
    already points at your server.
-4. **A player-equivalent agent platform.** An MCP semantic control plane drives
-   an authenticated native headless client over the encrypted game protocol.
-   Movement, source-derived foot and mounted combat, item use, pickup, revival
-   and bounded AutoHunt are working; shops, quests, skills, chat and trading are
-   not. The current boundary and remaining product work are recorded in
-   **[AGENT-ROADMAP.md](AGENT-ROADMAP.md)**.
+4. **An experimental player-protocol agent platform.** An MCP semantic control
+   plane drives an authenticated native headless client over the encrypted game
+   protocol. Movement, source-modeled foot and mounted combat, item use, pickup,
+   revival and bounded AutoHunt are implemented; shops, quests, skills, chat and
+   trading are not. The current evidence boundary is recorded in
+   **[AGENT-ROADMAP.md](AGENT-ROADMAP.md)** and
+   **[`agent-harness/capabilities.json`](agent-harness/capabilities.json)**.
 
 This is a hobby project aimed at small private and single-player servers. It is
 written to be honest about what does not work rather than to sell you anything;
@@ -33,16 +34,18 @@ from this repository — what is here now is Linux and Docker only.
 
 ## Agent platform status
 
-The agent work is deliberately part of the server stack rather than a privileged
-admin bot. Player actions enter through the same authenticated game protocol and
-server input handlers used by a normal client. Agent processes have no database
-credentials, and observations come from their packet-derived client view.
+The agent work is part of the server stack rather than a privileged admin bot.
+Gameplay packets enter authenticated server input handlers and agent processes
+have no database credentials. This proves the server-input path; it does not by
+itself prove identical behavior to the exact Windows r40250 client.
 
-The current live baseline includes session lifecycle, world observation, bounded
-movement, inventory/item primitives, pickup, revival, source-derived normal
-combos, military-horse mounting and mounted attacks, and cancellable bounded
-AutoHunt jobs. A matching graphical client has observed the mounted controller
-hunting successfully.
+Packet framing, semantic modeling, graphical observation, live server dispatch,
+and exact reference-client comparison are separate claims. The machine-readable
+ledger records them separately. Current movement, foot/mounted normal melee,
+pickup, revival, item use, packet-derived observation, and bounded AutoHunt have
+public implementation and test evidence. Historical live/graphical observations
+exist for a subset. Exact reference-client comparison remains incomplete, so no
+domain is strict-benchmark eligible.
 
 This is not yet a generally playable interface. The next architecture review
 must cover production loot policy, Metin stones, skills and potions, static game
@@ -52,6 +55,22 @@ operation, and reference-client conformance.
 
 Start with **[AGENT-ROADMAP.md](AGENT-ROADMAP.md)** and
 **[METIN2-AGENT-PLATFORM-RECOMMENDATION.md](METIN2-AGENT-PLATFORM-RECOMMENDATION.md)**.
+
+Public, source-independent checks:
+
+```sh
+python3 agent-harness/public_tree_secret_check.py
+python3 agent-harness/check_shell_syntax.py
+python3 agent-harness/validate_capabilities.py
+python3 -m unittest discover -s agent-harness -p 'test_*.py'
+python3 -m unittest discover -s linux-port -p 'test_*.py'
+python3 -m unittest discover -s linux-port/docker/agent-mcp -p 'test_*.py'
+```
+
+The private Windows lane supplies the proprietary exact client/source inputs,
+graphical observer, and live-server evidence that public CI intentionally skips.
+Any fixture credentials ever published in plaintext must be rotated or deleted;
+removing them from the current tree does not remove them from Git history.
 
 ---
 

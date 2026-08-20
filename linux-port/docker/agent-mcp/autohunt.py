@@ -46,8 +46,12 @@ class CircleArea:
     radius: int
 
     def contains(self, view: Mapping[str, Any], position: Position, *, tolerance: int = 0) -> bool:
-        player = view.get("player")
-        if self.map_index is not None and isinstance(player, Mapping) and player.get("map_index") != self.map_index:
+        identity = view.get("map_identity")
+        if self.map_index is not None and (
+            not isinstance(identity, Mapping)
+            or identity.get("source") not in {"client_packet", "client_map_resolver"}
+            or identity.get("map_index") != self.map_index
+        ):
             return False
         return self.center.distance_to(position) <= self.radius + tolerance
 
@@ -69,7 +73,10 @@ class TargetSelector:
     max_shape_distance: int | None = None
     max_target_distance: int = 1200
 
-    def accepts(self, target: LogicalTarget, player: Mapping[str, Any], area: CircleArea) -> bool:
+    def accepts(self, target: LogicalTarget, view: Mapping[str, Any], area: CircleArea) -> bool:
+        player = view.get("player")
+        if not isinstance(player, Mapping):
+            return False
         if not target.alive or not target.attackable or target.entity_type != "monster":
             return False
         if self.allowed_races and target.race not in self.allowed_races:
@@ -91,7 +98,7 @@ class TargetSelector:
             return False
         if self.max_level is not None and (level is None or level > self.max_level):
             return False
-        return area.contains({"player": player}, target.position)
+        return area.contains(view, target.position)
 
     def sort_key(self, target: LogicalTarget, player: Mapping[str, Any]) -> tuple[Any, ...]:
         player_position = Position.from_value(player)
@@ -487,9 +494,14 @@ class AutoHuntJob:
         if self.start_map_generation is not None and view.get("map_generation") != self.start_map_generation:
             raise ActionError("map_changed", "client-visible map changed during AutoHunt")
         if self.config.area.map_index is not None:
-            map_index = player.get("map_index")
+            identity = view.get("map_identity")
+            if not isinstance(identity, Mapping) or identity.get("source") not in {
+                "client_packet", "client_map_resolver",
+            }:
+                raise ActionError("map_identity_unavailable", "client PlayerView does not expose a client-derived map identity")
+            map_index = identity.get("map_index")
             if isinstance(map_index, bool) or not isinstance(map_index, int):
-                raise ActionError("map_identity_unavailable", "client PlayerView does not expose a map identity")
+                raise ActionError("map_identity_unavailable", "client PlayerView map identity is malformed")
             if map_index != self.config.area.map_index:
                 raise ActionError("map_changed", "player is outside configured map")
         if not self.config.area.contains(view, position):
@@ -500,7 +512,7 @@ class AutoHuntJob:
         candidates = [
             target
             for target in self.layer.visible_targets(view)
-            if self.config.target.accepts(target, player, self.config.area)
+            if self.config.target.accepts(target, view, self.config.area)
         ]
         if not candidates:
             if self._pack_vids:

@@ -1,10 +1,11 @@
 # Level-two benchmark
 
-Status: contract v3 records action transport; MCP mutations use an unverified
-client-protocol path and `metin_state` now returns a bounded packet-derived
-PlayerView. Server/database telemetry remains verifier-only for strict scoring.
+Status: contract v4 requires an explicit, packet-derived level-two observation
+with client-instance, revision, map-generation, capture-time, and honest map
+identity provenance. The database is verifier-only and can never synthesize the
+client observation. No current MCP transport is strict player-equivalent.
 
-Date of this contract: 2026-08-16.
+Date of this contract: 2026-08-19.
 
 ## Objective
 
@@ -34,8 +35,10 @@ cd agent-harness
 ./benchmark_control.py event RUN_ID client_ready
 ./benchmark_control.py event RUN_ID world_entered
 
-# Verification phase: record the live level-two state immediately, then verify
-# its database save after logout, game restart, and re-login.
+# Verification phase: the external runner captures `metin_state` immediately.
+# The observation must say `view_source: client_packets`, identify its client
+# instance and revision, and carry a known exact-client-atlas resolver identity.
+# Then the runner verifies a later database save and world re-entry.
 ./benchmark_control.py observe RUN_ID --state /path/to/metin-state.json
 ./benchmark_control.py event RUN_ID world_reentered
 ./benchmark_control.py verify RUN_ID --durable
@@ -51,25 +54,43 @@ cd agent-harness
 ./benchmark_control.py discard RUN_ID --confirm-offline
 ```
 
-Each run gets a disposable `m2bXXXXXXXX` account and `M2BXXXXXXXX` character at the canonical Jinno Sura spawn on channel 1: empire 3, map 41, position `(957300, 255200)`, level 1, zero experience, fixed stats and HP/SP, empty equipment and currency, seven standard starter items, and only the unavoidable `main_quest_lv1` quest row. Creation validates the account empire, character empire, map, position and resulting state, then performs compensating cleanup on failure because the legacy tables use MyISAM. Cleanup refuses names outside the benchmark namespace.
+Each run gets a disposable `m2bXXXXXXXX` account and `M2BXXXXXXXX` character at the canonical Jinno Sura spawn on channel 1: empire 3, map 41, position `(957300, 255200)`, level 1, zero experience, fixed stats and HP/SP, zero currency, six inventory stacks, one equipped starter sword, and only the required `give_basic_weapon` completion row. Creation validates the account empire, character empire, map, position and resulting state, then performs compensating cleanup on failure because the legacy tables use MyISAM. Cleanup refuses names outside the benchmark namespace.
 Run artifacts live under ignored `agent-harness/runs/RUN_ID/` directories:
 
-- `manifest.json`: immutable configuration, canonical start state, suite version, rate configuration, and sanitized configuration hash;
-- `secrets.json`: mode `0600`; credentials never enter the manifest or result;
-- `events.jsonl`: append-only, fsynced timestamps with prerequisite-checked external milestones;
-- `result.json`: immutable authoritative outcome, separated warm/cold timings, normalized provider usage, and calculated or provider-reported cost.
+- `manifest.json`: immutable contract-v4 configuration, canonical start state,
+  suite version, rate configuration, and sanitized configuration hash;
+- `secrets.json`: mode `0600`; its path is handed only to the runner. Login and
+  password never enter model tools, the manifest, creation output, or result;
+- `events.jsonl`: append-only, fsynced timestamps. `level2_observed` contains a
+  sanitized player state plus packet-source, client-instance, revision,
+  map-generation, capture-time, and map-resolver provenance;
+- `result.json`: immutable authoritative outcome, separated warm/cold timings,
+  normalized provider usage, and calculated or provider-reported cost.
 
-Primary gameplay time is `level2_observed - world_entered`. Cold-track time is `level2_observed - runner_started`. Fixture reset and post-level persistence verification are reported separately. Durable success requires a server-observed level of at least 2, a later database save timestamp from logout, and a `world_reentered` event recorded after the level observation.
+Primary gameplay time is `level2_observed - world_entered`. Durable success
+requires all three independent facts: an explicit valid client observation, a
+later database save at level 2 or above, and `world_reentered` after that
+observation. A verifier-only database level never creates an observation.
 
-Contract v3 fixes every comparison run to the OMP `smol` role resolved as
+Contract v4 fixes every comparison run to the OMP `smol` role resolved as
 `openai-codex/gpt-5.6-luna` with thinking effort `max`. Model, effort, channel,
 empire, map, spawn, rates and starting inventory are controls, not experiment
 dimensions. The required `--harness` label is the dimension being varied. Each
-manifest also records `action_transport` and `strict_player_equivalent`;
-server-direct diagnostic runs cannot be pooled with client-input or
-client-protocol runs. OMP-agent runs dispatch `.omp/agents/luna-max.md`; the
-profile pins the same model and effort rather than inheriting workstation
-defaults.
+manifest also records `action_transport`, `strict_player_equivalent=false`, and
+the unresolved strict blockers. Server-direct diagnostic runs cannot be pooled
+with client-input or client-protocol runs. OMP-agent runs dispatch the private,
+untracked `.omp/agents/luna-max.md`; the public manifest pins the same model and
+effort rather than inheriting workstation defaults.
+
+Schema-v2/benchmark-v3 manifests remain readable for status and cleanup. They
+are read-only for observation, verification, and finalization; contract v4
+never reinterprets old artifacts under stronger evidence rules.
+
+Benchmark MCP mode is `benchmark-v1`. It requires a runner-owned mode-`0600`,
+UID-2001 credential file from the read-only private mount and a ready
+preconfigured session before serving. Lifecycle and credential-bearing tools
+are hidden and rejected. `operator-v1` remains the default surface for ordinary
+local operation.
 
 
 ## Local operator access
@@ -205,8 +226,10 @@ The benchmark must distinguish:
    points, movement, actors, inventory, and ground-item packets into a local
    PlayerView; server audit state is no longer used by gameplay policy.
 3. Replace placeholder attack CRC pieces with reference-client values and verify packet timing and ordering against a capture.
-4. Rebuild composite autohunt on client-received state, automatic pickup, and pack-oriented target selection.
-5. Add integration checks proving a second client sees the same movement and attacks.
+4. Keep composite AutoHunt on client-received state and expand sustained pickup,
+   inventory-pressure, and moving-pack validation.
+5. Repeat current second-client observation under the committed contract and
+   preserve the historical observation as a separate evidence state.
 6. Run alternating primitive and composite warm batches only after both action transports are verified and identical.
 
 ## Strict native autohunt cutover

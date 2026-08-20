@@ -19,6 +19,34 @@ every version here.
 
 ## Unreleased
 
+### Security
+
+- Removed live fixture passwords from tracked findings and tests. Operators must
+  rotate or delete the exposed fixture accounts; current-tree removal does not
+  erase existing Git history.
+- Added a tracked-file secret/artifact check and isolated `agent-mcp` onto a
+  dedicated internal network with a read-only filesystem, dropped capabilities,
+  and no MariaDB/panel network route.
+- Public secret checking reads staged Git-index blobs, so newly added candidate
+  files cannot bypass the scan through an unstaged working-tree copy.
+- Runner fixture credentials and exact-client map manifests now enter the agent
+  through one ignored, read-only private mount rather than the writable spool.
+
+### Changed
+
+- Benchmark contract v4 requires an explicit packet-derived level-two
+  observation with client/session, revision, map-generation, capture-time, and
+  map-identity provenance. Database state is verifier-only; schema-v2 artifacts
+  remain readable for status/cleanup but are read-only under the new contract.
+- Added a machine-readable capability ledger whose implementation, unit,
+  live-dispatch, graphical-observer, and exact-reference dimensions cannot imply
+  one another. No domain is currently strict-benchmark eligible.
+- Added `benchmark-v1` MCP mode. A runner preconfigures a mode-0600 fixture;
+  credential/lifecycle tools are hidden from the playing model. `operator-v1`
+  remains the default compatible tool surface.
+- Public CI syntax-checks each tracked shell program with its declared `sh` or
+  `bash` interpreter, including extensionless executable scripts.
+
 ### Added
 
 - **The optional structured-agent profile now controls a real encrypted client-protocol session.** Its MCP surface exposes client-visible state and bounded movement, combat, pickup, item-use, revive, stop, and AutoHunt intentions. Mutations enter through the ordinary game packet handlers; the in-core bridge is read-only. Packet manifests and bounded, redacted client/server traces support conformance work without exposing the database or server-only world state.
@@ -28,6 +56,10 @@ every version here.
 - **Headless combat no longer loses the packet stream when the server emits a fly-effect packet.** The exact r40250 `CreateFly` layout is registered and size-checked, so combat observation continues after the effect.
 - **AutoHunt now walks into legal pickup range before sending a pickup packet.** The detour remains bounded, and the visible item and ownership are checked again after the approach instead of waiting for an inventory change from an out-of-range packet.
 - **Long-lived headless sessions now answer the server's first keepalive.** The initial Pong throttle timestamp used the clock's minimum value; subtracting it could overflow and suppress the first response, so the server closed an otherwise healthy session. The client now initializes the throttle to a safe elapsed time and emits the normal sequenced Pong packet.
+- **The agent profile now reaches the game service under Podman Compose.**
+  The agent uses the game's explicit container DNS name, avoiding a
+  `podman-compose` alias-placement difference when the game joins both the
+  backend and agent-only networks.
 
 ---
 

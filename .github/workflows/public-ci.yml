@@ -1,0 +1,57 @@
+name: Public CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  public-conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out immutable revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+
+      - name: Compile public authored Python
+        run: |
+          python3 -m compileall -q agent-harness linux-port/docker/agent-mcp
+          python3 -m py_compile linux-port/*.py
+
+      - name: Check shell syntax by declared interpreter
+        run: python3 agent-harness/check_shell_syntax.py
+
+      - name: Validate public tree and capability ledger
+        run: |
+          python3 agent-harness/public_tree_secret_check.py
+          python3 agent-harness/validate_capabilities.py
+
+      - name: Run public Python contracts
+        run: |
+          python3 -m unittest discover -s agent-harness -p 'test_*.py'
+          python3 -m unittest discover -s linux-port -p 'test_*.py'
+          python3 -m unittest discover -s linux-port/docker/agent-mcp -p 'test_*.py'
+
+      - name: Run source-independent native protocol tests
+        run: |
+          g++ -std=c++23 -O2 linux-port/docker/game/agent-client/m2_attack_crc_test.cpp -o /tmp/m2-attack-crc-test
+          /tmp/m2-attack-crc-test
+          g++ -std=c++23 -O2 linux-port/docker/game/agent-client/m2_packet_stream_test.cpp -o /tmp/m2-packet-stream-test
+          /tmp/m2-packet-stream-test
+
+      - name: Validate Compose model
+        env:
+          M2_DB_ROOT_PASSWORD: public-ci-placeholder
+          M2_DB_PASSWORD: public-ci-placeholder
+        run: docker compose -f linux-port/docker/docker-compose.yml --profile agent config --quiet
+
+      - name: Validate patch whitespace
+        run: git diff --check
+
+      - name: Report private-lane exclusions
+        run: |
+          echo 'SKIP: proprietary r40250 client/server source acquisition and full 32-bit image build'
+          echo 'SKIP: Windows graphical observer and exact reference-client comparison'
+          echo 'SKIP: live-server authentication, dispatch, persistence, and reconnect checks'

@@ -185,7 +185,7 @@ services:
         soft: 16384
         hard: 16384
 
-    networks: [backend]
+    networks: [backend, agent-client]
 
   # ---------------------------------------------------------------------------
   # The admin panel.
@@ -585,8 +585,8 @@ services:
 
   # ---------------------------------------------------------------------------
   # Structured gameplay MCP. The service has no published port or database
-  # credentials. Its backend-only network access is solely for the encrypted
-  # native client connection to the game ports.
+  # credentials. A dedicated internal network reaches only the game service's
+  # encrypted client ports; it cannot route directly to MariaDB or the panel.
   # Start it on demand over stdio:
   #   docker compose --profile agent run --rm -T agent-mcp
   # ---------------------------------------------------------------------------
@@ -600,13 +600,24 @@ services:
     profiles: ["agent"]
     init: true
     user: "2001:2050"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
     entrypoint:
       - python3
       - /opt/m2agent-mcp/server.py
       - --spool
       - /opt/m2agent
     environment:
-      M2_GAME_HOST: game
+      M2_AGENT_MODE: "${M2_AGENT_MODE:-operator-v1}"
+      M2_AGENT_FIXTURE_FILE: "${M2_AGENT_FIXTURE_FILE:-}"
+      M2_CLIENT_MAP_MANIFEST: "${M2_CLIENT_MAP_MANIFEST:-}"
+      M2_PROTOCOL_BUILD_FINGERPRINT: "${M2_PROTOCOL_BUILD_FINGERPRINT:-}"
+      M2_GAME_HOST: metin2-game
       M2_AUTH_PORT: "11000"
       M2_GAME_PORT: "13000"
       M2_AGENT_CLIENT_TRACE_FILE: "${M2_AGENT_CLIENT_TRACE_FILE:-}"
@@ -617,8 +628,11 @@ services:
       M2_ATTACK_CRC_FILE: "${M2_ATTACK_CRC_FILE:-}"
     volumes:
       - ./agent-mcp:/opt/m2agent-mcp:ro
+      # Runner-provisioned credentials and exact-client map data. The whole
+      # private directory is read-only inside the agent container.
+      - ./.agent-private:/run/m2agent-private:ro
       - agent-spool:/opt/m2agent
-    networks: [backend]
+    networks: [agent-client]
 
   # ---------------------------------------------------------------------------
   # The updater. OFF, and off is the default that should usually be kept.
@@ -714,3 +728,6 @@ volumes:
 networks:
   backend:
     driver: bridge
+  agent-client:
+    driver: bridge
+    internal: true

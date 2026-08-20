@@ -1,10 +1,12 @@
-# Live-test findings and current project state — 2026-08-19
+# Historical live-test findings — 2026-08-19/20
 
-This file documents the state after the headless combo-controller work, the
-live fixture testing session, and the two anomalies the human observer surfaced
-during an interactive showcase.  Machine evidence comes from the bounded,
-redacted client/server trace lanes; the visual observations are the operator's
-own and are marked as such.
+This file preserves observations from the headless combo-controller fixture
+session at the reviewed source commit. It is not a statement that the current
+tree was re-run live. Machine evidence came from bounded redacted server/client
+trace lanes; visual observations were operator reports and are marked as such.
+Current claim status is `../agent-harness/capabilities.json`. Server dispatch,
+graphical observation, and exact r40250 reference-client comparison are separate
+dimensions; this record does not establish the last of those.
 
 ## 2026-08-20 follow-up
 
@@ -29,10 +31,11 @@ The operator-visible failures were reproduced and corrected:
 - Potion use was valid, but its visible `HEADER_GC_SEPCIAL_EFFECT` (114)
   response was absent from the headless packet registry and terminated the
   parser. The response is now modeled.
-- A redacted server benchmark against a normal graphical-client pack clear
-  found identical in-chain behavior: median combo gap 480 ms, maximum 520 ms,
-  and zero movement packets between combo stages in both lanes. The agent's
-  movement-update median was 319 ms versus 321 ms for the graphical client.
+- A redacted historical timing sample against a normal graphical-client pack
+  clear found identical in-chain behavior: median combo gap 480 ms, maximum
+  520 ms, and zero movement packets between combo stages in both lanes. The
+  agent's movement-update median was 319 ms versus 321 ms for the graphical
+  client. This was not the controlled exact-reference comparison gate.
 
 ## 1. What is implemented and verified
 
@@ -56,9 +59,9 @@ a source-derived combo controller:
   VIDs tracked from `HEADER_GC_OWNERSHIP`.
 
 Full protocol description: `linux-port/COMBO-CONTROLLER.md`.
-Test suites: 67 agent-mcp tests, 22 linux-port tests, 18 harness tests, native
-packet-stream test — all green. `git diff --check` clean. Redaction validation
-of live combo traces passes.
+The contemporaneous agent, harness, Linux-port, native packet-stream, whitespace,
+and trace-redaction checks were recorded green. Those historical counts are not
+used as evidence that the current tree passes; current CI reports current tests.
 
 ## 2. Live machine evidence (server trace, redacted)
 
@@ -79,32 +82,33 @@ Recorded across the fixture sessions on the game core:
 
 ## 3. The two fixture accounts
 
-| | login | password | character | state |
+| role | login | password | character | state |
 |---|---|---|---|---|
-| bot | `agentcombotest` | `combobot42` | `AgentComboBot` | Warrior (job 0), map 41 |
-| observer | `comboobserver` | `observer42` | `ComboObserver` | same map |
+| bot fixture | `[redacted bot fixture]` | `[redacted]` | `[redacted bot character]` | Warrior (job 0), map 41 |
+| observer fixture | `[redacted observer fixture]` | `[redacted]` | `[redacted observer character]` | same map |
 
 - Both accounts are **Jinno (blue, empire=3)**. Earlier fixture SQL incorrectly
-  paired empire 1 with map 41; the fixtures are now cleanly recreated.
-- Credentials file: `linux-port/docker/agent-mcp/.fixture-credentials.json`
-  (mode 0600, git-ignored).
-- Positions live at the starting-bridge area of map 41
-  (`AgentComboBot`: 956943,251698 / `ComboObserver`: 957143,251698), updated
-  through the DB — note the game core caches player positions server-side, so
-  DB position edits only take effect on the next login after a core restart
-  (the core was restarted once for this).
+  paired empire 1 with map 41; the fixtures were later recreated.
+- The plaintext credentials previously recorded in this tracked file are
+  compromised. The repository owner must rotate or delete both fixture accounts.
+  Removing the values from the current tree does not remove them from public Git
+  history; any optional history rewrite is a separate, coordinated maintainer
+  operation and does not replace rotation.
+- Current runner-provisioned credentials belong only under the ignored
+  `linux-port/docker/.agent-private/` directory, mounted read-only in the agent
+  container. The fixture file must be mode 0600 and owned by UID 2001.
+- Positions were in the starting-bridge area of map 41 and were provisioned
+  administratively before the gameplay run. Database fixture setup is not a
+  player action and is not evidence of client perception.
 
-### Restarting the showcase
+### Historical showcase command
 
-```bash
-cd linux-port/docker/agent-mcp
-python3 live_combo_runner.py --kills 300 --duration 360 --trace client-live-showcase.jsonl
-```
+The original showcase used `live_combo_runner.py` with bounded kill and duration
+arguments. It must not be restarted from this record: live authentication is
+blocked until the repository owner confirms that the compromised fixture
+credentials were rotated or the accounts were replaced.
 
-The bot then logs in, hunts until the local spawns are cleared, and the runner
-closes the session; wrap it in a loop to keep him coming back.
-
-## 4. Findings from the human observer (operator, not machine-verified)
+## 4. Preliminary human observations before the 2026-08-20 fixes
 
 1. **The bot is sometimes simply not visible** even when online at the same
    map and same game core (game2), with no operator error. It was twice
@@ -128,20 +132,21 @@ closes the session; wrap it in a loop to keep him coming back.
    multiple times; only the fake-clock unit tests show the complete
    14→15→16→17 cycle with its finisher push.
 
-## 5. Open items
+## 5. Open items after the follow-up
 
-- Visual verification of the robot's animation for a human client: still not
-  done (this is the one remaining machine-gate before `COMBO_VISUAL_RUN_ARMED`).
-- A durable target that survives 4+ swings (e.g., metin stones-level or the
-  S_KNIGHT spawns) to get a full chain + finisher push live.
-- The damage anomaly above to be reproduced with starter stats.
-- The invisibility-on-second-client check.
+- Repeat the second-client visual observation under the committed candidate
+  contract; the 2026-08-20 report remains historical evidence only.
+- Use a durable target that survives 4+ swings to observe a complete
+  `14→15→16→17` chain and finisher push live.
+- Reproduce the historical damage anomaly with canonical starter stats.
+- Run the controlled exact r40250 reference-client comparison; the historical
+  graphical timing sample does not satisfy that gate.
 
 ## 6. Cleanup performed
 
 - The hunt loop was stopped; all bot containers removed; the agent-spool
-  account lock released; the game stack remains up.  No personal characters
-  were touched except reading the `SmallAdmin` row to position the fixtures.
+  account lock released; the game stack remained up. No personal character was
+  modified; a personal row was read historically to position the fixtures.
 
 ## 7. Files that changed in this session
 

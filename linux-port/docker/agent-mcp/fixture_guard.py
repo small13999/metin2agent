@@ -5,12 +5,13 @@ again:
 
 - identity assertions fail before login whenever a configured run targets a
   non-dedicated login or character;
-- a per-account file lock in the shared agent spool serializes live sessions;
+- a per-account host run-state lock serializes live sessions;
 - a lost session is classified as ``duplicate_login_session_preempted`` only
   when the game-core syslog proves a second login entered the same character
   during the run (the preemption case), never as parser or keepalive drift.
 
-Credentials live in a private mode-0600 file that is ignored by git.
+Credentials live in a private mode-0600 file under the ignored
+``docker/.agent-private`` directory.
 """
 
 from __future__ import annotations
@@ -23,6 +24,12 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+import tempfile
+
+LINUX_PORT = Path(__file__).resolve().parents[2]
+if str(LINUX_PORT) not in __import__("sys").path:
+    __import__("sys").path.insert(0, str(LINUX_PORT))
+from container_runtime import RuntimeUnavailable, resolve_container_runtime
 from typing import Any, Mapping
 
 FIXTURE_BOT_ACCOUNT = "agentcombotest"
@@ -41,7 +48,7 @@ MOUNTED_FIXTURE_HORSE_LEVEL = 30
 MOUNTED_FIXTURE_HORSE_HP = 50
 MOUNTED_FIXTURE_HORSE_STAMINA = 200
 
-DEFAULT_CREDENTIALS_PATH = Path(__file__).with_name(".fixture-credentials.json")
+DEFAULT_CREDENTIALS_PATH = Path(__file__).parent.parent / ".agent-private" / "live-fixture-credentials.json"
 
 
 class FixtureGuardError(RuntimeError):
@@ -69,33 +76,62 @@ class FixtureCredentials:
 
     @classmethod
     def from_dict(cls, value: Any) -> "FixtureCredentials":
-        if not isinstance(value, dict):
-            raise FixtureGuardError("fixture credentials must be an object")
-        missing = {"bot_login", "bot_password", "bot_character", "observer_login", "observer_password", "observer_character"} - set(value)
-        if missing:
-            raise FixtureGuardError(f"fixture credentials are missing fields: {', '.join(sorted(missing))}")
-        return cls(**{key: str(value[key]) for key in value})
+        fields = {
+            "bot_login", "bot_password", "bot_character",
+            "observer_login", "observer_password", "observer_character",
+        }
+        if not isinstance(value, dict) or set(value) != fields:
+            raise FixtureGuardError("fixture credentials have an invalid schema")
+        normalized: dict[str, str] = {}
+        for key in fields:
+            item = value[key]
+            if not isinstance(item, str) or not item or any(char in item for char in "\t\r\n"):
+                raise FixtureGuardError(f"fixture credential field {key} is invalid")
+            normalized[key] = item
+        for key in ("bot_login", "observer_login"):
+            if len(normalized[key]) > 30:
+                raise FixtureGuardError(f"fixture credential field {key} is too long")
+        for key in ("bot_password", "observer_password"):
+            if len(normalized[key]) > 16:
+                raise FixtureGuardError(f"fixture credential field {key} is too long")
+        for key in ("bot_character", "observer_character"):
+            if len(normalized[key]) > 24:
+                raise FixtureGuardError(f"fixture credential field {key} is too long")
+        return cls(**normalized)
 
 
 def load_credentials(path: str | Path = DEFAULT_CREDENTIALS_PATH) -> FixtureCredentials:
     credentials_path = Path(path)
-    if not credentials_path.is_file():
-        raise FixtureGuardError(f"fixture credentials file is missing: {credentials_path}")
     try:
+        file_stat = credentials_path.stat()
+        if file_stat.st_mode & 0o777 != 0o600:
+            raise FixtureGuardError("fixture credentials file must have mode 0600")
+        if file_stat.st_uid != os.geteuid():
+            raise FixtureGuardError("fixture credentials file must be owned by the current user")
         with credentials_path.open(encoding="utf-8") as handle:
             return FixtureCredentials.from_dict(json.load(handle))
-    except (OSError, json.JSONDecodeError) as error:
-        raise FixtureGuardError(f"cannot read fixture credentials: {error}") from error
+    except FileNotFoundError as error:
+        raise FixtureGuardError(f"fixture credentials file is missing: {credentials_path}") from error
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise FixtureGuardError(f"cannot read fixture credentials: {type(error).__name__}") from error
 
 
 def write_credentials(value: FixtureCredentials, path: str | Path = DEFAULT_CREDENTIALS_PATH) -> Path:
     credentials_path = Path(path)
     credentials_path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = credentials_path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(value.as_dict(), indent=2) + "\n", encoding="utf-8")
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, credentials_path)
-    os.chmod(credentials_path, 0o600)
+    descriptor, temporary = tempfile.mkstemp(prefix=".fixture-", dir=credentials_path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(value.as_dict(), handle, indent=2)
+            handle.write("\n")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, credentials_path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
     return credentials_path
 
 
@@ -131,16 +167,18 @@ def assert_fixture_world(view: Mapping[str, Any]) -> None:
 
 
 def _spool_root() -> Path:
-    candidates = [
-        os.environ.get("M2_AGENT_SPOOL_DIR", ""),
-        os.path.expanduser("~/.local/share/containers/storage/volumes/metin2-agent-spool/_data"),
-    ]
-    for candidate in candidates:
-        if candidate:
-            path = Path(candidate).expanduser()
-            if path.is_dir():
-                return path
-    raise FixtureGuardError("agent spool directory is unavailable")
+    configured = os.environ.get("M2_AGENT_SPOOL_DIR")
+    path = (
+        Path(configured).expanduser()
+        if configured
+        else Path.home() / ".local" / "state" / "metin2-agent"
+    )
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        os.chmod(path, 0o700)
+    except OSError as error:
+        raise FixtureGuardError(f"agent run-state directory is unavailable: {error}") from error
+    return path
 
 
 def run_marker() -> Path:
@@ -203,23 +241,41 @@ def release_account_lock(run_id: str, credentials: FixtureCredentials) -> None:
         pass
 
 
-def game_entergame_count(credentials: FixtureCredentials, game_container: str = "metin2-game") -> int:
-    """Count ``ENTEREGAME`` log lines for the fixture character across cores."""
+def game_entergame_evidence(
+    credentials: FixtureCredentials,
+    game_container: str = "metin2-game",
+    *,
+    runtime: str | None = None,
+    runner: Any = subprocess.run,
+    which: Any = __import__("shutil").which,
+) -> dict[str, Any]:
+    """Collect complete cross-core login evidence or report it unavailable."""
+    try:
+        selected_runtime = resolve_container_runtime(runtime, which=which)
+    except RuntimeUnavailable as error:
+        return {"status": "evidence_unavailable", "errors": [str(error)]}
     pattern = re.compile(rf"ENTEREGAME\s*:\s*{re.escape(credentials.bot_character)}\s")
     total = 0
+    errors: list[str] = []
     for core in ("first", "game1", "game2"):
+        command = [
+            selected_runtime, "exec", game_container, "cat",
+            f"/opt/metin2/var/channel1/{core}/syslog",
+        ]
         try:
-            result = subprocess.run(
-                ["podman", "exec", game_container, "cat", f"/opt/metin2/var/channel1/{core}/syslog"],
-                capture_output=True,
-                timeout=20,
-            )
-        except (OSError, subprocess.SubprocessError):
+            result = runner(command, capture_output=True, timeout=20)
+        except (OSError, subprocess.SubprocessError) as error:
+            errors.append(f"{core}: {type(error).__name__}")
             continue
-        if result.returncode == 0:
-            text = result.stdout.decode("utf-8", errors="replace")
-            total += len([line for line in text.splitlines() if pattern.search(line)])
-    return total
+        if result.returncode != 0:
+            errors.append(f"{core}: command_failed")
+            continue
+        output = result.stdout
+        text = output.decode("utf-8", errors="replace") if isinstance(output, bytes) else str(output)
+        total += sum(1 for line in text.splitlines() if pattern.search(line))
+    if errors:
+        return {"status": "evidence_unavailable", "runtime": selected_runtime, "errors": errors}
+    return {"status": "complete", "runtime": selected_runtime, "entergame_count": total}
 
 
 def classify_preemption(
@@ -228,15 +284,11 @@ def classify_preemption(
     game_container: str = "metin2-game",
     *,
     own_entergames: int = 1,
-) -> str | None:
-    """Return the preemption code when the game core proves a foreign login.
-
-    A session preemption (the fixture account logged in elsewhere) appears in
-    the game-core syslog as an extra ``ENTEREGAME`` for the same character that
-    the run itself did not produce.  Everything else in the drop window stays
-    classified by its actual evidence (protocol errors, keepalive failures,
-    parser rejection).
-    """
+    runtime: str | None = None,
+    runner: Any = subprocess.run,
+    which: Any = __import__("shutil").which,
+) -> dict[str, Any]:
+    """Classify duplicate-login evidence without treating missing logs as absence."""
     marker = run_marker() / f"{run_id}.json"
     expected = own_entergames
     if marker.is_file():
@@ -245,10 +297,22 @@ def classify_preemption(
             expected = max(expected, int(payload.get("entergames_expected", own_entergames)))
         except (json.JSONDecodeError, ValueError):
             pass
-    count = game_entergame_count(credentials, game_container)
-    if count > expected:
-        return "duplicate_login_session_preempted"
-    return None
+    evidence = game_entergame_evidence(
+        credentials,
+        game_container,
+        runtime=runtime,
+        runner=runner,
+        which=which,
+    )
+    evidence["expected_entergame_count"] = expected
+    if evidence["status"] == "evidence_unavailable":
+        return evidence
+    if evidence["entergame_count"] > expected:
+        evidence["status"] = "duplicate_login_proved"
+        evidence["reason"] = "duplicate_login_session_preempted"
+    else:
+        evidence["status"] = "no_duplicate_login_found"
+    return evidence
 
 
 def build_fixture_sql(
@@ -265,7 +329,7 @@ def build_fixture_sql(
     player_statements: list[str] = []
 
     def esc(value: str) -> str:
-        return value.replace("'", "''")
+        return value.replace("\\", "\\\\").replace("'", "''")
 
     for login, password, character in (
         (credentials.bot_login, credentials.bot_password, credentials.bot_character),
