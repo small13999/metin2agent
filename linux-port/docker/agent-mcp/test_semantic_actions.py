@@ -10,6 +10,7 @@ semantic = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
 sys.modules["semantic_actions"] = semantic
 SPEC.loader.exec_module(semantic)
+import navigation
 
 AUTOHUNT_PATH = Path(__file__).with_name("autohunt.py")
 AUTOHUNT_SPEC = importlib.util.spec_from_file_location("autohunt", AUTOHUNT_PATH)
@@ -56,6 +57,7 @@ class FakeDriver:
                 "max_hp": 770,
                 "sp": 300,
                 "max_sp": 300,
+                "gold": 100,
                 "dead": False,
                 "mount_vnum": 0,
             },
@@ -130,10 +132,31 @@ class FakeDriver:
             current = self.view["player"]["mount_vnum"]
             self.view["player"]["mount_vnum"] = 0 if current else 20107
         elif command == "pickup":
-            if self.pickup_mode in {"both", "disappear_only"}:
-                self.view["ground_items"] = []
-            if self.pickup_mode in {"both", "inventory_only"}:
-                self.view["inventory"][0]["count"] += 1
+            picked = next(
+                (item for item in self.view["ground_items"] if item["vid"] == arguments[0]),
+                None,
+            )
+            if self.pickup_mode in {"both", "disappear_only", "yang"}:
+                self.view["ground_items"] = [
+                    item for item in self.view["ground_items"] if item["vid"] != arguments[0]
+                ]
+            if self.pickup_mode in {"both", "inventory_only"} and picked is not None:
+                inventory_item = next(
+                    (item for item in self.view["inventory"] if item["vnum"] == picked["vnum"]),
+                    None,
+                )
+                if inventory_item is None:
+                    self.view["inventory"].append(
+                        {
+                            "slot": max(item["slot"] for item in self.view["inventory"]) + 1,
+                            "vnum": picked["vnum"],
+                            "count": picked["count"],
+                        }
+                    )
+                else:
+                    inventory_item["count"] += picked["count"]
+            if self.pickup_mode == "yang":
+                self.view["player"]["gold"] += 25
         elif command == "use_item":
             if arguments[0] == 1:
                 self.view["entities"].append(
@@ -169,28 +192,61 @@ class FakeDriver:
             )
 
 
+class StaticNavigation:
+    def __init__(self):
+        self.map = navigation.NavigationMap(
+            map_index=1,
+            name="test-map",
+            origin_x=0,
+            origin_y=0,
+            cell_size=100,
+            width=64,
+            height=64,
+            block_mask=1,
+            cells=bytes(64 * 64),
+            fingerprint="a" * 64,
+            generation="b" * 64,
+        )
+
+    @property
+    def available(self):
+        return True
+
+    @property
+    def unavailable_reason(self):
+        return ""
+
+    def resolve_map(self, view):
+        return self.map
+
+
+TEST_NAVIGATION = StaticNavigation()
+
+
+def make_layer(driver, **kwargs):
+    return semantic.SemanticActionLayer(driver, navigation=TEST_NAVIGATION, **kwargs)
+
+
 class SemanticActionTests(unittest.TestCase):
     def setUp(self):
         self.driver = FakeDriver()
         self.clock = FakeClock()
-        self.layer = semantic.SemanticActionLayer(
-            self.driver, poll_interval=0.01, clock=self.clock, sleeper=self.clock.sleep
-        )
+        self.layer = make_layer(self.driver, poll_interval=0.01, clock=self.clock, sleeper=self.clock.sleep)
 
     def test_move_waits_for_client_visible_position(self):
         result = self.layer.move_to({"x": 1150, "y": 1000}, tolerance=10, timeout=1)
         self.assertTrue(result["ok"])
-        self.assertEqual(result["evidence"], "client_motion_stream")
+        self.assertEqual(result["evidence"], "client_visible_collision_safe_position")
         commands = [call[0] for call in self.driver.calls]
         self.assertEqual(commands[0], "move_state")
         self.assertEqual(commands[-1], "stop")
-        self.assertEqual(self.driver.calls[0][1][0:4], [1000, 1000, 1000, 1000])
+        self.assertEqual(self.driver.calls[0][1][0:4], [1150, 1000, 1135, 1000])
         self.assertEqual(result["position"], {"x": 1150, "y": 1000, "z": 0})
 
     def test_move_rejects_client_visible_map_change(self):
         driver = FakeDriver(map_change_on_move=True)
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
         result = layer.move_to({"x": 1150, "y": 1000}, tolerance=10, timeout=1)
         self.assertFalse(result["ok"])
         self.assertEqual(result["reason"], "map_changed")
@@ -216,9 +272,7 @@ class SemanticActionTests(unittest.TestCase):
 
         driver = DelayedMountDriver()
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(
-            driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep
-        )
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
         result = layer.set_riding(True, timeout=1)
         self.assertTrue(result["ok"])
         self.assertEqual(result["evidence"], "client_visible_mount")
@@ -244,7 +298,7 @@ class SemanticActionTests(unittest.TestCase):
         driver = FakeDriver(attack_mode="damage")
         driver.view["entities"][0]["hp_percent"] = None
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
         target = layer.visible_targets()[0].as_dict()
         result = layer.attack_once(target, timeout=1)
         self.assertTrue(result["ok"])
@@ -312,12 +366,10 @@ class SemanticActionTests(unittest.TestCase):
 
         driver = FourHitDriver()
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(
-            driver,
-            poll_interval=0.01,
-            clock=clock,
-            sleeper=clock.sleep,
-        )
+        layer = make_layer(driver,
+        poll_interval=0.01,
+        clock=clock,
+        sleeper=clock.sleep,)
         target = layer.visible_targets()[0].as_dict()
         result = layer.attack_until(target, {"max_attempts": 4}, timeout=10)
         self.assertTrue(result["ok"])
@@ -345,12 +397,10 @@ class SemanticActionTests(unittest.TestCase):
 
         driver = DelayedDamageDriver()
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(
-            driver,
-            poll_interval=0.01,
-            clock=clock,
-            sleeper=clock.sleep,
-        )
+        layer = make_layer(driver,
+        poll_interval=0.01,
+        clock=clock,
+        sleeper=clock.sleep,)
         target = layer.visible_targets()[0].as_dict()
         result = layer.attack_until(target, {"max_attempts": 5}, timeout=10)
         self.assertTrue(result["ok"])
@@ -370,6 +420,30 @@ class SemanticActionTests(unittest.TestCase):
         self.assertEqual(result["evidence"], "ground_item_and_inventory")
         self.assertEqual(self.driver.calls, [("pickup", [88])])
 
+    def test_pickup_allows_ownerless_yang(self):
+        driver = FakeDriver(pickup_mode="yang")
+        driver.view["ground_items"][0]["vnum"] = 1
+        driver.view["ground_items"][0]["owner"] = ""
+        layer = make_layer(driver)
+        item = layer.visible_ground_items()[0].as_dict()
+
+        result = layer.pickup(item, timeout=1)
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["evidence"], "ground_item_and_yang")
+
+    def test_pickup_rejects_ownerless_normal_item(self):
+        driver = FakeDriver()
+        driver.view["ground_items"][0]["owner"] = ""
+        layer = make_layer(driver)
+        item = layer.visible_ground_items()[0].as_dict()
+
+        result = layer.pickup(item, timeout=1)
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "ownership_blocked")
+        self.assertEqual(driver.calls, [])
+
     def test_pickup_approaches_distant_visible_item_before_packet(self):
         self.driver.view["ground_items"][0]["x"] = 1300
         item = self.layer.visible_ground_items()[0].as_dict()
@@ -380,28 +454,37 @@ class SemanticActionTests(unittest.TestCase):
         self.assertEqual(self.driver.calls[0][0], "move_state")
         self.assertIn(("stop", []), self.driver.calls)
 
-    def test_pickup_accepts_inventory_only_evidence(self):
+    def test_pickup_rejects_inventory_change_without_disappearance(self):
         driver = FakeDriver(pickup_mode="inventory_only")
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
         item = layer.visible_ground_items()[0].as_dict()
-        result = layer.pickup(item, timeout=1)
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["evidence"], "inventory_update")
+        result = layer.pickup(item, timeout=0.05)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "inventory_update_timeout")
 
-    def test_pickup_accepts_ground_item_disappearance_evidence(self):
+    def test_pickup_rejects_disappearance_without_inventory_or_yang(self):
         driver = FakeDriver(pickup_mode="disappear_only")
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
+        item = layer.visible_ground_items()[0].as_dict()
+        result = layer.pickup(item, timeout=0.05)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "inventory_update_timeout")
+
+    def test_pickup_accepts_disappearance_and_yang_increase(self):
+        driver = FakeDriver(pickup_mode="yang")
+        clock = FakeClock()
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
         item = layer.visible_ground_items()[0].as_dict()
         result = layer.pickup(item, timeout=1)
         self.assertTrue(result["ok"])
-        self.assertEqual(result["evidence"], "ground_item_disappeared")
+        self.assertEqual(result["evidence"], "ground_item_and_yang")
 
     def test_pickup_reports_inventory_update_timeout(self):
         driver = FakeDriver(pickup_mode="none")
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
         item = layer.visible_ground_items()[0].as_dict()
         result = layer.pickup(item, timeout=0.05)
         self.assertFalse(result["ok"])
@@ -438,7 +521,7 @@ class AutoHuntTests(unittest.TestCase):
         clock = FakeClock()
         driver = FakeDriver()
         driver.view["entities"] = []
-        layer = semantic.SemanticActionLayer(driver, clock=clock, sleeper=clock.sleep, poll_interval=0.25)
+        layer = make_layer(driver, clock=clock, sleeper=clock.sleep, poll_interval=0.25)
         config = self.config(max_kills=None, duration_seconds=10, stop_conditions={"no_target_seconds": 1, "poll_seconds": 0.25})
         result = autohunt.AutoHuntJob(layer, config, clock=clock, sleeper=clock.sleep).run()
         self.assertEqual(result["final_state"], "failed")
@@ -450,7 +533,7 @@ class AutoHuntTests(unittest.TestCase):
         clock = FakeClock()
         driver = FakeDriver()
         driver.view["map_identity"] = {"source": "database", "map_index": 1}
-        layer = semantic.SemanticActionLayer(driver, clock=clock, sleeper=clock.sleep)
+        layer = make_layer(driver, clock=clock, sleeper=clock.sleep)
         result = autohunt.AutoHuntJob(
             layer,
             self.config(),
@@ -463,7 +546,7 @@ class AutoHuntTests(unittest.TestCase):
     def test_job_uses_target_locked_attack_and_stop_state_machine(self):
         driver = FakeDriver(target_distance=300)
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
         job = autohunt.AutoHuntJob(layer, self.config())
         result = job.run()
         self.assertEqual(result["final_state"], "completed")
@@ -487,13 +570,11 @@ class AutoHuntTests(unittest.TestCase):
         driver = FakeDriver()
         driver.view["player"]["x"] = 5000
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(
-            driver,
-            max_move_distance=2500,
-            poll_interval=0.01,
-            clock=clock,
-            sleeper=clock.sleep,
-        )
+        layer = make_layer(driver,
+        max_move_distance=2500,
+        poll_interval=0.01,
+        clock=clock,
+        sleeper=clock.sleep,)
         job = autohunt.AutoHuntJob(
             layer,
             self.config(finish={"send_stop": True, "return_to_anchor": True}),
@@ -523,7 +604,7 @@ class AutoHuntTests(unittest.TestCase):
             {**driver.view["entities"][0], "vid": 78, "x": 1850},
             {**driver.view["entities"][0], "vid": 79, "x": 200},
         ]
-        layer = semantic.SemanticActionLayer(driver)
+        layer = make_layer(driver)
         job = autohunt.AutoHuntJob(
             layer,
             self.config(
@@ -546,6 +627,42 @@ class AutoHuntTests(unittest.TestCase):
         second_view = layer.observe()
         self.assertEqual(job._select_candidate(second_view).vid, 78)
 
+    def test_autohunt_soft_kill_limit_finishes_selected_pack(self):
+        driver = FakeDriver()
+        base = driver.view["entities"][0]
+        pack_seed = {**base, "vid": 77, "x": 1100}
+        pack_member = {**base, "vid": 78, "x": 1300}
+        outsider = {**base, "vid": 79, "x": 200}
+        driver.view["entities"] = [pack_seed, pack_member, outsider]
+        clock = FakeClock()
+        layer = make_layer(driver, clock=clock, sleeper=clock.sleep)
+        result = autohunt.AutoHuntJob(
+            layer,
+            self.config(
+                max_kills=1,
+                area={
+                    "type": "circle",
+                    "map_index": 1,
+                    "center": {"x": 1000, "y": 1000},
+                    "radius": 2000,
+                },
+                target={
+                    "allowed_races": [101],
+                    "max_target_distance": 2000,
+                },
+            ),
+            clock=clock,
+            sleeper=clock.sleep,
+        ).run()
+
+        self.assertEqual(result["final_state"], "completed")
+        self.assertEqual(result["kills"], 2)
+        self.assertEqual(result["selected_targets"], 2)
+        self.assertEqual(result["pack_targets_remaining"], 0)
+        self.assertFalse(
+            next(entity for entity in driver.view["entities"] if entity["vid"] == 79)["dead"]
+        )
+
     def test_autohunt_waits_for_temporarily_missing_pack_member(self):
         driver = FakeDriver()
         base = driver.view["entities"][0]
@@ -554,7 +671,7 @@ class AutoHuntTests(unittest.TestCase):
         outsider = {**base, "vid": 79, "x": 200}
         driver.view["entities"] = [seed, member, outsider]
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(driver, clock=clock, sleeper=clock.sleep)
+        layer = make_layer(driver, clock=clock, sleeper=clock.sleep)
         job = autohunt.AutoHuntJob(
             layer,
             self.config(
@@ -584,12 +701,10 @@ class AutoHuntTests(unittest.TestCase):
     def test_autohunt_approaches_distant_target_in_legal_move_segments(self):
         driver = FakeDriver(target_distance=3300)
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(
-            driver,
-            poll_interval=0.01,
-            clock=clock,
-            sleeper=clock.sleep,
-        )
+        layer = make_layer(driver,
+        poll_interval=0.01,
+        clock=clock,
+        sleeper=clock.sleep,)
         config = self.config(
             area={
                 "type": "circle",
@@ -621,7 +736,7 @@ class AutoHuntTests(unittest.TestCase):
 
     def test_combo_status_counts_every_swing_across_targets(self):
         driver = FakeDriver()
-        layer = semantic.SemanticActionLayer(driver)
+        layer = make_layer(driver)
         job = autohunt.AutoHuntJob(layer, self.config())
         result = {
             "combo": {"motion_index": 17, "victims_hit": [77, 78]},
@@ -645,7 +760,7 @@ class AutoHuntTests(unittest.TestCase):
         driver = FakeDriver()
         driver.view["entities"] = []
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
         job = autohunt.AutoHuntJob(layer, self.config(max_kills=None))
         job.cancel()
         result = job.run()
@@ -655,7 +770,7 @@ class AutoHuntTests(unittest.TestCase):
     def test_autohunt_checks_player_death_after_target_death(self):
         driver = FakeDriver(player_dies_on_attack=True)
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
         result = autohunt.AutoHuntJob(layer, self.config()).run()
         self.assertEqual(result["final_state"], "failed")
         self.assertEqual(result["stop_reason"], "player_dead")
@@ -666,18 +781,184 @@ class AutoHuntTests(unittest.TestCase):
         driver = FakeDriver(drop_on_attack=True)
         driver.view["ground_items"] = []
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
         config = self.config(loot={"enabled": True, "ownership_only": True})
         result = autohunt.AutoHuntJob(layer, config).run()
         self.assertEqual(result["final_state"], "completed")
         self.assertEqual(result["kills"], 1)
         self.assertEqual(result["pickups"], 1)
         self.assertIn(("pickup", [89]), driver.calls)
+        self.assertEqual(result["visible_eligible_drops"], 1)
+        self.assertEqual(result["pickup_attempts"], 1)
+        self.assertEqual(result["pickup_successes"], 1)
+        self.assertEqual(result["skipped_unowned_items"], 0)
+        self.assertEqual(result["skipped_unreachable_items"], 0)
+        self.assertEqual(result["stale_disappeared_items"], 0)
+        self.assertEqual(result["inventory_pressure_skips"], 0)
+
+    def test_autohunt_waits_for_delayed_owned_drop_publication(self):
+        driver = FakeDriver()
+        driver.view["ground_items"] = [
+            {
+                "vid": 88,
+                "vnum": 1,
+                "count": 2,
+                "x": 3000,
+                "y": 1000,
+                "z": 0,
+                "owner": "",
+            }
+        ]
+        clock = FakeClock()
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
+        original_observe = layer.observe
+        published = False
+
+        def delayed_observe():
+            nonlocal published
+            if clock.now >= 1.0 and not published:
+                driver.view["ground_items"].append(
+                    {
+                        "vid": 89,
+                        "vnum": 27002,
+                        "count": 1,
+                        "x": 1000,
+                        "y": 1000,
+                        "z": 0,
+                        "owner": "M2B1234ABCD",
+                    }
+                )
+                published = True
+            return original_observe()
+
+        layer.observe = delayed_observe
+        job = autohunt.AutoHuntJob(
+            layer,
+            self.config(loot={"enabled": True, "ownership_only": True}),
+            clock=clock,
+            sleeper=clock.sleep,
+        )
+        view = layer.observe()
+        target = job._select_candidate(view)
+        self.assertIsNotNone(target)
+
+        job._loot(view, target, 30)
+
+        self.assertGreaterEqual(clock.now, autohunt.DROP_PUBLICATION_SECONDS)
+        self.assertEqual(job.visible_eligible_drops, 1)
+        self.assertEqual(job.pickup_successes, 1)
+        self.assertNotIn(("pickup", [88]), driver.calls)
+        self.assertIn(("pickup", [89]), driver.calls)
+
+    def test_autohunt_does_not_claim_unowned_drop_with_empty_owner(self):
+        driver = FakeDriver()
+        driver.view["ground_items"][0]["owner"] = ""
+        clock = FakeClock()
+        layer = make_layer(driver)
+        job = autohunt.AutoHuntJob(
+            layer,
+            self.config(loot={"enabled": True, "ownership_only": True}),
+            clock=clock,
+            sleeper=clock.sleep,
+        )
+        view = layer.observe()
+        target = job._select_candidate(view)
+        self.assertIsNotNone(target)
+
+        job._loot(view, target, 30)
+
+        self.assertEqual(job.skipped_unowned_items, 1)
+        self.assertEqual(job.pickup_attempts, 0)
+
+    def test_autohunt_picks_ownerless_yang(self):
+        driver = FakeDriver(pickup_mode="yang")
+        driver.view["ground_items"][0]["vnum"] = 1
+        driver.view["ground_items"][0]["owner"] = ""
+        clock = FakeClock()
+        layer = make_layer(driver)
+        job = autohunt.AutoHuntJob(
+            layer,
+            self.config(loot={"enabled": True, "ownership_only": True}),
+            clock=clock,
+            sleeper=clock.sleep,
+        )
+        view = layer.observe()
+        target = job._select_candidate(view)
+        self.assertIsNotNone(target)
+
+        job._loot(view, target, 30)
+
+        self.assertEqual(job.pickup_attempts, 1)
+        self.assertEqual(job.pickup_successes, 1)
+        self.assertIn(("pickup", [88]), driver.calls)
+
+    def test_autohunt_counts_unowned_loot_without_dispatch(self):
+        driver = FakeDriver()
+        driver.view["ground_items"][0]["owner"] = "OtherPlayer"
+        clock = FakeClock()
+        layer = make_layer(driver)
+        job = autohunt.AutoHuntJob(
+            layer,
+            self.config(loot={"enabled": True, "ownership_only": True}),
+            clock=clock,
+            sleeper=clock.sleep,
+        )
+        view = layer.observe()
+        target = job._select_candidate(view)
+        self.assertIsNotNone(target)
+        job._loot(view, target, 30)
+        self.assertEqual(job.visible_eligible_drops, 1)
+        self.assertEqual(job.skipped_unowned_items, 1)
+        self.assertEqual(job.pickup_attempts, 0)
+
+    def test_autohunt_protects_the_last_inventory_slot(self):
+        driver = FakeDriver()
+        driver.view["inventory"] = [
+            {"slot": slot, "vnum": 10000 + slot, "count": 1}
+            for slot in range(90)
+        ]
+        clock = FakeClock()
+        layer = make_layer(driver)
+        job = autohunt.AutoHuntJob(
+            layer,
+            self.config(loot={"enabled": True, "ownership_only": True}),
+            clock=clock,
+            sleeper=clock.sleep,
+        )
+        view = layer.observe()
+        target = job._select_candidate(view)
+        self.assertIsNotNone(target)
+        job._loot(view, target, 30)
+        self.assertEqual(job.inventory_pressure_skips, 1)
+        self.assertEqual(job.pickup_attempts, 0)
+
+    def test_autohunt_counts_collision_unreachable_loot(self):
+        driver = FakeDriver()
+        clock = FakeClock()
+        layer = make_layer(driver)
+        layer.pickup = lambda *args, **kwargs: {
+            "ok": False,
+            "action": "pickup",
+            "reason": "destination_blocked",
+        }
+        job = autohunt.AutoHuntJob(
+            layer,
+            self.config(loot={"enabled": True, "ownership_only": True}),
+            clock=clock,
+            sleeper=clock.sleep,
+        )
+        view = layer.observe()
+        target = job._select_candidate(view)
+        self.assertIsNotNone(target)
+        job._loot(view, target, 30)
+        self.assertEqual(job.pickup_attempts, 1)
+        self.assertEqual(job.pickup_successes, 0)
+        self.assertEqual(job.skipped_unreachable_items, 1)
 
     def test_autohunt_fails_when_client_reports_map_change(self):
         driver = FakeDriver(target_distance=300, map_change_on_move=True)
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
         result = autohunt.AutoHuntJob(layer, self.config(max_kills=1)).run()
         self.assertEqual(result["final_state"], "failed")
         self.assertEqual(result["stop_reason"], "map_changed")
@@ -703,7 +984,7 @@ class AutoHuntTests(unittest.TestCase):
         """
         driver = FakeDriver()
         clock = FakeClock()
-        layer = semantic.SemanticActionLayer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
         # Give the job a cluster so a swing emits packets for several victims.
         driver.view["entities"] = [
             {"vid": 77, "race": 101, "name": "wild_dog", "kind": "monster", "level": 1,

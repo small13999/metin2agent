@@ -18,12 +18,14 @@ from typing import Any
 try:
     from .autohunt import AutoHuntController
     from .map_identity import MapIdentityResolver
+    from .navigation import ArtifactNavigationProvider
     from .semantic_actions import ActionError, SemanticActionLayer
 except ImportError:
     # The server is also launched as a standalone script from this directory.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from autohunt import AutoHuntController
     from map_identity import MapIdentityResolver
+    from navigation import ArtifactNavigationProvider
     from semantic_actions import ActionError, SemanticActionLayer
 
 SERVER_VERSION = "0.6.0"
@@ -474,6 +476,10 @@ class M2Client:
         self._configured_character: str | None = None
         self._client_instance_id = f"m2c-{secrets.token_hex(12)}"
         self._map_resolver = MapIdentityResolver.from_path(os.environ.get("M2_CLIENT_MAP_MANIFEST"))
+        self._navigation = ArtifactNavigationProvider.from_path(
+            os.environ.get("M2_CLIENT_NAVIGATION_MANIFEST"),
+            expected_fingerprint=os.environ.get("M2_CLIENT_NAVIGATION_FINGERPRINT"),
+        )
         self._command_lock = threading.RLock()
         self.semantic: SemanticActionLayer | None = None
         self.autohunt: AutoHuntController | None = None
@@ -700,7 +706,11 @@ class M2Client:
                 raise BridgeError("native client did not confirm character selection")
             self._selected = selected_name
             state = self.player_view(selected_name)
-            self.semantic = SemanticActionLayer(self, session_id=selected_name)
+            self.semantic = SemanticActionLayer(
+                self,
+                session_id=selected_name,
+                navigation=self._navigation,
+            )
             self.autohunt = AutoHuntController(self.semantic)
         except BaseException:
             self.close()

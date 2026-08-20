@@ -6,7 +6,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "source_commit", "generated_at", "claim_policy", "domains"],
   "properties": {
-    "schema_version": {"const": 2},
+    "schema_version": {"const": 3},
     "source_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
     "generated_at": {"type": "string", "format": "date-time"},
     "claim_policy": {"type": "string", "minLength": 1},
@@ -22,7 +22,7 @@
       "additionalProperties": false,
       "required": ["status"],
       "properties": {
-        "status": {"enum": ["not_implemented", "implemented", "passed", "failed", "not_run", "unavailable", "not_applicable", "historical_observation"]}
+        "status": {"enum": ["not_implemented", "implemented", "passed", "failed", "blocked", "not_exercised", "not_run", "historical_observation"]}
       }
     },
     "evidence": {
@@ -37,7 +37,7 @@
         "source_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
         "tracked": {"const": true},
         "scope": {"enum": ["current", "historical"]},
-        "outcome": {"enum": ["passed", "failed", "informational"]}
+        "outcome": {"enum": ["passed", "failed", "blocked", "not_exercised", "not_run", "historical_observation"]}
       }
     },
     "scenario": {

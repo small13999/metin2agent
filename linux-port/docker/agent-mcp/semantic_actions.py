@@ -27,12 +27,24 @@ from combo_controller import (
     rotation_degrees_to_wire,
     rotation_to_degrees,
 )
+from navigation import (
+    ArtifactNavigationProvider,
+    DEFAULT_CLEARANCE,
+    NavigationError,
+    NavigationPosition,
+    NavigationProvider,
+    RouteBounds,
+)
 from motion_data import MotionSet, load_motion_set
 
 CLIENT_RUN_MOTION_SPEED = 450.0
 CLIENT_MOVE_NOTIFY_SECONDS = 0.3
 CLIENT_MOVE_PACKET_LEAD = 1000.0
 AUTO_ATTACK_FOLLOW_DISTANCE = min(CLIENT_MELEE_DISTANCE_MAX, 250.0)
+MAX_ROUTE_REPLANS = 2
+MAX_ROUTE_DEVIATION = 250.0
+ROUTE_WAYPOINT_TOLERANCE = 50
+GROUND_MONEY_VNUM = 1
 
 
 class ActionDriver(Protocol):
@@ -201,6 +213,10 @@ class LogicalGroundItem:
             first_seen_revision=values["first_seen_revision"],
             view_revision=values["view_revision"],
         )
+
+def ground_item_ownership_allows_pickup(item: LogicalGroundItem, player_name: str) -> bool:
+    """Allow exact ownership, plus source-defined ownerless Yang (VNUM_MONEY)."""
+    return item.owner == player_name or (item.vnum == GROUND_MONEY_VNUM and not item.owner)
 
 
 @dataclass
@@ -462,6 +478,7 @@ class SemanticActionLayer:
         combat_weapon_subtype: str = "sword",
         combat_attack_speed_ratio: float = 1.0,
         combo_attack_radius: float | None = None,
+        navigation: NavigationProvider | None = None,
     ) -> None:
         self.driver = driver
         self.session_id = session_id or uuid.uuid4().hex
@@ -478,6 +495,7 @@ class SemanticActionLayer:
         self.lease = ControlLease()
         self.targets = VisibleIdentityTracker()
         self.ground_items = GroundItemTracker()
+        self.navigation = navigation or ArtifactNavigationProvider()
         self._cancelled: set[str] = set()
         self._cancel_lock = threading.Lock()
 
@@ -507,6 +525,47 @@ class SemanticActionLayer:
     def visible_ground_items(self, view: Mapping[str, Any] | None = None) -> list[LogicalGroundItem]:
         current = self.observe() if view is None else view
         return list(self.ground_items.update(current).values())
+    def route_probe(
+        self,
+        destination: Position | Mapping[str, Any] | tuple[int, int],
+        *,
+        view: Mapping[str, Any] | None = None,
+        tolerance: int = 0,
+    ) -> dict[str, Any]:
+        target = Position.from_value(destination)
+        current_view = self.observe() if view is None else view
+        current = Position.from_value(current_view.get("player"))
+        distance = current.distance_to(target)
+        if distance <= tolerance:
+            return {"reachable": True, "reason": "within_tolerance", "distance": round(distance, 3)}
+        probe_target = target
+        if distance > self.max_move_distance:
+            travel = float(self.max_move_distance - 10)
+            fraction = travel / distance
+            probe_target = Position(
+                round(current.x + (target.x - current.x) * fraction),
+                round(current.y + (target.y - current.y) * fraction),
+                current.z,
+            )
+        try:
+            navigation_map = self.navigation.resolve_map(current_view)
+            route = navigation_map.plan(
+                NavigationPosition(current.x, current.y, current.z),
+                NavigationPosition(probe_target.x, probe_target.y, probe_target.z),
+                RouteBounds(max_route_distance=self.max_move_distance),
+                clearance=DEFAULT_CLEARANCE,
+            )
+        except NavigationError as error:
+            return {"reachable": False, "reason": error.code, "distance": round(distance, 3)}
+        return {
+            "reachable": True,
+            "reason": "collision_safe_route",
+            "distance": round(distance, 3),
+            "route_id": route.route_id,
+            "waypoint_count": len(route.waypoints),
+        }
+
+
 
     def select_target(self, target: LogicalTarget | Mapping[str, Any], *, timeout: float = 3.0, owner: str | None = None) -> dict[str, Any]:
         handle = LogicalTarget.from_value(target)
@@ -624,10 +683,13 @@ class SemanticActionLayer:
         if self.transition_sink is not None:
             self.transition_sink(transition.as_dict())
 
-    def _check_cancelled(self, owner: str) -> None:
+    def _is_cancelled(self, owner: str) -> bool:
         with self._cancel_lock:
-            cancelled = owner in self._cancelled
-        if cancelled:
+            return owner in self._cancelled
+
+
+    def _check_cancelled(self, owner: str) -> None:
+        if self._is_cancelled(owner):
             raise ActionError("cancelled", "action was cancelled")
 
     def _validate_view(self, view: Any) -> None:
@@ -672,87 +734,230 @@ class SemanticActionLayer:
             self.sleeper(min(self.poll_interval, remaining))
         raise ActionError("timeout", f"{action} did not produce expected client-visible state")
 
-    def _move_to(self, destination: Position, tolerance: int, transitions: list[ActionTransition], owner: str, timeout: float) -> dict[str, Any]:
+    def _move_to(
+        self,
+        destination: Position,
+        tolerance: int,
+        transitions: list[ActionTransition],
+        owner: str,
+        timeout: float,
+    ) -> dict[str, Any]:
         started = self.clock()
         initial = self._read(owner)
-        player = initial["player"]
-        current = Position.from_value(player)
-        distance = current.distance_to(destination)
+        current = Position.from_value(initial["player"])
+        direct_distance = current.distance_to(destination)
         baseline_map_generation = initial.get("map_generation")
-        if distance <= tolerance:
+        if direct_distance <= tolerance:
             self._transition(transitions, "move_to", "completed", "already_at_destination", view=initial)
-            return {"ok": True, "reason": "already_at_destination", "completed": True, "evidence": "client_visible_position", "position": current.as_dict()}
-        if distance > self.max_move_distance:
-            raise ActionError("out_of_range", "destination exceeds one normal client movement segment")
-        move_speed = player.get("move_speed", 100)
-        if isinstance(move_speed, bool) or not isinstance(move_speed, (int, float)) or move_speed <= 0:
-            move_speed = 100
-        pixels_per_second = CLIENT_RUN_MOTION_SPEED * float(move_speed) / 100.0
-        facing = rotation_to_degrees(current.x, current.y, destination.x, destination.y)
-        rotation = rotation_degrees_to_wire(facing)
-        unit_x = (destination.x - current.x) / distance
-        unit_y = (destination.y - current.y) / distance
+            return {
+                "ok": True,
+                "reason": "already_at_destination",
+                "completed": True,
+                "evidence": "client_visible_position",
+                "position": current.as_dict(),
+            }
+        if direct_distance > self.max_move_distance:
+            raise ActionError("out_of_range", "destination exceeds one bounded movement route")
+        try:
+            navigation_map = self.navigation.resolve_map(initial)
+        except NavigationError as error:
+            raise ActionError(error.code, str(error)) from None
 
-        def send_motion_state(actual: Position, view: Mapping[str, Any]) -> dict[str, Any]:
-            remaining = actual.distance_to(destination)
-            lead = min(CLIENT_MOVE_PACKET_LEAD, remaining)
-            packet_x = round(actual.x + unit_x * lead)
-            packet_y = round(actual.y + unit_y * lead)
-            self._send(
-                "move_state",
-                [packet_x, packet_y, actual.x, actual.y, rotation],
-                view,
-                transitions,
-                owner,
-            )
-            observed = self._read(owner)
-            if observed.get("map_generation") != baseline_map_generation:
-                raise ActionError("map_changed", "client-visible map changed during movement")
-            return observed
-
-        self._send(
-            "move_state",
-            [current.x, current.y, current.x, current.y, rotation],
-            initial,
-            transitions,
-            owner,
-        )
-        current_view = self._read(owner)
-        if current_view.get("map_generation") != baseline_map_generation:
-            raise ActionError("map_changed", "client-visible map changed during movement")
-        while current.distance_to(destination) > tolerance:
+        current_view = initial
+        replans = 0
+        route_ids: list[str] = []
+        searched_cells = 0
+        while True:
             self._check_cancelled(owner)
             remaining_time = timeout - (self.clock() - started)
             if remaining_time <= 0:
                 raise ActionError("timeout", "movement did not reach its destination")
-            remaining_distance = current.distance_to(destination)
-            tick = min(
-                CLIENT_MOVE_NOTIFY_SECONDS,
-                remaining_time,
-                remaining_distance / pixels_per_second,
+            current = Position.from_value(current_view["player"])
+            if current.distance_to(destination) <= tolerance:
+                break
+            try:
+                route = navigation_map.plan(
+                    NavigationPosition(current.x, current.y, current.z),
+                    NavigationPosition(destination.x, destination.y, destination.z),
+                    RouteBounds(
+                        max_route_distance=self.max_move_distance,
+                        max_planning_seconds=min(0.5, remaining_time),
+                    ),
+                    clearance=DEFAULT_CLEARANCE,
+                    cancelled=lambda: self._is_cancelled(owner),
+                    clock=self.clock,
+                )
+            except NavigationError as error:
+                raise ActionError(error.code, str(error)) from None
+            route_ids.append(route.route_id)
+            searched_cells += route.searched_cells
+            self._transition(
+                transitions,
+                "move_to",
+                "planned",
+                "collision_safe_route",
+                view=current_view,
+                details={
+                    "route_id": route.route_id,
+                    "waypoint_count": len(route.waypoints),
+                    "direct_distance": route.direct_distance,
+                    "planned_distance": route.planned_distance,
+                    "searched_cells": route.searched_cells,
+                    "navigation_fingerprint": route.navigation_fingerprint[:16],
+                    "navigation_generation": route.navigation_generation[:16],
+                    "replan": replans,
+                },
             )
-            self.sleeper(tick)
-            travel = min(remaining_distance, pixels_per_second * tick)
-            current = Position(
-                round(current.x + unit_x * travel),
-                round(current.y + unit_y * travel),
-                current.z,
-            )
-            if travel >= remaining_distance - 0.5:
-                current = destination
-            current_view = send_motion_state(current, current_view)
+            deviation = False
+            for waypoint_index, raw_waypoint in enumerate(route.waypoints):
+                if current_view.get("map_generation") != baseline_map_generation:
+                    raise ActionError("map_changed", "client-visible map changed during movement")
+                if navigation_map.generation != route.navigation_generation:
+                    raise ActionError("route_invalidated", "navigation generation changed during movement")
+                waypoint = Position(raw_waypoint.x, raw_waypoint.y, raw_waypoint.z)
+                final_waypoint = waypoint_index == len(route.waypoints) - 1
+                waypoint_tolerance = tolerance if final_waypoint else ROUTE_WAYPOINT_TOLERANCE
+                remaining_time = timeout - (self.clock() - started)
+                if remaining_time <= 0:
+                    raise ActionError("timeout", "movement did not reach its destination")
+                current_view, reached = self._walk_route_segment(
+                    navigation_map,
+                    waypoint,
+                    waypoint_tolerance,
+                    current_view,
+                    baseline_map_generation,
+                    transitions,
+                    owner,
+                    remaining_time,
+                )
+                if not reached:
+                    deviation = True
+                    break
+            if not deviation and Position.from_value(current_view["player"]).distance_to(destination) <= tolerance:
+                break
+            replans += 1
+            if replans > MAX_ROUTE_REPLANS:
+                raise ActionError("movement_stalled", "client-visible movement did not follow the bounded route")
 
         self._send("stop", [], current_view, transitions, owner)
         final_view = self._read(owner)
+        if final_view.get("map_generation") != baseline_map_generation:
+            raise ActionError("map_changed", "client-visible map changed while stopping")
         position = Position.from_value(final_view["player"])
+        if position.distance_to(destination) > tolerance:
+            raise ActionError("movement_stalled", "final client-visible position is outside destination tolerance")
+        if not navigation_map.is_walkable(
+            NavigationPosition(position.x, position.y, position.z),
+            DEFAULT_CLEARANCE,
+        ):
+            raise ActionError("route_invalidated", "final client-visible position is not collision-safe")
         return {
             "ok": True,
             "reason": "completed",
             "completed": True,
-            "evidence": "client_motion_stream",
+            "evidence": "client_visible_collision_safe_position",
             "position": position.as_dict(),
             "view_revision": _revision(final_view),
+            "route_ids": route_ids,
+            "replans": replans,
+            "searched_cells": searched_cells,
+            "navigation_fingerprint": navigation_map.fingerprint[:16],
+            "navigation_generation": navigation_map.generation[:16],
         }
+
+    def _walk_route_segment(
+        self,
+        navigation_map: Any,
+        waypoint: Position,
+        tolerance: int,
+        initial_view: Mapping[str, Any],
+        baseline_map_generation: Any,
+        transitions: list[ActionTransition],
+        owner: str,
+        timeout: float,
+    ) -> tuple[dict[str, Any], bool]:
+        started = self.clock()
+        current_view = dict(initial_view)
+        current = Position.from_value(current_view["player"])
+        distance = current.distance_to(waypoint)
+        if distance <= tolerance:
+            return current_view, True
+        start_position = NavigationPosition(current.x, current.y, current.z)
+        end_position = NavigationPosition(waypoint.x, waypoint.y, waypoint.z)
+        if not navigation_map.line_is_walkable(start_position, end_position, DEFAULT_CLEARANCE):
+            raise ActionError("route_invalidated", "planned route segment is no longer collision-safe")
+        move_speed = current_view["player"].get("move_speed", 100)
+        if isinstance(move_speed, bool) or not isinstance(move_speed, (int, float)) or move_speed <= 0:
+            move_speed = 100
+        pixels_per_second = CLIENT_RUN_MOTION_SPEED * float(move_speed) / 100.0
+        previous_remaining = distance
+        stalled_ticks = 0
+        while current.distance_to(waypoint) > tolerance:
+            self._check_cancelled(owner)
+            remaining_time = timeout - (self.clock() - started)
+            if remaining_time <= 0:
+                return current_view, False
+            distance = current.distance_to(waypoint)
+            unit_x = (waypoint.x - current.x) / distance
+            unit_y = (waypoint.y - current.y) / distance
+            tick = min(CLIENT_MOVE_NOTIFY_SECONDS, remaining_time, distance / pixels_per_second)
+            self.sleeper(tick)
+            travel = min(distance, pixels_per_second * tick)
+            modeled = Position(
+                round(current.x + unit_x * travel),
+                round(current.y + unit_y * travel),
+                current.z,
+            )
+            if travel >= distance - 0.5:
+                modeled = waypoint
+            modeled_navigation = NavigationPosition(modeled.x, modeled.y, modeled.z)
+            if not navigation_map.is_walkable(modeled_navigation, DEFAULT_CLEARANCE):
+                raise ActionError("route_invalidated", "modeled movement position is not collision-safe")
+            modeled_remaining = modeled.distance_to(waypoint)
+            lead = min(CLIENT_MOVE_PACKET_LEAD, modeled_remaining)
+            if modeled_remaining:
+                lead_x = (waypoint.x - modeled.x) / modeled_remaining
+                lead_y = (waypoint.y - modeled.y) / modeled_remaining
+                packet = Position(
+                    round(modeled.x + lead_x * lead),
+                    round(modeled.y + lead_y * lead),
+                    modeled.z,
+                )
+            else:
+                packet = modeled
+            packet_navigation = NavigationPosition(packet.x, packet.y, packet.z)
+            if not navigation_map.line_is_walkable(modeled_navigation, packet_navigation, DEFAULT_CLEARANCE):
+                raise ActionError("route_invalidated", "movement packet lead is not collision-safe")
+            facing = rotation_to_degrees(current.x, current.y, waypoint.x, waypoint.y)
+            self._send(
+                "move_state",
+                [packet.x, packet.y, modeled.x, modeled.y, rotation_degrees_to_wire(facing)],
+                current_view,
+                transitions,
+                owner,
+            )
+            observed_view = self._read(owner)
+            if observed_view.get("map_generation") != baseline_map_generation:
+                raise ActionError("map_changed", "client-visible map changed during movement")
+            observed = Position.from_value(observed_view["player"])
+            if not navigation_map.is_walkable(
+                NavigationPosition(observed.x, observed.y, observed.z),
+                DEFAULT_CLEARANCE,
+            ):
+                raise ActionError("route_invalidated", "client-visible position left collision-safe space")
+            if observed.distance_to(modeled) > MAX_ROUTE_DEVIATION:
+                return observed_view, False
+            remaining = observed.distance_to(waypoint)
+            if remaining >= previous_remaining - 1:
+                stalled_ticks += 1
+            else:
+                stalled_ticks = 0
+            if stalled_ticks >= 3:
+                return observed_view, False
+            previous_remaining = remaining
+            current = observed
+            current_view = observed_view
+        return current_view, True
 
     def _stop(self, transitions: list[ActionTransition], owner: str, timeout: float) -> dict[str, Any]:
         initial = self._read(owner)
@@ -960,8 +1165,8 @@ class SemanticActionLayer:
         view = self._read(owner)
         current = self.ground_items.resolve(handle, view)
         player_name = str(view["player"].get("name", ""))
-        if ownership_only and current.owner and current.owner != player_name:
-            raise ActionError("ownership_blocked", "ground item is owned by another visible character")
+        if ownership_only and not ground_item_ownership_allows_pickup(current, player_name):
+            raise ActionError("ownership_blocked", "ground item is not owned by this character")
         player_position = Position.from_value(view["player"])
         distance = player_position.distance_to(current.position)
         if distance > max_detour_distance and distance > self.max_attack_range:
@@ -976,13 +1181,14 @@ class SemanticActionLayer:
             )
             view = self._read(owner)
             current = self.ground_items.resolve(handle, view)
-            if ownership_only and current.owner and current.owner != player_name:
+            if ownership_only and not ground_item_ownership_allows_pickup(current, player_name):
                 raise ActionError("ownership_blocked", "ground item ownership changed during pickup approach")
             player_position = Position.from_value(view["player"])
             distance = player_position.distance_to(current.position)
             if distance > self.max_attack_range:
                 raise ActionError("outside_area", "pickup target remains outside legal pickup range", distance=int(distance))
         baseline = _inventory_counts(view)
+        baseline_gold = view["player"].get("gold")
         baseline_map_generation = view.get("map_generation")
         self._send("pickup", [current.vid], view, transitions, owner)
 
@@ -992,13 +1198,26 @@ class SemanticActionLayer:
             items = self.ground_items.update(view_after)
             disappeared = current.vid not in items
             counts = _inventory_counts(view_after)
-            increased = counts[current.vnum] > baseline[current.vnum]
-            if disappeared and increased:
-                return True, "ground_item_and_inventory", {"item": current.as_dict(), "inventory": counts}
-            if increased:
-                return True, "inventory_update", {"item": current.as_dict(), "inventory": counts}
-            if disappeared:
-                return True, "ground_item_disappeared", {"item": current.as_dict(), "inventory": counts}
+            inventory_increased = counts[current.vnum] > baseline[current.vnum]
+            current_gold = view_after["player"].get("gold")
+            gold_increased = (
+                isinstance(baseline_gold, int)
+                and not isinstance(baseline_gold, bool)
+                and isinstance(current_gold, int)
+                and not isinstance(current_gold, bool)
+                and current_gold > baseline_gold
+            )
+            details = {
+                "item": current.as_dict(),
+                "inventory": counts,
+                "ground_item_disappeared": disappeared,
+                "inventory_increased": inventory_increased,
+                "yang_increased": gold_increased,
+            }
+            if disappeared and inventory_increased:
+                return True, "ground_item_and_inventory", details
+            if disappeared and gold_increased:
+                return True, "ground_item_and_yang", details
             return False, "waiting_for_pickup_state", {}
 
         try:
@@ -1011,7 +1230,11 @@ class SemanticActionLayer:
             )
         except ActionError as error:
             if error.code == "timeout":
-                raise ActionError("inventory_update_timeout", "pickup produced no client-visible inventory or ground-item change", item=current.as_dict()) from error
+                raise ActionError(
+                    "inventory_update_timeout",
+                    "pickup requires ground-item disappearance plus inventory or Yang increase",
+                    item=current.as_dict(),
+                ) from error
             raise
         return {"ok": True, "reason": "completed", "completed": True, "evidence": evidence, **data, "view_revision": _revision(view_after)}
 

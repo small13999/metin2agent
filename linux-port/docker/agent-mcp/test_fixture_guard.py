@@ -90,6 +90,16 @@ class FixtureGuardCredentialsTests(unittest.TestCase):
             {"player": {"empire": 3, "x": 957300, "y": 255200}}
         )
 
+    def test_world_assertion_accepts_private_pickup_area(self):
+        fixture_guard.assert_fixture_world(
+            {"player": {"empire": 3, "x": 952500, "y": 252500}}
+        )
+    def test_world_assertion_accepts_private_movement_area(self):
+        fixture_guard.assert_fixture_world(
+            {"player": {"empire": 3, "x": 955400, "y": 253000}}
+        )
+
+
     def test_world_assertion_rejects_red_character_on_jinno_map(self):
         with self.assertRaises(fixture_guard.FixtureGuardError) as raised:
             fixture_guard.assert_fixture_world(
@@ -254,8 +264,14 @@ class FixtureGuardSqlTests(unittest.TestCase):
         self.assertIn(", 3);", player_sql)
         self.assertNotIn("DELETE FROM account", account_sql)
 
+    def test_build_fixture_sql_provisions_movement_bot_at_observed_bank(self):
+        _, player_sql = fixture_guard.build_fixture_sql(CREDENTIALS, profile="movement")
+        bot_sql, observer_sql = player_sql.split("-- fixture character ComboObserver")
+        self.assertIn(", 0, 0, 0, 955400, 253000, 0, 41, 955400, 253000, 41,", bot_sql)
+        self.assertIn(", 0, 0, 0, 957300, 255200, 0, 41, 957300, 255200, 41,", observer_sql)
+
     def test_build_fixture_sql_can_provision_mounted_bot_only(self):
-        _, player_sql = fixture_guard.build_fixture_sql(CREDENTIALS, mounted_bot=True)
+        _, player_sql = fixture_guard.build_fixture_sql(CREDENTIALS, profile="mounted")
         bot_sql, observer_sql = player_sql.split("-- fixture character ComboObserver")
         self.assertIn(", 2120, 940, 950, 1360, 680, 35, 0, 6, 4, 3, 3, 0, 0, 102,", bot_sql)
         self.assertIn(", 30, 1, 50, UNIX_TIMESTAMP() + 259200, 200, NOW());", bot_sql)
@@ -265,6 +281,24 @@ class FixtureGuardSqlTests(unittest.TestCase):
         self.assertNotIn("'INVENTORY', 2, 1, 50053", observer_sql)
         self.assertIn(", 760, 260, 800, 0, 0, 1, 0, 6, 4, 3, 3,", observer_sql)
         self.assertIn(", 0, 0, 0, 0, 0, NOW());", observer_sql)
+    def test_build_fixture_sql_provisions_pickup_bot_with_local_drop_bonuses(self):
+        account_sql, player_sql = fixture_guard.build_fixture_sql(CREDENTIALS, profile="pickup")
+        bot_sql, observer_sql = player_sql.split("-- fixture character ComboObserver")
+        self.assertIn(", 0, 0, 0, 952500, 252500, 0, 41, 952500, 252500, 41,", bot_sql)
+        self.assertIn(
+            ", 1120, 440, 800, 360, 180, 10, 0, 15, 10, 9, 9, 0, 0, 0,",
+            bot_sql,
+        )
+        self.assertIn("'EQUIPMENT', 4, 1, 10", bot_sql)
+        self.assertIn("'INVENTORY', 0, 50, 27001", bot_sql)
+        self.assertIn("'INVENTORY', 1, 50, 27004", bot_sql)
+        self.assertIn("'EQUIPMENT', 7, 1, 70043", bot_sql)
+        bot_account_sql, observer_account_sql = account_sql.split("-- fixture account comboobserver")
+        self.assertIn("DATE_ADD(NOW(), INTERVAL 1 DAY)", bot_account_sql)
+        self.assertNotIn("DATE_ADD(NOW(), INTERVAL 1 DAY)", observer_account_sql)
+        self.assertNotIn("'INVENTORY', 2, 1, 50053", bot_sql)
+        self.assertIn(", 760, 260, 800, 0, 0, 1, 0, 6, 4, 3, 3,", observer_sql)
+
 
     def test_provision_fixture_sends_sql_only_on_stdin(self):
         calls = []
@@ -275,7 +309,7 @@ class FixtureGuardSqlTests(unittest.TestCase):
 
         result = fixture_guard.provision_fixture(
             CREDENTIALS,
-            mounted_bot=True,
+            profile="mounted",
             runtime="podman",
             runner=runner,
             which=lambda name: f"/usr/bin/{name}",

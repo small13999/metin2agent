@@ -179,6 +179,67 @@ class LiveSessionIsolationTests(unittest.TestCase):
         self.assertTrue(any(command[1:3] == ["rm", "-f"] for command in harness.commands))
         self.assertEqual(session.shutdown(), shutdown)
 
+    def test_trace_bundle_exports_run_slice_and_reports_exhausted_server_lane(self):
+        destination = Path(self.temp.name) / "bundle"
+        server_payload = b'{"schema_version":1,"event":"packet"}\n'
+
+        def runner(command, **_kwargs):
+            if command[1] == "run":
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / "client.jsonl").write_text(
+                    '{"schema_version":1,"event":"intent"}\n',
+                    encoding="utf-8",
+                )
+            elif command[1] == "cp":
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / "server-full.jsonl").write_bytes(server_payload)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        result = live_combo_runner.export_trace_bundle(
+            self.resources(),
+            client_trace_name="client.jsonl",
+            server_start_bytes=len(server_payload),
+            output_dir=destination,
+            runner=runner,
+        )
+
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(result["blockers"], ["server_trace_did_not_advance"])
+        self.assertEqual((destination / "server-run.jsonl").read_bytes(), b"")
+        self.assertFalse((destination / "server-full.jsonl").exists())
+
+    def test_trace_bundle_blocks_when_server_lane_was_reset(self):
+        destination = Path(self.temp.name) / "reset-bundle"
+        server_payload = b'{"schema_version":1,"event":"packet"}\n'
+
+        def runner(command, **_kwargs):
+            if command[1] == "run":
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / "client.jsonl").write_text(
+                    '{"schema_version":1,"event":"intent"}\n',
+                    encoding="utf-8",
+                )
+            elif command[1] == "cp":
+                destination.mkdir(parents=True, exist_ok=True)
+                (destination / "server-full.jsonl").write_bytes(server_payload)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        result = live_combo_runner.export_trace_bundle(
+            self.resources(),
+            client_trace_name="client.jsonl",
+            server_start_bytes=len(server_payload) + 1,
+            output_dir=destination,
+            runner=runner,
+        )
+
+        self.assertEqual(result["status"], "blocked")
+        self.assertEqual(
+            result["blockers"],
+            ["server_trace_truncated_or_reset"],
+        )
+        self.assertEqual((destination / "server-run.jsonl").read_bytes(), b"")
+        self.assertFalse((destination / "server-full.jsonl").exists())
+
     def test_validation_runner_rejects_lifecycle_calls_without_emitting_rpc(self):
         session = live_combo_runner.LiveSession("run-id", self.resources())
         session._exchange = mock.Mock()
@@ -236,10 +297,167 @@ class LiveSessionIsolationTests(unittest.TestCase):
 
 
 class ScenarioSafetyTests(unittest.TestCase):
+    def test_level_appropriate_targets_use_authoritative_low_level_races(self):
+        state = {
+            "player": {"level": 10},
+            "entities": [
+                {"kind": "monster", "vid": 1, "race": 101, "level": 1, "distance": 500},
+                {"kind": "monster", "vid": 2, "race": 102, "level": 3, "distance": 600},
+                {"kind": "monster", "vid": 3, "race": 171, "level": 1, "distance": 700},
+                {"kind": "monster", "vid": 4, "race": 172, "level": 3, "distance": 800},
+                {"kind": "monster", "vid": 5, "race": 106, "level": 13, "distance": 400},
+                {"kind": "monster", "vid": 6, "race": 101, "level": 1, "distance": 7001},
+            ],
+        }
+
+        targets = live_combo_runner._level_appropriate_targets(state)
+
+        self.assertEqual([target["vid"] for target in targets], [1, 3, 2, 4])
+
+    def test_level_appropriate_config_accepts_distant_visible_packs(self):
+        config = live_combo_runner.autohunt_config(
+            {"player": {"x": 1000, "y": 1000, "level": 10}},
+            [{"vid": 1, "race": 101, "level": 1, "distance": 2699}],
+            duration=30,
+            kills=1,
+            loot=True,
+            allowed_races=[101],
+            level_appropriate=True,
+        )
+
+        self.assertEqual(config["target"]["max_target_distance"], 7000)
+        self.assertEqual(config["area"]["radius"], 7000)
+
+
+    def test_pack_probe_rejects_new_ownerless_yang_left_on_ground(self):
+        before = {
+            "player": {"name": "Fixture", "gold": 100},
+            "inventory": [],
+            "ground_items": [],
+        }
+        after = {
+            "player": {"name": "Fixture", "gold": 100},
+            "inventory": [],
+            "ground_items": [
+                {
+                    "vid": 88,
+                    "vnum": 1,
+                    "count": 2,
+                    "x": 1000,
+                    "y": 1000,
+                    "z": 0,
+                    "owner": "",
+                    "generation": 1,
+                    "first_seen_revision": 10,
+                    "view_revision": 10,
+                }
+            ],
+        }
+        status = {
+            "final_state": "completed",
+            "pack_targets_remaining": 0,
+            "pickup_attempts": 0,
+            "pickup_successes": 0,
+        }
+
+        with self.assertRaisesRegex(
+            live_combo_runner.RequestFailed,
+            "left newly published owned loot",
+        ):
+            live_combo_runner._assert_pack_pickup_outcome(status, before, after)
+
+    @mock.patch.object(live_combo_runner, "wait_for_pack_job")
+    def test_pickup_probe_keeps_one_session_and_advances_pack_to_pack(self, wait_job):
+        def state(x, gold):
+            return {
+                "player": {
+                    "name": "Fixture",
+                    "x": x,
+                    "y": 1000,
+                    "z": 0,
+                    "level": 10,
+                    "gold": gold,
+                },
+                "entities": [
+                    {
+                        "kind": "monster",
+                        "vid": x,
+                        "race": 101,
+                        "level": 1,
+                        "distance": 500,
+                        "dead": False,
+                    }
+                ],
+                "inventory": [],
+                "ground_items": [],
+            }
+
+        session = mock.Mock()
+        session.request.side_effect = [
+            state(1000, 100),
+            {"job_id": "pack-1"},
+            state(1400, 100),
+            state(1400, 100),
+            {"job_id": "pack-2"},
+            state(1800, 102),
+            state(1800, 102),
+        ]
+        completed = {
+            "active": False,
+            "final_state": "completed",
+            "stop_reason": "completed",
+            "kills": 1,
+            "pack_targets_remaining": 0,
+            "pickup_attempts": 0,
+            "pickup_successes": 0,
+            "action_trace": [],
+        }
+        picked = {
+            **completed,
+            "pickup_attempts": 1,
+            "pickup_successes": 1,
+            "action_trace": [
+                {
+                    "action": "pickup",
+                    "result": {
+                        "ok": True,
+                        "evidence": "ground_item_and_yang",
+                    },
+                }
+            ],
+        }
+        wait_job.side_effect = [(completed, []), (picked, [])]
+
+        result = live_combo_runner.run_pickup_scenario(
+            session,
+            "Fixture",
+            max_kills=2,
+            duration=30,
+        )
+
+        self.assertEqual(result["mode"], "persistent_pack_probe")
+        self.assertEqual(result["kills"], 2)
+        self.assertEqual(result["pickup_successes"], 1)
+        self.assertEqual(
+            [pack["outcome"] for pack in result["packs"]],
+            ["no_drop", "picked"],
+        )
+        starts = [
+            call.args[1]["config"]
+            for call in session.request.call_args_list
+            if call.args[0] == "metin_autohunt_start"
+        ]
+        self.assertEqual(
+            [config["area"]["center"]["x"] for config in starts],
+            [1000, 1400],
+        )
+        self.assertTrue(
+            all(not config["finish"]["return_to_anchor"] for config in starts)
+        )
     def test_autohunt_fails_cleanly_when_no_monster_is_inside_area(self):
         with self.assertRaisesRegex(
             live_combo_runner.RequestFailed,
-            "no monsters are within the configured AutoHunt radius",
+            "no deterministic low-level target is within 7000 units",
         ):
             live_combo_runner.run_autohunt_scenario(
                 mock.Mock(),

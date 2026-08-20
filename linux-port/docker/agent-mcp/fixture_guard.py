@@ -44,6 +44,11 @@ FIXTURE_Y = 255200
 FIXTURE_SPAWN_RADIUS = 5000
 FIXTURE_LEVEL = 1
 MOUNTED_FIXTURE_LEVEL = 35
+PICKUP_FIXTURE_LEVEL = 10
+PICKUP_FIXTURE_X = 952500
+PICKUP_FIXTURE_Y = 252500
+MOVEMENT_FIXTURE_X = 955400
+MOVEMENT_FIXTURE_Y = 253000
 MOUNTED_FIXTURE_HORSE_LEVEL = 30
 MOUNTED_FIXTURE_HORSE_HP = 50
 MOUNTED_FIXTURE_HORSE_STAMINA = 200
@@ -179,7 +184,7 @@ def assert_fixture_identity(credentials: FixtureCredentials, *, login: str | Non
         )
 
 def assert_fixture_world(view: Mapping[str, Any]) -> None:
-    """Fail closed unless the selected fixture is at the normal Jinno spawn."""
+    """Fail closed unless the selected fixture is in an approved Jinno test area."""
     player = view.get("player")
     if not isinstance(player, Mapping):
         raise FixtureGuardError("fixture_world_unavailable: client PlayerView has no player")
@@ -192,9 +197,15 @@ def assert_fixture_world(view: Mapping[str, Any]) -> None:
     y = player.get("y")
     if isinstance(x, bool) or not isinstance(x, int) or isinstance(y, bool) or not isinstance(y, int):
         raise FixtureGuardError("fixture_world_unavailable: client PlayerView has no position")
-    if (x - FIXTURE_X) ** 2 + (y - FIXTURE_Y) ** 2 > FIXTURE_SPAWN_RADIUS**2:
+    allowed_centers = (
+        (FIXTURE_X, FIXTURE_Y, FIXTURE_SPAWN_RADIUS),
+        (PICKUP_FIXTURE_X, PICKUP_FIXTURE_Y, 1200),
+        (MOVEMENT_FIXTURE_X, MOVEMENT_FIXTURE_Y, 1200),
+    )
+    if not any((x - center_x) ** 2 + (y - center_y) ** 2 <= radius**2
+               for center_x, center_y, radius in allowed_centers):
         raise FixtureGuardError(
-            f"not_jinno_spawn: position ({x}, {y}) is outside the Jinno creation area"
+            f"not_jinno_spawn: position ({x}, {y}) is outside the approved Jinno fixture areas"
         )
 
 
@@ -390,13 +401,15 @@ def classify_preemption(
 def build_fixture_sql(
     credentials: FixtureCredentials,
     *,
-    mounted_bot: bool = False,
+    profile: str = "foot",
 ) -> tuple[str, str]:
     """SQL that (re)creates the two dedicated fixture accounts/characters.
 
     Returns (account_sql, player_sql); the game keeps ``account`` and
     ``player`` in separate databases.
     """
+    if profile not in {"foot", "mounted", "movement", "pickup"}:
+        raise FixtureGuardError(f"unsupported fixture profile: {profile}")
     account_statements: list[str] = []
     player_statements: list[str] = []
 
@@ -407,19 +420,27 @@ def build_fixture_sql(
         (credentials.bot_login, credentials.bot_password, credentials.bot_character),
         (credentials.observer_login, credentials.observer_password, credentials.observer_character),
     ):
+        bot_profile = profile if login == credentials.bot_login else "foot"
+        item_premium_expire = (
+            "DATE_ADD(NOW(), INTERVAL 1 DAY)"
+            if bot_profile == "pickup"
+            else "'2000-01-01 00:00:00'"
+        )
         account_statements.append(
             f"-- fixture account {esc(login)}\n"
-            f"INSERT INTO account (login, password, social_id, email, create_time, is_testor, status, securitycode, empire, name_checked, last_play)\n"
-            f"VALUES ('{esc(login)}', PASSWORD('{esc(password)}'), '0000000', '', NOW(), 1, 'OK', '', {FIXTURE_EMPIRE}, 1, NOW())\n"
-            f"ON DUPLICATE KEY UPDATE password=VALUES(password), status='OK', empire={FIXTURE_EMPIRE}, name_checked=1, last_play=NOW();\n"
+            f"INSERT INTO account (login, password, social_id, email, create_time, is_testor, status, securitycode, empire, name_checked, gold_expire, last_play)\n"
+            f"VALUES ('{esc(login)}', PASSWORD('{esc(password)}'), '0000000', '', NOW(), 1, 'OK', '', {FIXTURE_EMPIRE}, 1, {item_premium_expire}, NOW())\n"
+            f"ON DUPLICATE KEY UPDATE password=VALUES(password), status='OK', empire={FIXTURE_EMPIRE}, name_checked=1, gold_expire=VALUES(gold_expire), last_play=NOW();\n"
         )
-        is_mounted_profile = mounted_bot and login == credentials.bot_login
-        if is_mounted_profile:
-            # Deterministic, naturally attainable level-35 warrior state:
-            # 34 level gains at their midpoint (40 HP / 20 SP), starter
-            # attributes, and all 102 earned stat points left unspent. Keeping
-            # starter damage makes the mounted cadence observable on map-one
-            # monsters without manufacturing an extreme combat profile.
+        if bot_profile == "pickup":
+            spawn_x, spawn_y = PICKUP_FIXTURE_X, PICKUP_FIXTURE_Y
+        elif bot_profile == "movement":
+            spawn_x, spawn_y = MOVEMENT_FIXTURE_X, MOVEMENT_FIXTURE_Y
+        else:
+            spawn_x, spawn_y = FIXTURE_X, FIXTURE_Y
+        if bot_profile == "mounted":
+            # Naturally attainable level-35 state: midpoint level gains and all
+            # earned stat points left unspent.
             hp, mp, stamina = 2120, 940, 950
             random_hp, random_sp = 1360, 680
             level, st, ht, dx, iq, stat_points = MOUNTED_FIXTURE_LEVEL, 6, 4, 3, 3, 102
@@ -429,6 +450,15 @@ def build_fixture_sql(
             horse_stamina = MOUNTED_FIXTURE_HORSE_STAMINA
             horse_hp_droptime = "UNIX_TIMESTAMP() + 259200"
             skill_blob = "INSERT(REPEAT(CHAR(0), 1530), 788, 1, CHAR(10))"
+        elif bot_profile == "pickup":
+            # Naturally attainable level-10 foot warrior: midpoint HP/SP gains
+            # and exactly 27 earned stat points distributed across base stats.
+            hp, mp, stamina = 1120, 440, 800
+            random_hp, random_sp = 360, 180
+            level, st, ht, dx, iq, stat_points = PICKUP_FIXTURE_LEVEL, 15, 10, 9, 9, 0
+            horse_level = horse_riding = horse_hp = horse_stamina = 0
+            horse_hp_droptime = "0"
+            skill_blob = "REPEAT(CHAR(0), 1530)"
         else:
             hp, mp, stamina = 760, 260, 800
             random_hp = random_sp = 0
@@ -445,14 +475,18 @@ def build_fixture_sql(
             f"DELETE FROM player_index WHERE id=@aid_{esc(login)} OR pid1=@old_pid_{esc(login)} OR pid2=@old_pid_{esc(login)} OR pid3=@old_pid_{esc(login)} OR pid4=@old_pid_{esc(login)};\n"
             f"DELETE FROM player WHERE id=@old_pid_{esc(login)} OR (account_id=@aid_{esc(login)} AND name='{esc(character)}');\n"
             f"INSERT INTO player (account_id, name, job, voice, dir, x, y, z, map_index, exit_x, exit_y, exit_map_index, hp, mp, stamina, random_hp, random_sp, level, level_step, st, ht, dx, iq, exp, gold, stat_point, skill_point, skill_group, skill_level, alignment, horse_level, horse_riding, horse_hp, horse_hp_droptime, horse_stamina, last_play)\n"
-            f"VALUES (@aid_{esc(login)}, '{esc(character)}', 0, 0, 0, {FIXTURE_X}, {FIXTURE_Y}, 0, {FIXTURE_MAP_INDEX}, {FIXTURE_X}, {FIXTURE_Y}, {FIXTURE_MAP_INDEX}, {hp}, {mp}, {stamina}, {random_hp}, {random_sp}, {level}, 0, {st}, {ht}, {dx}, {iq}, 0, 0, {stat_points}, 0, 0, {skill_blob}, 0, {horse_level}, {horse_riding}, {horse_hp}, {horse_hp_droptime}, {horse_stamina}, NOW());\n"
+            f"VALUES (@aid_{esc(login)}, '{esc(character)}', 0, 0, 0, {spawn_x}, {spawn_y}, 0, {FIXTURE_MAP_INDEX}, {spawn_x}, {spawn_y}, {FIXTURE_MAP_INDEX}, {hp}, {mp}, {stamina}, {random_hp}, {random_sp}, {level}, 0, {st}, {ht}, {dx}, {iq}, 0, 0, {stat_points}, 0, 0, {skill_blob}, 0, {horse_level}, {horse_riding}, {horse_hp}, {horse_hp_droptime}, {horse_stamina}, NOW());\n"
             f"SET @pid_{esc(login)} = LAST_INSERT_ID();\n"
             f"INSERT INTO player_index (id, pid1, empire) VALUES (@aid_{esc(login)}, @pid_{esc(login)}, {FIXTURE_EMPIRE});\n"
             f"INSERT INTO item (owner_id, window, pos, count, vnum) VALUES (@pid_{esc(login)}, 'EQUIPMENT', 4, 1, 10);\n"
             f"INSERT INTO item (owner_id, window, pos, count, vnum) VALUES (@pid_{esc(login)}, 'INVENTORY', 0, 50, 27001);\n"
             f"INSERT INTO item (owner_id, window, pos, count, vnum) VALUES (@pid_{esc(login)}, 'INVENTORY', 1, 50, 27004);\n"
         )
-        if is_mounted_profile:
+        if bot_profile == "pickup":
+            player_statements.append(
+                f"INSERT INTO item (owner_id, window, pos, count, vnum) VALUES (@pid_{esc(login)}, 'EQUIPMENT', 7, 1, 70043);\n"
+            )
+        if bot_profile == "mounted":
             player_statements.append(
                 f"INSERT INTO item (owner_id, window, pos, count, vnum) VALUES (@pid_{esc(login)}, 'INVENTORY', 2, 1, 50053);\n"
             )
@@ -462,7 +496,7 @@ def build_fixture_sql(
 def provision_fixture(
     credentials: FixtureCredentials,
     *,
-    mounted_bot: bool = False,
+    profile: str = "foot",
     runtime: str | None = None,
     database_container: str = "metin2-db",
     runner: Any = subprocess.run,
@@ -470,7 +504,7 @@ def provision_fixture(
 ) -> dict[str, Any]:
     """Reset only the dedicated fixture rows before an authenticated episode."""
     selected_runtime = resolve_container_runtime(runtime, which=which)
-    account_sql, player_sql = build_fixture_sql(credentials, mounted_bot=mounted_bot)
+    account_sql, player_sql = build_fixture_sql(credentials, profile=profile)
     command_base = [
         selected_runtime,
         "exec",
@@ -497,7 +531,7 @@ def provision_fixture(
         if result.returncode != 0:
             raise FixtureGuardError(f"{database} fixture provisioning failed")
     return {
-        "profile": "mounted" if mounted_bot else "foot",
+        "profile": profile,
         "databases": ["account", "player"],
     }
 

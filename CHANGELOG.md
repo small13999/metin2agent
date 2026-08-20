@@ -43,6 +43,9 @@ every version here.
   AutoHunt, pickup, revival, and soak claims are independent; current,
   historical, passed, and failed evidence cannot imply one another. No scenario
   is currently strict-benchmark eligible.
+- Capability schema v3 distinguishes `blocked`, `not_exercised`, `not_run`, and
+  `historical_observation`; packet movement/collision navigation and primitive
+  pickup/AutoHunt looting are independent scenarios.
 - Added `benchmark-v1` MCP mode. A runner preconfigures a mode-0600 fixture;
   credential/lifecycle tools are hidden from the playing model. `operator-v1`
   remains the default compatible tool surface.
@@ -56,11 +59,32 @@ every version here.
 ### Added
 
 - **The optional structured-agent profile now controls a real encrypted client-protocol session.** Its MCP surface exposes client-visible state and bounded movement, combat, pickup, item-use, revive, stop, and AutoHunt intentions. Mutations enter through the ordinary game packet handlers; the in-core bridge is read-only. Packet manifests and bounded, redacted client/server traces support conformance work without exposing the database or server-only world state.
+- **Collision-safe movement now uses an ignored exact-client navigation artifact.**
+  A public generator decodes the owned client map pack; bounded A* with
+  clearance, corner, smoothing, cancellation, budget, and generation checks is
+  shared by direct movement, combat follow, AutoHunt, pickup, and anchor return.
+  Missing or invalid private data fails closed.
+- The live pickup validator now keeps one authenticated client online across
+  spatial packs, samples surroundings/inventory/Yang/status between jobs, and
+  classifies each pack as no-drop, picked, or uncollected. `--trace-bundle`
+  exports run-scoped redacted lanes and detects an exhausted server trace
+  instead of comparing against stale history.
 
 ### Fixed
 
 - **Headless combat no longer loses the packet stream when the server emits a fly-effect packet.** The exact r40250 `CreateFly` layout is registered and size-checked, so combat observation continues after the effect.
 - **AutoHunt now walks into legal pickup range before sending a pickup packet.** The detour remains bounded, and the visible item and ownership are checked again after the approach instead of waiting for an inventory change from an out-of-range packet.
+- **Pickup now requires complete client-visible evidence.** Success requires
+  both ground-item disappearance and an inventory-count or Yang increase.
+  The isolated live runner provisions an attainable foot fixture, targets
+  bounded low-level Wild Dogs, and records separate primitive and AutoHunt
+  pickup counters.
+- **AutoHunt no longer misses a delayed Yang drop when an older item is already
+  visible.** Loot scanning now waits the full two-second publication window and
+  filters candidates to the killed target's bounded detour. Ownerless Yang
+  vnum `1` remains eligible, while ownerless normal items remain rejected.
+- **A kill limit no longer abandons the rest of the selected spatial pack.**
+  AutoHunt finishes current pack members, then stops before selecting another.
 - **Long-lived headless sessions now answer the server's first keepalive.** The initial Pong throttle timestamp used the clock's minimum value; subtracting it could overflow and suppress the first response, so the server closed an otherwise healthy session. The client now initializes the throttle to a safe elapsed time and emits the normal sequenced Pong packet.
 - **The agent profile now reaches the game service under Podman Compose.**
   The agent uses the game's explicit container DNS name, avoiding a

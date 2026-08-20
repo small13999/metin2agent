@@ -189,6 +189,7 @@ RUN set -eux; \
  COPY agent-client/m2_attack_crc_test.cpp /build/agent-client/m2_attack_crc_test.cpp
  COPY agent-client/m2_headless_client.cpp /build/agent-client/m2_headless_client.cpp
  COPY agent-client/m2_protocol_manifest.cpp /build/agent-client/m2_protocol_manifest.cpp
+COPY agent-client/m2_observer_packets.h /build/agent-client/m2_observer_packets.h
  COPY agent-client/m2_packet_stream.h /build/agent-client/m2_packet_stream.h
 COPY agent-client/m2_packet_stream_test.cpp /build/agent-client/m2_packet_stream_test.cpp
 RUN g++ -std=c++23 -O2 \

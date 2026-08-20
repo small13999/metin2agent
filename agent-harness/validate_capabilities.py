@@ -20,8 +20,8 @@ OBSERVATION_DIMENSIONS = (
     "exact_reference_client_comparison",
 )
 STATUSES = {
-    "not_implemented", "implemented", "passed", "failed", "not_run",
-    "unavailable", "not_applicable", "historical_observation",
+    "not_implemented", "implemented", "passed", "failed", "blocked",
+    "not_exercised", "not_run", "historical_observation",
 }
 STRICT_PASS = {
     "implementation": "implemented",
@@ -35,7 +35,10 @@ EVIDENCE_TYPES = {
     "exact_reference_comparison", "design_constraint",
 }
 EVIDENCE_SCOPES = {"current", "historical"}
-EVIDENCE_OUTCOMES = {"passed", "failed", "informational"}
+EVIDENCE_OUTCOMES = {
+    "passed", "failed", "blocked", "not_exercised", "not_run",
+    "historical_observation",
+}
 REQUIRED_SCENARIOS = {
     "unarmed_normal_melee",
     "warrior_one_hand_sword_combo",
@@ -47,6 +50,8 @@ REQUIRED_SCENARIOS = {
     "pickup",
     "revival",
     "session_soak",
+    "collision_safe_movement",
+    "autohunt_looting",
 }
 RETIRED_BROAD_SCENARIOS = {
     "unmounted_normal_melee", "mounted_normal_melee", "autohunt",
@@ -56,8 +61,8 @@ COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 
 def validate(ledger: Any, root: Path = ROOT) -> list[str]:
     errors: list[str] = []
-    if not isinstance(ledger, dict) or ledger.get("schema_version") != 2:
-        return ["ledger schema_version must be 2"]
+    if not isinstance(ledger, dict) or ledger.get("schema_version") != 3:
+        return ["ledger schema_version must be 3"]
     ledger_commit = str(ledger.get("source_commit", ""))
     if not COMMIT_RE.fullmatch(ledger_commit):
         errors.append("source_commit must be a full lowercase Git SHA")
@@ -161,6 +166,18 @@ def validate(ledger: Any, root: Path = ROOT) -> list[str]:
                 errors.append(f"{prefix}.{dimension} claims current failure without current failed evidence")
             elif status == "historical_observation" and not observed.get((dimension, "historical", "passed")):
                 errors.append(f"{prefix}.{dimension} claims historical observation without historical passing evidence")
+            elif status == "blocked" and not observed.get((dimension, "current", "blocked")):
+                errors.append(f"{prefix}.{dimension} claims a current block without current blocked evidence")
+            elif status == "not_exercised" and (
+                observed.get((dimension, "current", "passed"))
+                or observed.get((dimension, "current", "failed"))
+            ):
+                errors.append(f"{prefix}.{dimension} is not_exercised but has a current pass or failure")
+            elif status == "not_run" and any(
+                observed.get((dimension, "current", outcome))
+                for outcome in ("passed", "failed", "blocked", "not_exercised")
+            ):
+                errors.append(f"{prefix}.{dimension} is not_run but has current execution evidence")
         if domain.get("exact_reference_client_comparison", {}).get("status") == "passed" and not exact_evidence:
             errors.append(f"{prefix} claims exact comparison without exact-reference evidence")
         if domain.get("graphical_observer", {}).get("status") in {"passed", "failed", "historical_observation"} and not graphical_evidence:

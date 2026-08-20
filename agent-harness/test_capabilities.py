@@ -19,7 +19,7 @@ class CapabilityLedgerTests(unittest.TestCase):
         schema_path = Path(__file__).with_name("capabilities.schema.json")
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
         self.assertEqual(schema["$schema"], "https://json-schema.org/draft/2020-12/schema")
-        self.assertEqual(schema["properties"]["schema_version"]["const"], 2)
+        self.assertEqual(schema["properties"]["schema_version"]["const"], 3)
         required = schema["$defs"]["evidence"]["required"]
         self.assertIn("scope", required)
         self.assertIn("outcome", required)
@@ -131,11 +131,47 @@ class CapabilityLedgerTests(unittest.TestCase):
         for scenario in self.ledger["domains"].values():
             self.assertEqual(scenario["exact_reference_client_comparison"]["status"], "not_run")
 
-    def test_pickup_attempt_is_recorded_as_failed_not_passed(self):
+    def test_pickup_prerequisite_attempt_is_not_a_pickup_failure(self):
         pickup = self.ledger["domains"]["pickup"]
-        self.assertEqual(pickup["live_server_dispatch"]["status"], "failed")
-        self.assertEqual(pickup["graphical_observer"]["status"], "failed")
+        self.assertEqual(pickup["live_server_dispatch"]["status"], "passed")
+        self.assertEqual(pickup["graphical_observer"]["status"], "not_exercised")
+        prior = [
+            item for item in pickup["evidence"]
+            if item["scope"] == "historical" and item["outcome"] == "not_exercised"
+        ]
+        self.assertTrue(prior)
 
+    def test_collision_and_packet_movement_are_separate(self):
+        scenarios = self.ledger["domains"]
+        self.assertEqual(scenarios["movement_stop"]["scenario_id"], "movement_stop")
+        self.assertEqual(
+            scenarios["collision_safe_movement"]["scenario_id"],
+            "collision_safe_movement",
+        )
+
+    def test_primitive_and_autohunt_pickup_are_separate(self):
+        scenarios = self.ledger["domains"]
+        self.assertEqual(scenarios["pickup"]["scenario_id"], "pickup")
+        self.assertEqual(
+            scenarios["autohunt_looting"]["scenario_id"],
+            "autohunt_looting",
+        )
+
+    def test_missed_observer_action_is_not_a_failure(self):
+        ledger = copy.deepcopy(self.ledger)
+        scenario = ledger["domains"]["pickup"]
+        scenario["evidence"].append({
+            "path": "linux-port/LIVE-FINDINGS-20260819.md",
+            "type": "graphical_observation",
+            "dimensions": ["graphical_observer"],
+            "date": "2026-08-20",
+            "source_commit": ledger["source_commit"],
+            "tracked": True,
+            "scope": "current",
+            "outcome": "failed",
+        })
+        errors = validate_capabilities.validate(ledger)
+        self.assertTrue(any("not_exercised but has a current pass or failure" in error for error in errors))
 
 if __name__ == "__main__":
     unittest.main()

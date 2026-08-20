@@ -1,8 +1,8 @@
 {
-  "schema_version": 2,
-  "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
-  "generated_at": "2026-08-20T15:44:37Z",
-  "claim_policy": "Each scenario is independent. Strict eligibility requires implementation, passing unit tests, current live server dispatch, current successful graphical observation, and exact r40250 reference-client comparison; historical or failed evidence cannot imply another scenario or satisfy a current gate.",
+  "schema_version": 3,
+  "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+  "generated_at": "2026-08-20T17:25:00Z",
+  "claim_policy": "Each scenario and evidence outcome is independent. passed, failed, blocked, not_exercised, not_run, and historical_observation are distinct; prerequisites, absent items, or missed observer actions cannot imply another outcome. Strict eligibility requires implementation, passing unit tests, current live server dispatch, current successful graphical observation, and exact r40250 reference-client comparison.",
   "domains": {
     "authentication_world_entry": {
       "implementation": {
@@ -158,7 +158,7 @@
         "status": "passed"
       },
       "graphical_observer": {
-        "status": "failed"
+        "status": "passed"
       },
       "exact_reference_client_comparison": {
         "status": "not_run"
@@ -237,7 +237,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -249,15 +249,14 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
-          "outcome": "failed"
+          "outcome": "passed"
         }
       ],
       "known_limitations": [
-        "The operator saw continuous movement but also a direct collision-invalid route from about (357,500) to (339,483), through the bridge side and river-bank barriers normal players cannot cross.",
-        "Bounded packet movement does not provide obstacle-aware navigation.",
+        "This scenario proves packet movement cadence and stop behavior only; collision legality is tracked separately.",
         "Exact r40250 reference-client comparison was not run."
       ],
       "scenario_id": "movement_stop"
@@ -347,10 +346,10 @@
         "status": "passed"
       },
       "live_server_dispatch": {
-        "status": "failed"
+        "status": "passed"
       },
       "graphical_observer": {
-        "status": "failed"
+        "status": "not_exercised"
       },
       "exact_reference_client_comparison": {
         "status": "not_run"
@@ -358,6 +357,7 @@
       "strict_benchmark": {
         "eligible": false,
         "blockers": [
+          "current graphical primitive pickup validation is not yet exercised",
           "exact r40250 reference-client comparison is not complete"
         ]
       },
@@ -395,8 +395,8 @@
           "date": "2026-08-20",
           "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
           "tracked": true,
-          "scope": "current",
-          "outcome": "failed"
+          "scope": "historical",
+          "outcome": "not_exercised"
         },
         {
           "path": "linux-port/LIVE-FINDINGS-20260819.md",
@@ -407,13 +407,25 @@
           "date": "2026-08-20",
           "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
           "tracked": true,
+          "scope": "historical",
+          "outcome": "not_exercised"
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-20",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "tracked": true,
           "scope": "current",
-          "outcome": "failed"
+          "outcome": "passed"
         }
       ],
       "known_limitations": [
-        "The current bounded attempt killed no target, produced no owned drop, dispatched no successful pickup, and therefore did not demonstrate pickup.",
-        "The operator stopped the attempt after the level-1 fixture aggroed blue wolves it could not kill.",
+        "Current graphical observer validation is pending.",
+        "The ordinary live sample required 20 bounded kills before an owned drop appeared.",
         "Exact r40250 reference-client comparison was not run."
       ],
       "scenario_id": "pickup"
@@ -525,7 +537,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -537,7 +549,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "failed"
@@ -1018,7 +1030,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1030,7 +1042,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1042,7 +1054,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1054,7 +1066,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1145,7 +1157,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1157,7 +1169,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1199,7 +1211,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1211,7 +1223,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1223,7 +1235,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1265,7 +1277,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1277,7 +1289,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1289,7 +1301,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1379,7 +1391,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1470,7 +1482,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1482,7 +1494,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1524,7 +1536,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1536,7 +1548,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1548,7 +1560,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1559,6 +1571,166 @@
         "Exact r40250 reference-client comparison was not run."
       ],
       "scenario_id": "session_soak"
+    },
+    "collision_safe_movement": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "passed"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/navigation.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-20",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_navigation.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-20",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-20",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "graphical_observation",
+          "dimensions": [
+            "graphical_observer"
+          ],
+          "date": "2026-08-20",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "graphical_observation",
+          "dimensions": [
+            "graphical_observer"
+          ],
+          "date": "2026-08-20",
+          "source_commit": "45d939f2e62de37f4d237fedfd8e9e72a55972d5",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "failed"
+        }
+      ],
+      "known_limitations": [
+        "The current graphical observer confirmed blocked-destination rejection, bridge-end then river-bank routing, and collision-planned combat follow/return.",
+        "Static object collision is not encoded by the terrain attribute grid.",
+        "Exact r40250 reference-client comparison was not run."
+      ],
+      "scenario_id": "collision_safe_movement"
+    },
+    "autohunt_looting": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "not_exercised"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "current graphical AutoHunt pickup validation is not yet exercised",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/autohunt.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-20",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_actions.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-20",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/LIVE-FINDINGS-20260819.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-20",
+          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Post-fix graphical pickup was intentionally replaced by deterministic client-state checks at the operator's request; strict graphical evidence remains not exercised.",
+        "A persistent five-pack probe killed 10 targets, completed three evidenced pickups, reported no pickup error or unreachable drop, and left no newly published owned item visible.",
+        "The run-scoped trace bundle reported server_trace_did_not_advance because the configured bounded server lane was already exhausted.",
+        "Exact r40250 reference-client comparison was not run."
+      ],
+      "scenario_id": "autohunt_looting"
     }
   }
 }

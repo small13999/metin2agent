@@ -7,6 +7,7 @@
 #include "tables.h"
 #include "packet.h"
 #include "packet_info.h"
+#include "m2_observer_packets.h"
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
@@ -427,6 +428,9 @@ const Layout TYPED_LAYOUTS[] = {
     GC_LAYOUT_NO_FIELDS(HEADER_GC_PARTY_LINK, TPacketGCPartyLink, true),
     GC_LAYOUT_NO_FIELDS(HEADER_GC_PARTY_UNLINK, TPacketGCPartyUnlink, true),
     GC_LAYOUT_NO_FIELDS(HEADER_GC_DAMAGE_INFO, TPacketGCDamageInfo, true),
+    GC_LAYOUT_NO_FIELDS(m2::HEADER_GC_OBSERVER_ADD, m2::ObserverAddPacket, true),
+    GC_LAYOUT_NO_FIELDS(m2::HEADER_GC_OBSERVER_REMOVE, m2::ObserverRemovePacket, true),
+    GC_LAYOUT_NO_FIELDS(m2::HEADER_GC_OBSERVER_MOVE, m2::ObserverMovePacket, true),
 };
 
 const Layout *find_layout(const char *direction, uint16_t header)

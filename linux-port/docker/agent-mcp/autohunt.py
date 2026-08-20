@@ -20,10 +20,12 @@ from semantic_actions import (
     LogicalTarget,
     Position,
     SemanticActionLayer,
+    ground_item_ownership_allows_pickup,
 )
 
 PACK_CLUSTER_RADIUS = 800
 PACK_REACQUIRE_SECONDS = 3.0
+DROP_PUBLICATION_SECONDS = 2.0
 
 
 class AutoHuntState(str, Enum):
@@ -128,7 +130,7 @@ class LootPolicy:
             return False
         if item.vnum in self.excluded_item_vnums:
             return False
-        return anchor.distance_to(item.position) <= area.radius + self.max_detour_distance
+        return anchor.distance_to(item.position) <= self.max_detour_distance
 
 
 @dataclass(frozen=True)
@@ -295,6 +297,14 @@ class AutoHuntJob:
     target_failures: int = 0
     action_errors: int = 0
     pickups: int = 0
+    visible_eligible_drops: int = 0
+    pickup_attempts: int = 0
+    pickup_successes: int = 0
+    skipped_unowned_items: int = 0
+    skipped_unreachable_items: int = 0
+    stale_disappeared_items: int = 0
+    inventory_pressure_skips: int = 0
+    skipped_unreachable_targets: int = 0
     selected_targets: int = 0
     combo_chains: int = 0
     combo_stages: int = 0
@@ -304,6 +314,7 @@ class AutoHuntJob:
     last_combo_motion_index: int = 0
     last_victims_hit: list[int] = field(default_factory=list)
     start_position: Position | None = None
+    _unreachable_target_handles: set[tuple[int, int]] = field(default_factory=set, repr=False)
     final_position: Position | None = None
     anchor: Position | None = None
     start_map_generation: Any = None
@@ -333,6 +344,14 @@ class AutoHuntJob:
                 "target_failures": self.target_failures,
                 "action_errors": self.action_errors,
                 "pickups": self.pickups,
+                "visible_eligible_drops": self.visible_eligible_drops,
+                "pickup_attempts": self.pickup_attempts,
+                "pickup_successes": self.pickup_successes,
+                "skipped_unowned_items": self.skipped_unowned_items,
+                "skipped_unreachable_items": self.skipped_unreachable_items,
+                "stale_disappeared_items": self.stale_disappeared_items,
+                "inventory_pressure_skips": self.inventory_pressure_skips,
+                "skipped_unreachable_targets": self.skipped_unreachable_targets,
                 "selected_targets": self.selected_targets,
                 "combo_chains": self.combo_chains,
                 "combo_stages": self.combo_stages,
@@ -367,6 +386,12 @@ class AutoHuntJob:
                     player = view["player"]
                     if bool(player.get("dead")):
                         raise ActionError("player_dead", "player died during AutoHunt")
+                    if (
+                        self.config.max_kills is not None
+                        and self.kills >= self.config.max_kills
+                        and not self._pack_vids
+                    ):
+                        break
                     target = self._select_candidate(view)
                     if target is None:
                         if self.clock() - no_target_started >= self.config.no_target_seconds:
@@ -423,8 +448,6 @@ class AutoHuntJob:
                     self._set_state(AutoHuntState.LOOTING, "target_dead", view, target)
                     if self.config.loot.enabled:
                         self._loot(view, target, deadline)
-                    if self.config.max_kills is not None and self.kills >= self.config.max_kills:
-                        break
                 self._set_state(AutoHuntState.STOPPING, "bound_reached")
                 self._finish_actions(deadline)
                 finish_actions_done = True
@@ -514,6 +537,36 @@ class AutoHuntJob:
             for target in self.layer.visible_targets(view)
             if self.config.target.accepts(target, view, self.config.area)
         ]
+        reachable: list[LogicalTarget] = []
+        for target in candidates:
+            probe = self.layer.route_probe(
+                target.position,
+                view=view,
+                tolerance=self.layer.max_attack_range,
+            )
+            if probe.get("reachable"):
+                reachable.append(target)
+                continue
+            handle = (target.vid, target.generation)
+            if handle not in self._unreachable_target_handles:
+                self._unreachable_target_handles.add(handle)
+                self.skipped_unreachable_targets += 1
+                self.action_trace.append(
+                    {
+                        "timestamp": self.clock(),
+                        "action": "target_route_probe",
+                        "result": {
+                            "ok": False,
+                            "reason": probe.get("reason", "route_not_found"),
+                            "target": {
+                                "vid": target.vid,
+                                "race": target.race,
+                                "generation": target.generation,
+                            },
+                        },
+                    }
+                )
+        candidates = reachable
         if not candidates:
             if self._pack_vids:
                 if self._pack_missing_since is None:
@@ -552,20 +605,85 @@ class AutoHuntJob:
         return self.config.sp_below_percent
 
     def _loot(self, view: Mapping[str, Any], target: LogicalTarget, deadline: float) -> None:
-        items = self.layer.visible_ground_items(view)
-        items = [item for item in items if self.config.loot.accepts(item, self.config.area, target.position)]
+        publication_deadline = min(deadline, self.clock() + DROP_PUBLICATION_SECONDS)
+        current_view = view
+        items: list[LogicalGroundItem] = []
+        while self.clock() < publication_deadline:
+            items = [
+                item
+                for item in self.layer.visible_ground_items(current_view)
+                if self.config.loot.accepts(item, self.config.area, target.position)
+            ]
+            self.sleeper(min(0.1, max(0.0, publication_deadline - self.clock())))
+            current_view = self.layer.observe()
+            self._require_area(current_view)
+        items = [
+            item
+            for item in self.layer.visible_ground_items(current_view)
+            if self.config.loot.accepts(item, self.config.area, target.position)
+        ]
+        view = current_view
+        self.visible_eligible_drops += len(items)
+        player_name = str(view.get("player", {}).get("name", ""))
+        inventory = view.get("inventory")
+        occupied_slots = {
+            item.get("slot")
+            for item in inventory
+            if isinstance(inventory, list)
+            and isinstance(item, Mapping)
+            and isinstance(item.get("slot"), int)
+        } if isinstance(inventory, list) else set()
+        inventory_vnums = {
+            item.get("vnum")
+            for item in inventory
+            if isinstance(inventory, list)
+            and isinstance(item, Mapping)
+            and isinstance(item.get("vnum"), int)
+        } if isinstance(inventory, list) else set()
         for item in items:
             if self.clock() >= deadline:
                 raise ActionError("duration_expired", "autohunt duration expired while looting")
-            result = self.layer.pickup(item, timeout=min(10.0, max(1.0, deadline - self.clock())), owner=self.job_id, max_detour_distance=self.config.loot.max_detour_distance, ownership_only=self.config.loot.ownership_only)
+            if (
+                self.config.loot.ownership_only
+                and not ground_item_ownership_allows_pickup(item, player_name)
+            ):
+                self.skipped_unowned_items += 1
+                continue
+            if len(occupied_slots) >= 90 and item.vnum not in inventory_vnums:
+                self.inventory_pressure_skips += 1
+                continue
+            self.pickup_attempts += 1
+            result = self.layer.pickup(
+                item,
+                timeout=min(10.0, max(1.0, deadline - self.clock())),
+                owner=self.job_id,
+                max_detour_distance=self.config.loot.max_detour_distance,
+                ownership_only=self.config.loot.ownership_only,
+            )
             self._record_action_result("pickup", result)
             if result.get("ok"):
                 self.pickups += 1
-            else:
-                self._record_action_error(result)
-                if result.get("reason") in {"ownership_blocked", "item_disappeared", "item_replaced"}:
-                    continue
-                raise ActionError(str(result.get("reason", "pickup_failed")), "pickup failed")
+                self.pickup_successes += 1
+                continue
+            self._record_action_error(result)
+            reason = str(result.get("reason", "pickup_failed"))
+            if reason in {"ownership_blocked"}:
+                self.skipped_unowned_items += 1
+                continue
+            if reason in {"item_disappeared", "item_replaced", "inventory_update_timeout"}:
+                self.stale_disappeared_items += 1
+                continue
+            if reason in {
+                "destination_blocked",
+                "navigation_unavailable",
+                "route_budget_exceeded",
+                "route_invalidated",
+                "route_not_found",
+                "outside_area",
+            }:
+                self.skipped_unreachable_items += 1
+                continue
+            raise ActionError(reason, "pickup failed")
 
     def _finish_actions(self, deadline: float, *, force_stop: bool = False) -> None:
         if self.config.finish_return_to_anchor and not force_stop and self.anchor is not None:

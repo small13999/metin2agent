@@ -456,9 +456,13 @@ on the same online character:
 `metin_autohunt_start` is a bounded macro over those same primitives, not a
 server-side combat shortcut. Its configuration is a client-visible circle,
 target filters, optional pickup policy, duration, kill/error limits, and finish
-actions. The result includes state transitions, every primitive action result,
-client-visible evidence, and a stop reason. The controller refuses unsupported
-configuration fields and non-boolean flags.
+actions. Visible monsters within 800 units of the selected seed form one
+spatial pack because the protocol exposes no pack identifier. A kill limit is
+a soft selection bound: once reached, AutoHunt finishes that pack but does not
+select another. The result includes state transitions, every primitive action
+result, client-visible evidence, pack targets remaining, pickup counters, and a
+stop reason. The controller refuses unsupported configuration fields and
+non-boolean flags.
 
 AutoHunt refuses to continue after a client-visible map-generation change. A
 configured `map_index` requires top-level `map_identity` provenance. The MCP
@@ -470,11 +474,48 @@ closed. Database and bridge state are never map-identity sources. The manifest
 lives under `.agent-private/` and is mounted read-only at
 `/run/m2agent-private/map-manifest.json`.
 
-A pickup outside the normal interaction range is first approached with a
-bounded client movement packet; the item and its ownership are revalidated
-before the pickup packet is sent. Completion requires a visible ground-item
-removal or inventory count increase, and items owned by another visible player
-are rejected when `ownership_only` is enabled.
+Collision legality comes from a separate ignored navigation manifest generated
+from the exact owned client `OutdoorC1.eix`/`OutdoorC1.epk` pair. The generator
+uses the client source's little-endian `<HHH` `attr` header, magic `2634`,
+100-unit cells, and blocked bit `1`; water bit `2` and no-PK bit `4` are not
+silently treated as terrain collision. Generate the artifact outside the image:
+
+```sh
+python3 agent-mcp/generate_navigation.py \
+  --eix /private/client/pack/OutdoorC1.eix \
+  --epk /private/client/pack/OutdoorC1.epk \
+  --atlas /private/client/atlasinfo.txt \
+  --map-name metin2_map_c1 --map-index 41 \
+  --client-source-sha256 "$CLIENT_SOURCE_SHA256" \
+  --client-archive-sha256 "$CLIENT_ARCHIVE_SHA256" \
+  --output .agent-private/client-navigation.json
+```
+
+The mode-0600 manifest stores source digests, map identity and origin, grid
+dimensions, cell size, block mask, a zlib/base64 attribute grid, its SHA-256,
+and a generation digest. It stays ignored and is mounted read-only; the public
+generator and loader contain no owned client data. Set
+`M2_CLIENT_NAVIGATION_MANIFEST` to
+`/run/m2agent-private/client-navigation.json` and pin
+`M2_CLIENT_NAVIGATION_FINGERPRINT` when a known source build is required.
+
+The runtime validates schema, source/map/grid digests, map identity, and
+generation. It uses eight-neighbour A* with 70-unit clearance, no diagonal
+corner cutting, direct-segment validation, smoothing, at most 50,000 searched
+cells, 15,000 route units, 0.5 seconds of planning, 128 waypoints, and two live
+replans. Missing or invalid data, blocked endpoints, map changes, and exhausted
+budgets fail closed. The raw walkability grid never enters `PlayerView` or MCP
+results.
+
+AutoHunt polls the complete two-second post-kill publication window before
+classifying loot; an older visible item cannot end the scan early. Only items
+within the configured detour of the killed target are considered. A pickup
+outside normal interaction range is approached through the same collision
+planner, then the item and ownership are revalidated. Ownerless source-defined
+Yang vnum `1` is eligible; ownerless normal items and items owned by another
+visible player are rejected when `ownership_only` is enabled. Completion
+requires both visible ground-item removal and an inventory-count or Yang
+increase.
 
 Normal warrior sword attacks use source-derived motion scripts, hit windows,
 multi-victim geometry, and push synchronization rather than a one-packet attack
@@ -565,6 +606,25 @@ dispatch acceptance is compared, and relative event timing is checked with a
 into the report and returns `blocked` when either lane has no comparable
 packets. A packet or semantic `match` is evidence for that scenario; it is not
 a claim that the client is a complete visual or gameplay reference.
+
+The isolated live runner removes the manual copy/slice/compare steps. It keeps
+one pickup client logged in across spatial packs, samples client-visible
+surroundings and inventory/Yang changes, and can export a run-scoped bundle:
+
+```sh
+python3 linux-port/docker/agent-mcp/live_combo_runner.py \
+  --scenario pickup --profile pickup --kills 10 --duration 300 \
+  --trace client-pickup.jsonl \
+  --trace-bundle .agent-private/pickup-run
+```
+
+`--trace-bundle` records the server file's pre-run byte offset, exports the
+private client lane, writes only newly appended server bytes, and invokes the
+comparator. If the bounded server writer did not append (for example, its
+event/byte budget was already exhausted), the report is `blocked` with
+`server_trace_did_not_advance`. A truncated or reset lane is blocked separately
+as `server_trace_truncated_or_reset`; neither condition treats old bytes as
+current receipt evidence.
 
 
 When either trace lane is enabled, the game entrypoint prepares the shared
@@ -1279,6 +1339,8 @@ Full annotated list with defaults: **`.env.example`**.
 | `M2_AGENT_MODE` | `operator-v1` | `benchmark-v1` preconfigures one isolated runner-owned fixture and hides lifecycle/credential tools. |
 | `M2_AGENT_FIXTURE_FILE` | *(empty)* | Container path to the mode-0600, UID-2001 fixture JSON; use `/run/m2agent-private/fixture.json`. |
 | `M2_CLIENT_MAP_MANIFEST` | *(empty)* | Container path to the exact-client-atlas resolver manifest; use `/run/m2agent-private/map-manifest.json`. |
+| `M2_CLIENT_NAVIGATION_MANIFEST` | *(empty)* | Container path to the ignored exact-client navigation artifact; use `/run/m2agent-private/client-navigation.json`. |
+| `M2_CLIENT_NAVIGATION_FINGERPRINT` | *(empty)* | Optional expected source fingerprint; mismatch fails closed. |
 
 The client builder — read only by `docker compose run --rm client-builder`, and
 every one of them optional:

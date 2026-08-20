@@ -41,6 +41,14 @@ class ComposeIsolationTests(unittest.TestCase):
         self.assertIn("./.agent-private:/run/m2agent-private:ro", agent)
         self.assertIn('M2_AGENT_FIXTURE_FILE: "${M2_AGENT_FIXTURE_FILE:-}"', agent)
         self.assertIn('M2_CLIENT_MAP_MANIFEST: "${M2_CLIENT_MAP_MANIFEST:-}"', agent)
+        self.assertIn(
+            'M2_CLIENT_NAVIGATION_MANIFEST: "${M2_CLIENT_NAVIGATION_MANIFEST:-}"',
+            agent,
+        )
+        self.assertIn(
+            'M2_CLIENT_NAVIGATION_FINGERPRINT: "${M2_CLIENT_NAVIGATION_FINGERPRINT:-}"',
+            agent,
+        )
 
 
 if __name__ == "__main__":

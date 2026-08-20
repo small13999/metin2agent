@@ -11,6 +11,7 @@
 #include "char.h"
 #include "m2_packet_stream.h"
 #include "m2_attack_crc.h"
+#include "m2_observer_packets.h"
 #include "sequence.h"
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -202,6 +203,9 @@ const m2::PacketRegistry &incoming_packet_registry()
         fixed(HEADER_GC_PARTY_UNLINK, "party_unlink", sizeof(TPacketGCPartyUnlink));
         fixed(HEADER_GC_CREATE_FLY, "create_fly", sizeof(TPacketGCCreateFly));
         fixed(HEADER_GC_DAMAGE_INFO, "damage_info", sizeof(TPacketGCDamageInfo));
+        fixed(m2::HEADER_GC_OBSERVER_ADD, "observer_add", sizeof(m2::ObserverAddPacket));
+        fixed(m2::HEADER_GC_OBSERVER_REMOVE, "observer_remove", sizeof(m2::ObserverRemovePacket));
+        fixed(m2::HEADER_GC_OBSERVER_MOVE, "observer_move", sizeof(m2::ObserverMovePacket));
 
         sized(HEADER_GC_CHAT, "chat", offsetof(TPacketGCChat, size), sizeof(TPacketGCChat));
         sized(HEADER_GC_WHISPER, "whisper", offsetof(TPacketGCWhisper, wSize), sizeof(TPacketGCWhisper));

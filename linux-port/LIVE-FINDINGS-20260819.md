@@ -38,8 +38,9 @@ The bounded reports recorded:
 
 One earlier bounded AutoHunt attempt ended in `attack_timeout`; it remains a
 recorded failed attempt rather than being hidden by the later completed run.
-The owned-drop attempt killed no target, produced no drop, and demonstrated no
-pickup. Pickup is therefore a current failed scenario, not a passed claim.
+At that checkpoint, the owned-drop attempt killed no target, produced no drop,
+and demonstrated no pickup. It was not a passed claim; the later correction
+section records the independent successful pickup evidence.
 
 ### Operator-observed graphical evidence
 
@@ -73,13 +74,14 @@ observation and note-taking unnecessarily difficult.
 
 ### Scenario boundary
 
-Current automatic passes: warrior one-hand sword combo, mounted warrior
+Passes at this checkpoint: warrior one-hand sword combo, mounted warrior
 one-hand melee, multi-victim resolution, push synchronization, foot AutoHunt,
 mounted AutoHunt, packet-derived revival, and the five-minute session soak.
-Current owner-observed passes: sword combo animation/hit correspondence and
-mounted state/attacks. Current graphical failures: obstacle-aware movement and
-visible revival. Pickup failed in both the automatic outcome and graphical
-observation because no owned drop became available. Unarmed melee remains
+Owner-observed passes at this checkpoint: sword combo animation/hit
+correspondence and mounted state/attacks. Recorded graphical failures were
+straight-line obstacle bypass and visible revival. The pickup prerequisite had
+no owned drop and therefore did not exercise pickup. Later sections preserve
+the corrected collision and pickup outcomes. Unarmed melee remains
 historical-only. Exact r40250 reference-client comparison was not run for any
 scenario, and every strict-benchmark eligibility flag remains false.
 
@@ -128,6 +130,93 @@ The operator-visible failures were reproduced and corrected:
   520 ms, and zero movement packets between combo stages in both lanes. The
   agent's movement-update median was 319 ms versus 321 ms for the graphical
   client. This was not the controlled exact-reference comparison gate.
+
+## 2026-08-20 collision navigation and pickup correction
+
+The direct movement implementation was not collision-safe. It streamed a
+straight line without consulting the graphical client's map attributes. The
+recorded minimap move from about `(357,500)` to `(339,483)` resolves to global
+coordinates `(957300,254800)` to `(955500,253100)` on
+`metin2_map_c1`; that line crosses blocked attribute cells, and the destination
+also lacks the source-derived 70-unit player clearance.
+
+The authoritative private input is the owned r40250 `ClientVS22` source plus
+the exact `OutdoorC1.eix`/`OutdoorC1.epk` pack pair. The public generator
+decodes the client's `attr` payload and emits an ignored, mode-0600,
+versioned manifest. The current input hashes are:
+
+- client source tree:
+  `561d99ab635754175f30dd700b97900c6cef8bd689608ec33079df9c14af7c2a`;
+- client archive:
+  `82466dbc9315878e32a5bfaab85aa07599e26f336c869f4bccc57c0f4fa84db4`;
+- map pack pair:
+  `ca4d5a4c9632a78c0b29dd9ca8b5a55f012e1cd68838b82fa5f58c71a2275b63`.
+
+The map-41 artifact has origin `(921600,204800)`, 100-unit cells,
+dimensions `1024x1280`, blocking mask `1`, grid SHA-256
+`222a2b10852309b8f159ee18a784121bcc3f071875272d6e02499e2f9957c5ab`,
+and generation
+`c005a1884ef56bfabdc7af97374ce94694af1766536f08e62a17464b8f345a35`.
+Water (`2`) and no-PK (`4`) remain distinct attributes. Terrain height and
+static object collision remain separate from this grid.
+
+The runtime uses bounded eight-neighbour A* with no diagonal corner cutting,
+70-unit clearance, sampled validation of every direct or smoothed segment,
+search/time/route/waypoint budgets, cancellation, map-generation checks, and
+at most two replans. Public movement, melee follow, AutoHunt movement, pickup
+approach, and anchor return share this provider. Missing, malformed,
+wrong-version, wrong-fingerprint, missing-map, or ambiguous manifests fail
+closed; there is no database, game-core, or straight-line fallback.
+
+Current encrypted-headless and operator evidence:
+
+- the recorded blocked destination returned `destination_blocked` without
+  streaming the invalid leg; the operator confirmed that the character stayed
+  at the bank without clipping;
+- the corrected barrier exercise routed from bridge middle
+  `(957300,255200)` to river bank `(955400,253000)`. The 3,647-unit
+  collision-planned route, versus 2,907 units straight-line, used two semantic
+  legs and 29 movement emissions. The operator observed “bridge end then
+  riverbank” rather than the earlier invalid diagonal;
+- the short open move reached `(957570,255200)` in 0.603 seconds with three
+  movement emissions and no replan; and
+- collision-planned combat follow and anchor return completed cleanly. The
+  operator confirmed both motions and requested whole-pack selection for future
+  AutoHunt runs.
+
+Pickup's earlier blue-wolf attempt killed no target, exposed no owned item, and
+dispatched no pickup. It was therefore **not exercised**, not failed. The
+corrected fixture is an attainable level-10 foot warrior with a starter sword,
+potions, earned stats, bounded level-1 and level-3 dog/wolf targeting, and
+fixture-local drop bonuses. Primitive pickup removed an owned ground item and
+required both its disappearance and a matching inventory increase.
+
+The first automatic pickup implementation still had a real delayed-drop bug.
+An already-visible old item satisfied its 0.2-second “settled” condition, so the
+scan could end before a new Yang drop was published about one second after the
+kill. The operator observed two Yang left behind. AutoHunt now polls the full
+two-second publication window and considers only items within the configured
+detour of the just-killed target; an old distant item cannot shorten or pollute
+that scan. Ownerless source-defined Yang vnum `1` is eligible, while an
+ownerless normal item remains rejected.
+
+Post-fix pickup used one logged-in client as a persistent pack probe instead of
+resetting to a fixed anchor. Five sequential one-pack jobs killed 10 targets,
+completed three pickups, and advanced from pack to pack without a return-to-
+start action. Two completions had `ground_item_and_yang` evidence and one had
+`ground_item_and_inventory`; all required visible item disappearance plus a
+positive Yang or inventory delta. Every pack ended with zero selected targets
+remaining, zero pickup action errors, zero unreachable items, and no newly
+published owned ground item left visible. This deterministic state evidence
+replaced another graphical pickup checkpoint at the operator's request.
+
+The runner can now export the client lane, slice the server lane from its
+pre-run byte offset, and invoke the redacted comparator with `--trace-bundle`.
+The smoke bundle correctly reported `server_trace_did_not_advance`: the
+configured bounded server trace had already exhausted its event/byte budget.
+It did not invent packet-receipt evidence. Exact r40250 comparison is still not
+run, post-fix graphical AutoHunt pickup remains not exercised, and strict
+benchmark eligibility remains false.
 
 ## 1. What is implemented and verified
 

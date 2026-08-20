@@ -61,9 +61,9 @@ The machine-readable source of current claims is
 [`agent-harness/capabilities.json`](agent-harness/capabilities.json). Its
 dimensions are intentionally independent per scenario: implementation, unit
 tests, live server dispatch, graphical observation, and exact r40250
-reference-client comparison. Unarmed, sword, mounted, multi-victim, push,
-foot/mounted AutoHunt, pickup, revival, and soak evidence cannot imply one
-another. No scenario is currently strict-benchmark eligible.
+reference-client comparison. Packet movement and collision-safe movement are
+separate, as are primitive pickup and AutoHunt looting; evidence for one cannot
+imply another. No scenario is currently strict-benchmark eligible.
 
 Implemented and exercised in public tests:
 
@@ -71,24 +71,32 @@ Implemented and exercised in public tests:
   `PlayerView`;
 - client-visible player points, position, inventory, visible actors, ground
   items, actor generations, and map-generation invalidation;
-- bounded movement and stop, target selection, revival, item use, pickup, foot
-  and mounted normal warrior melee; and
-- bounded AutoHunt composition with cancellation and stop conditions.
+- collision-planned bounded movement and stop, target selection, revival, item
+  use, primitive pickup, foot and mounted normal warrior melee; and
+- bounded AutoHunt composition with owned-item looting, counters, minimal
+  inventory protection, cancellation, and stop conditions.
 
-The 2026-08-19/20 findings now separate historical evidence from current
-foundation-branch evidence. Current automatic evidence passes foot/mounted
-combat and AutoHunt, multi-victim resolution, push synchronization,
-packet-derived revival, and a five-minute soak. Current graphical evidence
-passes sword and mounted attacks, but fails obstacle-aware movement and visible
-revival. Pickup was attempted but not demonstrated because no target died and
-no owned drop appeared. Exact reference-client comparison was not run.
+The 2026-08-19/20 findings separate historical evidence from current
+foundation-branch evidence. Current encrypted-headless evidence passes the
+recorded barrier rejection, a collision-planned bridge-to-river-bank route, a
+short open route, combat follow and anchor return, primitive owned-item pickup,
+and persistent AutoHunt looting. The operator graphically confirmed blocked
+destination handling, the bridge-end route, and combat follow/return. The
+earlier pickup prerequisite attempt is `not_exercised`: no target died, no
+owned item appeared, and no pickup was dispatched.
 
-Important qualifications: bounded direct movement currently has no map collision
-or pathfinding model and was observed crossing the spawn-bridge side and
-river-bank barriers. AutoHunt target policy can select blue wolves for a level-1
-fixture. AutoHunt's optional ownership-aware looting is not a finished loot
-system: loot policy, inventory pressure, prioritization, and sustained live
-validation remain open.
+The post-fix pickup probe keeps one client logged in, starts one bounded job per
+visible spatial pack, samples surroundings/inventory/Yang/status while it runs,
+and advances from the resulting position. Its current five-pack sample killed
+10 targets and completed three state-evidenced pickups without leaving a newly
+published owned item visible. Post-fix graphical pickup was intentionally not
+repeated; exact reference-client comparison was not run.
+
+Important qualifications: local terrain navigation derives from a private
+generated artifact built from the exact owned client pack and fails closed when
+that artifact is missing or invalid. Static object collision, terrain height,
+inter-map routing, richer loot policy, item prioritization, and full inventory
+management remain open.
 
 ## Missing product capabilities
 
@@ -97,20 +105,21 @@ validation remain open.
 The controller has the necessary bounded-job shape, but the public contract and
 policies need refinement:
 
-- ergonomic selection of duration, kill count, area, mob races/names/levels,
-  priority, exclusions, and pack behavior;
-- explicit stop policies for HP, SP, consumables, inventory space, equipment
-  durability if applicable, repeated failures, no targets, death, map changes,
-  and external cancellation;
+- ergonomic selection of duration, area, mob races/names/levels, priority, and
+  exclusions beyond the current bounded config;
+- explicit stop policies for consumables, inventory space, equipment
+  durability if applicable, map transitions, and reconnect/session loss;
 - first-class loot filters by item identity/category/value, ownership, distance,
   detour budget, inventory capacity, and pickup priority;
-- clear finish policies: stop in place, return to anchor, return to town, or hand
-  control back immediately;
-- status designed for agents: current objective, target, phase, counters,
-  resources, recent failures, next policy transition, and stable stop reason;
+- finish policies beyond stop-in-place and collision-safe anchor return, such
+  as return to town or immediate control handoff;
+- status designed for agents: current objective, target, resources, recent
+  failures, and next policy transition beyond the existing stable phase,
+  counters, action trace, and stop reason;
 - reconnect/session-loss behavior that never silently resumes an old job;
-- sustained live tests covering moving packs, drops, full inventory, contention,
-  death/revival, cancellation, and map transitions; and
+- sustained live probes for full inventory, contention, death/revival,
+  cancellation, and map transitions. Moving spatial packs, delayed drops, and
+  state-evidenced pack-by-pack pickup now have one persistent probe; and
 - separation between reusable AutoHunt policy and one-off live test runners.
 
 ### 2. Complete combat policy
@@ -217,15 +226,16 @@ A playable quest interface needs both observation and controlled dialog actions:
 
 ### 7. Navigation and world interaction
 
-Point-to-point bounded movement works, but general play also requires:
+Collision-aware local point-to-point movement now works from an ignored
+runner-supplied exact-client artifact. Unknown or ambiguous maps, invalid
+fingerprints, map-generation changes, and blocked destinations fail closed.
+General play still requires:
 
-- optional client-static map identity resolution from runner-supplied exact
-  client map data (unknown or ambiguous coordinates fail closed), while native
-  packet warp handling supplies map-generation invalidation;
-- collision-aware local navigation and recovery from blocked motion;
+- static object and terrain-height handling beyond the client attribute grid;
 - routes between maps through portals, NPC transport, and teleport items;
 - safe return-to-town and respawn policies;
-- interaction ranges for NPCs, drops, portals, ranged combat, and objectives; and
+- interaction ranges for NPCs, drops, portals, ranged combat, and objectives;
+  and
 - bounded exploration that never relies on server-only spawn or path data.
 
 Static map and NPC knowledge may propose routes; current client-visible state must

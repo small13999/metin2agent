@@ -205,3 +205,5 @@ linux-port/docker/artifacts.json
 
 # Dedicated live-test fixture credentials (mode 0600, generated).
 linux-port/docker/agent-mcp/.fixture-credentials.json
+# Generated exact-client navigation manifests and other runner-private inputs.
+/.agent-private/
