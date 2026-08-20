@@ -38,14 +38,20 @@ every version here.
   observation with client/session, revision, map-generation, capture-time, and
   map-identity provenance. Database state is verifier-only; schema-v2 artifacts
   remain readable for status/cleanup but are read-only under the new contract.
-- Added a machine-readable capability ledger whose implementation, unit,
-  live-dispatch, graphical-observer, and exact-reference dimensions cannot imply
-  one another. No domain is currently strict-benchmark eligible.
+- Upgraded the capability ledger to scenario-granular evidence. Unarmed,
+  one-hand sword, mounted, multi-victim, push synchronization, foot/mounted
+  AutoHunt, pickup, revival, and soak claims are independent; current,
+  historical, passed, and failed evidence cannot imply one another. No scenario
+  is currently strict-benchmark eligible.
 - Added `benchmark-v1` MCP mode. A runner preconfigures a mode-0600 fixture;
   credential/lifecycle tools are hidden from the playing model. `operator-v1`
   remains the default compatible tool surface.
 - Public CI syntax-checks each tracked shell program with its declared `sh` or
   `bash` interpreter, including extensionless executable scripts.
+- Graphical validation now runs one bounded scenario at a time, followed by
+  structured observer feedback before the next scenario. Observer-reported
+  collision bypass and visible-revival failure remain failed evidence even when
+  packet-derived actions complete.
 
 ### Added
 
@@ -60,6 +66,10 @@ every version here.
   The agent uses the game's explicit container DNS name, avoiding a
   `podman-compose` alias-placement difference when the game joins both the
   backend and agent-only networks.
+- The isolated live-validation runner now derives Compose resources for Docker
+  and Podman, uses the explicit game DNS name, validates the private mode-0600
+  fixture, hides credential/lifecycle tools, and fails cleanly when no target is
+  inside its bounded AutoHunt area.
 
 ---
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate capability evidence and strict-eligibility invariants."""
+"""Validate scenario-granular capability evidence and strict gates."""
 
 from __future__ import annotations
 
@@ -14,6 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DIMENSIONS = (
     "implementation", "unit_tests", "live_server_dispatch",
     "graphical_observer", "exact_reference_client_comparison",
+)
+OBSERVATION_DIMENSIONS = (
+    "live_server_dispatch", "graphical_observer",
+    "exact_reference_client_comparison",
 )
 STATUSES = {
     "not_implemented", "implemented", "passed", "failed", "not_run",
@@ -30,14 +34,32 @@ EVIDENCE_TYPES = {
     "implementation", "unit_test", "live_server_trace", "graphical_observation",
     "exact_reference_comparison", "design_constraint",
 }
+EVIDENCE_SCOPES = {"current", "historical"}
+EVIDENCE_OUTCOMES = {"passed", "failed", "informational"}
+REQUIRED_SCENARIOS = {
+    "unarmed_normal_melee",
+    "warrior_one_hand_sword_combo",
+    "mounted_warrior_one_hand_melee",
+    "multi_victim_resolution",
+    "push_synchronization",
+    "foot_autohunt",
+    "mounted_autohunt",
+    "pickup",
+    "revival",
+    "session_soak",
+}
+RETIRED_BROAD_SCENARIOS = {
+    "unmounted_normal_melee", "mounted_normal_melee", "autohunt",
+}
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 def validate(ledger: Any, root: Path = ROOT) -> list[str]:
     errors: list[str] = []
-    if not isinstance(ledger, dict) or ledger.get("schema_version") != 1:
-        return ["ledger schema_version must be 1"]
-    if not COMMIT_RE.fullmatch(str(ledger.get("source_commit", ""))):
+    if not isinstance(ledger, dict) or ledger.get("schema_version") != 2:
+        return ["ledger schema_version must be 2"]
+    ledger_commit = str(ledger.get("source_commit", ""))
+    if not COMMIT_RE.fullmatch(ledger_commit):
         errors.append("source_commit must be a full lowercase Git SHA")
     try:
         dt.datetime.fromisoformat(str(ledger.get("generated_at", "")).replace("Z", "+00:00"))
@@ -46,11 +68,20 @@ def validate(ledger: Any, root: Path = ROOT) -> list[str]:
     domains = ledger.get("domains")
     if not isinstance(domains, dict) or not domains:
         return errors + ["domains must be a non-empty object"]
+    missing_scenarios = sorted(REQUIRED_SCENARIOS - set(domains))
+    if missing_scenarios:
+        errors.append(f"required scenarios are missing: {', '.join(missing_scenarios)}")
+    retired_scenarios = sorted(RETIRED_BROAD_SCENARIOS & set(domains))
+    if retired_scenarios:
+        errors.append(f"retired broad scenarios remain: {', '.join(retired_scenarios)}")
+
     for name, domain in domains.items():
         prefix = f"domains.{name}"
         if not isinstance(domain, dict):
             errors.append(f"{prefix} must be an object")
             continue
+        if domain.get("scenario_id") != name:
+            errors.append(f"{prefix}.scenario_id must equal its ledger key")
         for dimension in DIMENSIONS:
             value = domain.get(dimension)
             if not isinstance(value, dict) or value.get("status") not in STATUSES:
@@ -68,10 +99,12 @@ def validate(ledger: Any, root: Path = ROOT) -> list[str]:
                 errors.append(f"{prefix} cannot be strict-eligible with incomplete gates or blockers")
         elif not strict["blockers"]:
             errors.append(f"{prefix} must name strict-benchmark blockers")
+
         evidence = domain.get("evidence")
         if not isinstance(evidence, list):
             errors.append(f"{prefix}.evidence must be an array")
             continue
+        observed: dict[tuple[str, str, str], bool] = {}
         exact_evidence = False
         graphical_evidence = False
         for index, item in enumerate(evidence):
@@ -85,7 +118,8 @@ def validate(ledger: Any, root: Path = ROOT) -> list[str]:
                 errors.append(f"{where}.path must name an existing public-tree file")
             if item.get("tracked") is not True:
                 errors.append(f"{where}.tracked must be true")
-            if not COMMIT_RE.fullmatch(str(item.get("source_commit", ""))):
+            evidence_commit = str(item.get("source_commit", ""))
+            if not COMMIT_RE.fullmatch(evidence_commit):
                 errors.append(f"{where}.source_commit must be a full Git SHA")
             try:
                 dt.date.fromisoformat(str(item.get("date", "")))
@@ -93,8 +127,18 @@ def validate(ledger: Any, root: Path = ROOT) -> list[str]:
                 errors.append(f"{where}.date must be ISO-8601")
             evidence_type = item.get("type")
             dimensions = item.get("dimensions")
+            scope = item.get("scope")
+            outcome = item.get("outcome")
             if evidence_type not in EVIDENCE_TYPES:
                 errors.append(f"{where}.type is invalid")
+            if scope not in EVIDENCE_SCOPES:
+                errors.append(f"{where}.scope is invalid")
+            elif scope == "current" and evidence_commit != ledger_commit:
+                errors.append(f"{where} current evidence must use the ledger source_commit")
+            elif scope == "historical" and evidence_commit == ledger_commit:
+                errors.append(f"{where} historical evidence cannot use the ledger source_commit")
+            if outcome not in EVIDENCE_OUTCOMES:
+                errors.append(f"{where}.outcome is invalid")
             if (
                 not isinstance(dimensions, list)
                 or not dimensions
@@ -103,11 +147,23 @@ def validate(ledger: Any, root: Path = ROOT) -> list[str]:
             ):
                 errors.append(f"{where}.dimensions is invalid")
                 dimensions = []
+            if scope in EVIDENCE_SCOPES and outcome in EVIDENCE_OUTCOMES:
+                for dimension in dimensions:
+                    observed[(dimension, scope, outcome)] = True
             exact_evidence |= evidence_type == "exact_reference_comparison" and "exact_reference_client_comparison" in dimensions
             graphical_evidence |= evidence_type == "graphical_observation" and "graphical_observer" in dimensions
+
+        for dimension in OBSERVATION_DIMENSIONS:
+            status = domain.get(dimension, {}).get("status")
+            if status == "passed" and not observed.get((dimension, "current", "passed")):
+                errors.append(f"{prefix}.{dimension} claims current pass without current passing evidence")
+            elif status == "failed" and not observed.get((dimension, "current", "failed")):
+                errors.append(f"{prefix}.{dimension} claims current failure without current failed evidence")
+            elif status == "historical_observation" and not observed.get((dimension, "historical", "passed")):
+                errors.append(f"{prefix}.{dimension} claims historical observation without historical passing evidence")
         if domain.get("exact_reference_client_comparison", {}).get("status") == "passed" and not exact_evidence:
             errors.append(f"{prefix} claims exact comparison without exact-reference evidence")
-        if domain.get("graphical_observer", {}).get("status") in {"passed", "historical_observation"} and not graphical_evidence:
+        if domain.get("graphical_observer", {}).get("status") in {"passed", "failed", "historical_observation"} and not graphical_evidence:
             errors.append(f"{prefix} claims graphical observation without graphical evidence")
     return errors
 
@@ -130,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
         bool(domain["strict_benchmark"]["eligible"])
         for domain in ledger["domains"].values()
     )
-    print(f"capabilities: valid ({len(ledger['domains'])} domains, {strict_count} strict claims)")
+    print(f"capabilities: valid ({len(ledger['domains'])} scenarios, {strict_count} strict claims)")
     return 0
 
 

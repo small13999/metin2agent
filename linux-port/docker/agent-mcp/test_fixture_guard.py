@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import sys
 import tempfile
@@ -34,6 +35,21 @@ class FixtureGuardCredentialsTests(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             loaded = fixture_guard.load_credentials(path)
         self.assertEqual(loaded, CREDENTIALS)
+
+    def test_benchmark_fixture_contains_only_ready_session_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = fixture_guard.write_benchmark_fixture(
+                CREDENTIALS, Path(directory) / "fixture.json"
+            )
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(
+                json.loads(path.read_text(encoding="utf-8")),
+                {
+                    "login": CREDENTIALS.bot_login,
+                    "password": TEST_BOT_PASSWORD,
+                    "character": CREDENTIALS.bot_character,
+                },
+            )
 
     def test_credentials_file_with_broad_permissions_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -110,6 +126,29 @@ class FixtureGuardLockTests(unittest.TestCase):
         self.assertIn("session_lock_busy", str(raised.exception))
         fixture_guard.release_account_lock("run-one", CREDENTIALS)
         self.assertFalse(lock.exists())
+
+    def test_proved_dead_process_lock_is_replaced(self):
+        lock_root = Path(self.temp.name) / "locks"
+        lock_root.mkdir()
+        lock = lock_root / f"{CREDENTIALS.bot_login}.lock"
+        lock.write_text(
+            json.dumps({"run_id": "dead-run", "pid": 999_999_999}),
+            encoding="utf-8",
+        )
+        acquired = fixture_guard.acquire_account_lock("new-run", CREDENTIALS)
+        self.assertEqual(
+            json.loads(acquired.read_text(encoding="utf-8"))["run_id"],
+            "new-run",
+        )
+        fixture_guard.release_account_lock("new-run", CREDENTIALS)
+
+    def test_unproved_legacy_lock_is_not_removed(self):
+        lock_root = Path(self.temp.name) / "locks"
+        lock_root.mkdir()
+        lock = lock_root / f"{CREDENTIALS.bot_login}.lock"
+        lock.write_text("legacy-run\n", encoding="utf-8")
+        with self.assertRaisesRegex(fixture_guard.FixtureGuardError, "session_lock_busy"):
+            fixture_guard.acquire_account_lock("new-run", CREDENTIALS)
 
     def test_release_refuses_wrong_owner(self):
         fixture_guard.acquire_account_lock("run-one", CREDENTIALS)
@@ -208,6 +247,7 @@ class FixtureGuardSqlTests(unittest.TestCase):
         self.assertIn(", 760, 260, 800, 0, 0, 1, 0, 6, 4, 3, 3,", player_sql)
         self.assertIn("'EQUIPMENT', 4, 1, 10", player_sql)
         self.assertIn("'INVENTORY', 0, 50, 27001", player_sql)
+        self.assertIn("'INVENTORY', 1, 50, 27004", player_sql)
         self.assertIn("INSERT INTO player_index", player_sql)
         self.assertIn("empire=3", account_sql)
         self.assertIn("pid1, empire) VALUES", player_sql)
@@ -217,7 +257,7 @@ class FixtureGuardSqlTests(unittest.TestCase):
     def test_build_fixture_sql_can_provision_mounted_bot_only(self):
         _, player_sql = fixture_guard.build_fixture_sql(CREDENTIALS, mounted_bot=True)
         bot_sql, observer_sql = player_sql.split("-- fixture character ComboObserver")
-        self.assertIn(", 5240, 1240, 1135, 1960, 980, 50, 0, 90, 67, 3, 3,", bot_sql)
+        self.assertIn(", 2120, 940, 950, 1360, 680, 35, 0, 6, 4, 3, 3, 0, 0, 102,", bot_sql)
         self.assertIn(", 30, 1, 50, UNIX_TIMESTAMP() + 259200, 200, NOW());", bot_sql)
         self.assertIn("INSERT(REPEAT(CHAR(0), 1530), 788, 1, CHAR(10))", bot_sql)
         self.assertIn("REPEAT(CHAR(0), 1530)", observer_sql)
@@ -225,6 +265,53 @@ class FixtureGuardSqlTests(unittest.TestCase):
         self.assertNotIn("'INVENTORY', 2, 1, 50053", observer_sql)
         self.assertIn(", 760, 260, 800, 0, 0, 1, 0, 6, 4, 3, 3,", observer_sql)
         self.assertIn(", 0, 0, 0, 0, 0, NOW());", observer_sql)
+
+    def test_provision_fixture_sends_sql_only_on_stdin(self):
+        calls = []
+
+        def runner(command, **kwargs):
+            calls.append((command, kwargs))
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        result = fixture_guard.provision_fixture(
+            CREDENTIALS,
+            mounted_bot=True,
+            runtime="podman",
+            runner=runner,
+            which=lambda name: f"/usr/bin/{name}",
+        )
+        self.assertEqual(result, {"profile": "mounted", "databases": ["account", "player"]})
+        self.assertEqual(len(calls), 2)
+        for index, (command, kwargs) in enumerate(calls):
+            command_text = "\n".join(command)
+            self.assertNotIn(TEST_BOT_PASSWORD, command_text)
+            self.assertNotIn(TEST_OBSERVER_PASSWORD, command_text)
+            if index == 0:
+                self.assertIn(TEST_BOT_PASSWORD, kwargs["input"])
+                self.assertIn(TEST_OBSERVER_PASSWORD, kwargs["input"])
+            else:
+                self.assertNotIn(TEST_BOT_PASSWORD, kwargs["input"])
+                self.assertNotIn(TEST_OBSERVER_PASSWORD, kwargs["input"])
+            self.assertTrue(kwargs["text"])
+        self.assertEqual((calls[0][0][-1], calls[1][0][-1]), ("account", "player"))
+
+    def test_provision_fixture_reports_failure_without_database_output(self):
+        def runner(_command, **_kwargs):
+            return SimpleNamespace(
+                returncode=1,
+                stdout="",
+                stderr=f"database echoed {TEST_BOT_PASSWORD}",
+            )
+
+        with self.assertRaises(fixture_guard.FixtureGuardError) as raised:
+            fixture_guard.provision_fixture(
+                CREDENTIALS,
+                runtime="docker",
+                runner=runner,
+                which=lambda name: f"/usr/bin/{name}",
+            )
+        self.assertNotIn(TEST_BOT_PASSWORD, str(raised.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

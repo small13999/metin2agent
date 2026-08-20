@@ -1,19 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://example.invalid/metin2-agent/capabilities.schema.json",
-  "title": "Metin2 agent public capability evidence ledger",
+  "title": "Metin2 agent public scenario evidence ledger",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema_version", "source_commit", "generated_at", "claim_policy", "domains"],
   "properties": {
-    "schema_version": {"const": 1},
+    "schema_version": {"const": 2},
     "source_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
     "generated_at": {"type": "string", "format": "date-time"},
     "claim_policy": {"type": "string", "minLength": 1},
     "domains": {
       "type": "object",
       "minProperties": 1,
-      "additionalProperties": {"$ref": "#/$defs/domain"}
+      "additionalProperties": {"$ref": "#/$defs/scenario"}
     }
   },
   "$defs": {
@@ -28,30 +28,37 @@
     "evidence": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path", "type", "dimensions", "date", "source_commit", "tracked"],
+      "required": ["path", "type", "dimensions", "date", "source_commit", "tracked", "scope", "outcome"],
       "properties": {
         "path": {"type": "string", "minLength": 1},
         "type": {"enum": ["implementation", "unit_test", "live_server_trace", "graphical_observation", "exact_reference_comparison", "design_constraint"]},
         "dimensions": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["implementation", "unit_tests", "live_server_dispatch", "graphical_observer", "exact_reference_client_comparison"]}},
         "date": {"type": "string", "format": "date"},
         "source_commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
-        "tracked": {"const": true}
+        "tracked": {"const": true},
+        "scope": {"enum": ["current", "historical"]},
+        "outcome": {"enum": ["passed", "failed", "informational"]}
       }
     },
-    "domain": {
+    "scenario": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["implementation", "unit_tests", "live_server_dispatch", "graphical_observer", "exact_reference_client_comparison", "strict_benchmark", "evidence", "known_limitations"],
+      "required": ["scenario_id", "implementation", "unit_tests", "live_server_dispatch", "graphical_observer", "exact_reference_client_comparison", "strict_benchmark", "evidence", "known_limitations"],
       "properties": {
+        "scenario_id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
         "implementation": {"$ref": "#/$defs/dimension"},
         "unit_tests": {"$ref": "#/$defs/dimension"},
         "live_server_dispatch": {"$ref": "#/$defs/dimension"},
         "graphical_observer": {"$ref": "#/$defs/dimension"},
         "exact_reference_client_comparison": {"$ref": "#/$defs/dimension"},
         "strict_benchmark": {
-          "type": "object", "additionalProperties": false,
+          "type": "object",
+          "additionalProperties": false,
           "required": ["eligible", "blockers"],
-          "properties": {"eligible": {"type": "boolean"}, "blockers": {"type": "array", "items": {"type": "string", "minLength": 1}}}
+          "properties": {
+            "eligible": {"type": "boolean"},
+            "blockers": {"type": "array", "items": {"type": "string", "minLength": 1}}
+          }
         },
         "evidence": {"type": "array", "items": {"$ref": "#/$defs/evidence"}},
         "known_limitations": {"type": "array", "items": {"type": "string", "minLength": 1}}

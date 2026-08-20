@@ -75,9 +75,9 @@ From `PythonPlayerEventHandler`, `CActorInstance`/`CInstanceBase`,
 
 | Profile | Motion data | status |
 |---|---|---|
-| unmounted warrior, one-hand sword (fixture) | `data/pc/warrior/onehand_sword/combo_XX.msa` | source-modeled; historical server dispatch and graphical observation |
-| mounted warrior, one-hand sword (fixture) | `data/pc/warrior/horse_onehand_sword/*` | source-modeled `14 -> 15/16`; historical server dispatch and graphical observation |
-| dagger / two-handed / bell / fan (unmounted) | same layout, different dirs | source-modeled, not live-verified |
+| unmounted warrior, one-hand sword (fixture) | `data/pc/warrior/onehand_sword/combo_XX.msa` | current live `14→15→16→17` dispatch and current operator-observed sword combo/hit correspondence |
+| mounted warrior, one-hand sword (fixture) | `data/pc/warrior/horse_onehand_sword/*` | current live `14→15/16` dispatch and current operator-observed mounted attacks |
+| dagger / two-handed / bell / fan (unmounted) | same layout, different dirs | source-modeled, not current-live or graphically verified |
 | bow | `attack.msa` only, no combo stages | unsupported_combat_profile |
 | polymorph | server `bArg==13` path | unsupported_combat_profile |
 | skills | server bType > 0 path | separate path (`FUNC_SKILL`), unsupported here |
@@ -85,8 +85,12 @@ From `PythonPlayerEventHandler`, `CActorInstance`/`CInstanceBase`,
 Unsupported profiles raise `unsupported_combat_profile` and never fall back to
 the old direct `HEADER_CG_ATTACK`.
 
-Neither historical graphical observation nor accepted server dispatch establishes
-exact Windows reference-client equivalence. Foot and mounted melee remain
+Current validation re-exercised this existing controller; it did not replace or
+reimplement the combat path. Accepted server dispatch and operator observation
+remain independent scenario evidence. The graphical observer also found that
+straight-line movement bypasses bridge and river-bank collision, and visible
+revival failed; neither combat result implies navigation or revival correctness.
+No exact Windows reference-client comparison ran. Every combat scenario remains
 `client-protocol-unverified` and strict-benchmark ineligible.
 
 ## 4. Implementation files

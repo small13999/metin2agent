@@ -39,13 +39,24 @@ Gameplay packets enter authenticated server input handlers and agent processes
 have no database credentials. This proves the server-input path; it does not by
 itself prove identical behavior to the exact Windows r40250 client.
 
-Packet framing, semantic modeling, graphical observation, live server dispatch,
+Packet framing, semantic modeling, live server dispatch, graphical observation,
 and exact reference-client comparison are separate claims. The machine-readable
-ledger records them separately. Current movement, foot/mounted normal melee,
-pickup, revival, item use, packet-derived observation, and bounded AutoHunt have
-public implementation and test evidence. Historical live/graphical observations
-exist for a subset. Exact reference-client comparison remains incomplete, so no
-domain is strict-benchmark eligible.
+ledger records them per scenario so unarmed melee cannot imply sword combos,
+sword combos cannot imply mounted combat, and primitive combat cannot imply
+AutoHunt. Current live evidence covers foot/mounted combos and AutoHunt,
+multi-victim resolution, push synchronization, packet-derived revival, and a
+five-minute soak. The observer confirmed sword and mounted attacks, but also
+found collision-bypassing movement and a visible-revival failure; pickup was not
+demonstrated. Exact reference-client comparison remains not run, so no scenario
+is strict-benchmark eligible.
+
+Graphical validation is interactive and must be run one scenario at a time.
+The operator starts one bounded scenario, stops, asks the observer for structured
+feedback with the harness feedback tool, records that result, and only then
+starts the next scenario. Do not batch graphical scenarios: the observer must
+have enough time to follow the character and take notes. Treat observer-reported
+clipping, collision bypass, disappearance, death, or failed revival as failed
+graphical evidence even when packet-derived automation reports success.
 
 This is not yet a generally playable interface. The next architecture review
 must cover production loot policy, Metin stones, skills and potions, static game

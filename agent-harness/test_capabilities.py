@@ -19,53 +19,122 @@ class CapabilityLedgerTests(unittest.TestCase):
         schema_path = Path(__file__).with_name("capabilities.schema.json")
         schema = json.loads(schema_path.read_text(encoding="utf-8"))
         self.assertEqual(schema["$schema"], "https://json-schema.org/draft/2020-12/schema")
-        self.assertEqual(schema["properties"]["schema_version"]["const"], 1)
+        self.assertEqual(schema["properties"]["schema_version"]["const"], 2)
+        required = schema["$defs"]["evidence"]["required"]
+        self.assertIn("scope", required)
+        self.assertIn("outcome", required)
 
-    def test_every_domain_keeps_evidence_dimensions_separate(self):
-        required = set(validate_capabilities.DIMENSIONS)
-        for domain in self.ledger["domains"].values():
-            self.assertTrue(required.issubset(domain))
-            self.assertFalse(domain["strict_benchmark"]["eligible"])
+    def test_every_entry_is_an_independent_scenario(self):
+        required_dimensions = set(validate_capabilities.DIMENSIONS)
+        for key, scenario in self.ledger["domains"].items():
+            self.assertEqual(scenario["scenario_id"], key)
+            self.assertTrue(required_dimensions.issubset(scenario))
+            self.assertFalse(scenario["strict_benchmark"]["eligible"])
+
+    def test_required_combat_scenarios_replace_broad_claims(self):
+        names = set(self.ledger["domains"])
+        self.assertTrue(validate_capabilities.REQUIRED_SCENARIOS.issubset(names))
+        self.assertTrue(validate_capabilities.RETIRED_BROAD_SCENARIOS.isdisjoint(names))
+
+    def test_unarmed_evidence_does_not_imply_sword_combo(self):
+        unarmed = self.ledger["domains"]["unarmed_normal_melee"]
+        sword = self.ledger["domains"]["warrior_one_hand_sword_combo"]
+        self.assertEqual(unarmed["graphical_observer"]["status"], "historical_observation")
+        self.assertEqual(sword["graphical_observer"]["status"], "passed")
+        self.assertNotEqual(unarmed["scenario_id"], sword["scenario_id"])
+
+    def test_sword_evidence_does_not_imply_mounted_melee(self):
+        sword = self.ledger["domains"]["warrior_one_hand_sword_combo"]
+        mounted = self.ledger["domains"]["mounted_warrior_one_hand_melee"]
+        self.assertEqual(sword["scenario_id"], "warrior_one_hand_sword_combo")
+        self.assertEqual(mounted["scenario_id"], "mounted_warrior_one_hand_melee")
+        self.assertNotEqual(sword["scenario_id"], mounted["scenario_id"])
+
+    def test_primitive_melee_does_not_imply_autohunt(self):
+        scenarios = self.ledger["domains"]
+        self.assertNotEqual(
+            scenarios["unarmed_normal_melee"]["scenario_id"],
+            scenarios["foot_autohunt"]["scenario_id"],
+        )
+        self.assertNotEqual(
+            scenarios["warrior_one_hand_sword_combo"]["scenario_id"],
+            scenarios["mounted_autohunt"]["scenario_id"],
+        )
+
+    def test_current_pass_requires_current_passing_evidence(self):
+        ledger = copy.deepcopy(self.ledger)
+        scenario = ledger["domains"]["foot_autohunt"]
+        current = next(
+            item for item in scenario["evidence"]
+            if item["scope"] == "current" and "live_server_dispatch" in item["dimensions"]
+        )
+        current["outcome"] = "failed"
+        errors = validate_capabilities.validate(ledger)
+        self.assertTrue(any("current pass without current passing evidence" in error for error in errors))
+
+    def test_current_failure_requires_failed_evidence(self):
+        ledger = copy.deepcopy(self.ledger)
+        scenario = ledger["domains"]["revival"]
+        failed = next(
+            item for item in scenario["evidence"]
+            if item["scope"] == "current" and "graphical_observer" in item["dimensions"]
+        )
+        failed["outcome"] = "passed"
+        errors = validate_capabilities.validate(ledger)
+        self.assertTrue(any("current failure without current failed evidence" in error for error in errors))
+
+    def test_historical_scope_cannot_satisfy_current_gate(self):
+        ledger = copy.deepcopy(self.ledger)
+        scenario = ledger["domains"]["warrior_one_hand_sword_combo"]
+        current = next(
+            item for item in scenario["evidence"]
+            if item["scope"] == "current" and "graphical_observer" in item["dimensions"]
+        )
+        current["scope"] = "historical"
+        current["source_commit"] = "7438f34c98e17ddd57c72d819fb7a708988fe318"
+        errors = validate_capabilities.validate(ledger)
+        self.assertTrue(any("current pass without current passing evidence" in error for error in errors))
 
     def test_server_trace_cannot_imply_exact_reference_comparison(self):
         ledger = copy.deepcopy(self.ledger)
-        domain = ledger["domains"]["movement_stop"]
-        domain["exact_reference_client_comparison"]["status"] = "passed"
+        scenario = ledger["domains"]["movement_stop"]
+        scenario["exact_reference_client_comparison"]["status"] = "passed"
         errors = validate_capabilities.validate(ledger)
         self.assertTrue(any("without exact-reference evidence" in error for error in errors))
 
-    def test_incomplete_domain_cannot_be_strict_eligible(self):
+    def test_incomplete_scenario_cannot_be_strict_eligible(self):
         ledger = copy.deepcopy(self.ledger)
-        domain = ledger["domains"]["quests"]
-        domain["strict_benchmark"] = {"eligible": True, "blockers": []}
+        scenario = ledger["domains"]["quests"]
+        scenario["strict_benchmark"] = {"eligible": True, "blockers": []}
         errors = validate_capabilities.validate(ledger)
         self.assertTrue(any("cannot be strict-eligible" in error for error in errors))
 
     def test_historical_observation_cannot_satisfy_strict_gate(self):
         ledger = copy.deepcopy(self.ledger)
-        domain = ledger["domains"]["movement_stop"]
-        domain["graphical_observer"]["status"] = "historical_observation"
-        domain["exact_reference_client_comparison"]["status"] = "passed"
-        domain["strict_benchmark"] = {"eligible": True, "blockers": []}
-        domain["evidence"].append({
+        scenario = ledger["domains"]["unarmed_normal_melee"]
+        scenario["exact_reference_client_comparison"]["status"] = "passed"
+        scenario["strict_benchmark"] = {"eligible": True, "blockers": []}
+        scenario["evidence"].append({
             "path": "linux-port/LIVE-FINDINGS-20260819.md",
             "type": "exact_reference_comparison",
             "dimensions": ["exact_reference_client_comparison"],
-            "date": "2026-08-19",
+            "date": "2026-08-20",
             "source_commit": ledger["source_commit"],
             "tracked": True,
+            "scope": "current",
+            "outcome": "passed",
         })
         errors = validate_capabilities.validate(ledger)
         self.assertTrue(any("cannot be strict-eligible" in error for error in errors))
 
     def test_exact_reference_comparison_remains_not_run_everywhere(self):
-        for domain in self.ledger["domains"].values():
-            self.assertEqual(domain["exact_reference_client_comparison"]["status"], "not_run")
+        for scenario in self.ledger["domains"].values():
+            self.assertEqual(scenario["exact_reference_client_comparison"]["status"], "not_run")
 
-    def test_unsupported_live_and_graphical_pickup_claims_are_not_run(self):
+    def test_pickup_attempt_is_recorded_as_failed_not_passed(self):
         pickup = self.ledger["domains"]["pickup"]
-        self.assertEqual(pickup["live_server_dispatch"]["status"], "not_run")
-        self.assertEqual(pickup["graphical_observer"]["status"], "not_run")
+        self.assertEqual(pickup["live_server_dispatch"]["status"], "failed")
+        self.assertEqual(pickup["graphical_observer"]["status"], "failed")
 
 
 if __name__ == "__main__":

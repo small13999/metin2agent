@@ -8,6 +8,81 @@ status is `../agent-harness/capabilities.json`. Server dispatch, graphical
 observation, and exact r40250 reference-client comparison are separate
 dimensions; this record does not establish the last of those.
 
+## 2026-08-20 foundation-branch validation
+
+This validation exercised the existing combo-controller and semantic-action
+path; it did not reimplement combat. The runner used disposable dedicated
+fixtures, a mode-0600 private credential file, the normal encrypted headless
+client, the Compose-equivalent agent network/security boundary, and only the
+public benchmark gameplay tools. Credential-taking lifecycle tools remained
+hidden. Generated traces and fixture secrets remained ignored and untracked.
+
+### Automatic current-branch evidence
+
+The bounded reports recorded:
+
+- foot sword combos repeatedly selecting stages `14,15,16,17`, with accepted
+  attack windows, multi-victim swings, push synchronization, an HP-threshold
+  stop, and clean client closure;
+- foot AutoHunt completing one kill in 37 attacks with nine combo chains, six
+  multi-victim swings, two finishers, 14 push synchronizations, return to its
+  anchor, and a clean stop;
+- mounted AutoHunt completing five kills with mounted `14/15/16` motion
+  selection, three chains, return to its anchor, and a clean stop;
+- packet-derived death followed by the normal `restart_here` command and a
+  subsequent alive state; and
+- a 300-second soak with 60 state reads, monotonically advancing view
+  revisions, normal process exit, and no duplicate login. Its redacted trace
+  contained 476 valid JSON events, no parser/malformed-packet report, and no
+  fixture password.
+
+One earlier bounded AutoHunt attempt ended in `attack_timeout`; it remains a
+recorded failed attempt rather than being hidden by the later completed run.
+The owned-drop attempt killed no target, produced no drop, and demonstrated no
+pickup. Pickup is therefore a current failed scenario, not a passed claim.
+
+### Operator-observed graphical evidence
+
+The graphical observer reported the following scenario-specific results:
+
+- the foot fixture stayed visible, held a sword, showed near-perfect sword
+  combo animations, and had visible hits consistently follow the swings;
+- the mounted fixture was visibly mounted and attacking; its combat looked
+  credible apart from movement collision;
+- the character's ordinary appearance was visible. There is no such claim as
+  “Jinno-blue clothing”: base warrior outfit colour is independent of kingdom,
+  and a different kingdom is indicated by a flag above the character;
+- direct movement was visibly invalid. From approximately `(357,500)` at the
+  middle of the spawn bridge to `(339,483)` at the river-bank cliff, the agent
+  took a straight line through the bridge side and invisible river-bank
+  barriers that block a graphical player. Movement packets are bounded but the
+  controller has no obstacle-aware navigation;
+- the level-1 foot fixture selected blue wolves it could not kill and died
+  quickly. The later pickup attempt also aggroed blue wolves, killed none, and
+  had no item to pick up;
+- graphical revival failed: after death the corpse/minimap marker disappeared,
+  and the character was not seen alive again. This failure overrides any claim
+  that packet-derived revival proves visible revival equivalence; and
+- no additional duplicate character, teleport, freeze, graphical-client crash,
+  or observer disconnect was reported.
+
+Graphical checks must now run one bounded scenario at a time: execute one test,
+stop, collect structured observer feedback with the harness feedback tool,
+record the result, and only then start another test. The batched sequence made
+observation and note-taking unnecessarily difficult.
+
+### Scenario boundary
+
+Current automatic passes: warrior one-hand sword combo, mounted warrior
+one-hand melee, multi-victim resolution, push synchronization, foot AutoHunt,
+mounted AutoHunt, packet-derived revival, and the five-minute session soak.
+Current owner-observed passes: sword combo animation/hit correspondence and
+mounted state/attacks. Current graphical failures: obstacle-aware movement and
+visible revival. Pickup failed in both the automatic outcome and graphical
+observation because no owned drop became available. Unarmed melee remains
+historical-only. Exact r40250 reference-client comparison was not run for any
+scenario, and every strict-benchmark eligibility flag remains false.
+
 ## 2026-08-20 post-checkpoint graphical check
 
 The native headless client authenticated a local test character and entered
@@ -106,11 +181,11 @@ Recorded across the fixture sessions on the game core:
 
 - Both accounts are **Jinno (blue, empire=3)**. Earlier fixture SQL incorrectly
   paired empire 1 with map 41; the fixtures were later recreated.
-- The plaintext credentials previously recorded in this tracked file are
-  compromised. The repository owner must rotate or delete both fixture accounts.
-  Removing the values from the current tree does not remove them from public Git
-  history; any optional history rewrite is a separate, coordinated maintainer
-  operation and does not replace rotation.
+- Plaintext credentials previously recorded in this tracked file remain
+  compromised in Git history. Before the current sessions, the repository owner
+  authorized and completed dedicated-fixture reset/rotation. Future sessions
+  must provision fresh disposable credentials; removing historical values from
+  the current tree never makes those old values safe.
 - Current runner-provisioned credentials belong only under the ignored
   `linux-port/docker/.agent-private/` directory, mounted read-only in the agent
   container. The fixture file must be mode 0600 and owned by UID 2001.
@@ -121,21 +196,19 @@ Recorded across the fixture sessions on the game core:
 ### Historical showcase command
 
 The original showcase used `live_combo_runner.py` with bounded kill and duration
-arguments. It must not be restarted from this record: live authentication is
-blocked until the repository owner confirms that the compromised fixture
-credentials were rotated or the accounts were replaced.
+arguments. Do not reuse credentials from that record. A future run requires a
+fresh owner-authorized disposable-fixture reset and the one-scenario graphical
+feedback sequence described above.
 
 ## 4. Preliminary human observations before the 2026-08-20 fixes
 
-1. **The bot is sometimes simply not visible** even when online at the same
-   map and same game core (game2), with no operator error. It was twice
-   reported absent while the headless client confirmed it was logged in at the
-   expected coordinates; at least once it was seen — **rendering as a red
-   (Shinsoo) kingdom character**, even though the location and account claimed
-   Jinno.  Kingdom colors ARE supposed to be only a flag; red/blue shouldn't
-   hide a character.  What changed visibility is still unknown. The candidate
-   angle to check first: whether a second graphical client (or the observer
-   character) renders the same character reliably.
+1. **The bot was sometimes simply not visible** even when online on the same
+   map and game core (game2), with no operator error. It was twice reported
+   absent while the headless client confirmed the expected coordinates. At
+   least once it appeared with a red/orange base outfit, which was incorrectly
+   interpreted as a Shinsoo/Jinno indicator. The operator later clarified that
+   warrior base-outfit colour is independent of kingdom; other-kingdom players
+   are identified by the flag above the character.
 2. **Perceived damage was much too high with the starter sword**: wild dogs
    took 1-2 swings from the bot in one of the sessions, while the operator's
    own character needs 6-7 swings. The bot at that point had `st=90, ht=90,
@@ -151,21 +224,25 @@ credentials were rotated or the accounts were replaced.
 
 ## 5. Open items after the follow-up
 
-- Repeat the second-client check with an equipped starter sword and a durable
-  target; the bounded post-checkpoint run covered movement and one unarmed hit.
-- Use a durable target that survives 4+ swings to observe a complete
-  `14→15→16→17` chain and finisher push live.
-- Reproduce the historical damage anomaly with canonical starter stats.
-- Run the controlled exact r40250 reference-client comparison; the historical
-  graphical timing sample does not satisfy that gate.
+- Add obstacle-aware navigation or a collision-valid path source before claiming
+  graphical-player-equivalent movement; bounded straight segments are not
+  sufficient.
+- Make live-run target policy level-appropriate so a level-1 fixture does not
+  select blue wolves it cannot kill.
+- Repeat pickup only when an owned drop is actually visible, as its own bounded
+  graphical scenario with feedback collected before any next scenario.
+- Diagnose why packet-derived `restart_here` reported an alive state while the
+  graphical observer saw the corpse disappear and never saw the character
+  return.
+- Run the controlled exact r40250 reference-client comparison; neither current
+  live dispatch nor graphical observation satisfies that gate.
 
 ## 6. Cleanup performed
 
-- The hunt loop was stopped; all bot containers removed; the agent-spool
-  account lock released; the game stack remained up. No personal character was
-  modified; a personal row was read historically to position the fixtures.
-- The post-checkpoint headless client was closed cleanly after its bounded
-  movement and unarmed-attack observation.
+- Every current hunt loop stopped, runner container exited, account lock
+  released, and client session closed cleanly. The game stack remained up.
+- Only disposable dedicated bot/observer fixtures were reset and used. No
+  personal account or character participated in automation.
 
 ## 7. Files that changed in this session
 

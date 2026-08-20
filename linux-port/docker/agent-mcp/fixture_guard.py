@@ -43,12 +43,13 @@ FIXTURE_X = 957300
 FIXTURE_Y = 255200
 FIXTURE_SPAWN_RADIUS = 5000
 FIXTURE_LEVEL = 1
-MOUNTED_FIXTURE_LEVEL = 50
+MOUNTED_FIXTURE_LEVEL = 35
 MOUNTED_FIXTURE_HORSE_LEVEL = 30
 MOUNTED_FIXTURE_HORSE_HP = 50
 MOUNTED_FIXTURE_HORSE_STAMINA = 200
 
 DEFAULT_CREDENTIALS_PATH = Path(__file__).parent.parent / ".agent-private" / "live-fixture-credentials.json"
+DEFAULT_BENCHMARK_FIXTURE_PATH = Path(__file__).parent.parent / ".agent-private" / "live-validation-fixture.json"
 
 
 class FixtureGuardError(RuntimeError):
@@ -135,6 +136,37 @@ def write_credentials(value: FixtureCredentials, path: str | Path = DEFAULT_CRED
     return credentials_path
 
 
+def write_benchmark_fixture(
+    credentials: FixtureCredentials,
+    path: str | Path = DEFAULT_BENCHMARK_FIXTURE_PATH,
+) -> Path:
+    """Write the benchmark server's minimal private startup fixture."""
+    fixture_path = Path(path)
+    fixture_path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".benchmark-fixture-", dir=fixture_path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(
+                {
+                    "login": credentials.bot_login,
+                    "password": credentials.bot_password,
+                    "character": credentials.bot_character,
+                },
+                handle,
+                separators=(",", ":"),
+            )
+            handle.write("\n")
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, fixture_path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+    return fixture_path
+
+
 def assert_fixture_identity(credentials: FixtureCredentials, *, login: str | None = None, character: str | None = None) -> None:
     """Fail closed when a live test targets anything other than the fixture."""
     if login is not None and login != credentials.bot_login:
@@ -209,27 +241,67 @@ def create_run_marker(run_id: str, credentials: FixtureCredentials) -> Path:
     return marker
 
 
+def _process_is_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _lock_owner(lock_path: Path) -> tuple[str, int | None]:
+    try:
+        raw = lock_path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return "", None
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        return raw, None
+    if not isinstance(value, dict):
+        return "", None
+    run_id = value.get("run_id")
+    pid = value.get("pid")
+    return (
+        run_id if isinstance(run_id, str) else "",
+        pid if isinstance(pid, int) and not isinstance(pid, bool) else None,
+    )
+
+
 def acquire_account_lock(run_id: str, credentials: FixtureCredentials) -> Path:
-    """Exclusively claim the fixture account for one run."""
+    """Exclusively claim the fixture account, removing a proved-dead owner."""
     lock_root = _spool_root() / "locks"
     lock_root.mkdir(parents=True, exist_ok=True)
     lock_path = lock_root / f"{credentials.bot_login}.lock"
-    try:
-        descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError as error:
-        raise FixtureGuardError(
-            f"session_lock_busy: fixture account lock {lock_path} is held by another run"
-        ) from error
-    with os.fdopen(descriptor, "w") as handle:
-        handle.write(run_id + "\n")
-    return lock_path
+    for attempt in range(2):
+        try:
+            descriptor = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError as error:
+            _, pid = _lock_owner(lock_path)
+            if attempt == 0 and pid is not None and not _process_is_running(pid):
+                try:
+                    lock_path.unlink()
+                except FileNotFoundError:
+                    pass
+                continue
+            raise FixtureGuardError(
+                f"session_lock_busy: fixture account lock {lock_path} is held by another run"
+            ) from error
+        with os.fdopen(descriptor, "w") as handle:
+            json.dump({"run_id": run_id, "pid": os.getpid()}, handle, separators=(",", ":"))
+            handle.write("\n")
+        return lock_path
+    raise FixtureGuardError("session_lock_busy: stale fixture lock could not be replaced")
 
 
 def release_account_lock(run_id: str, credentials: FixtureCredentials) -> None:
     lock_path = _spool_root() / "locks" / f"{credentials.bot_login}.lock"
-    try:
-        owner = lock_path.read_text(encoding="utf-8").strip()
-    except FileNotFoundError:
+    owner, _ = _lock_owner(lock_path)
+    if not owner and not lock_path.exists():
         return
     if owner and owner != run_id:
         raise FixtureGuardError(
@@ -343,12 +415,14 @@ def build_fixture_sql(
         )
         is_mounted_profile = mounted_bot and login == credentials.bot_login
         if is_mounted_profile:
-            # Deterministic, naturally attainable level-50 warrior state:
-            # 49 level gains at their midpoint (40 HP / 20 SP), all 147 stat
-            # points assigned to ST then HT, and a full level-30 military horse.
-            hp, mp, stamina = 5240, 1240, 1135
-            random_hp, random_sp = 1960, 980
-            level, st, ht, dx, iq = MOUNTED_FIXTURE_LEVEL, 90, 67, 3, 3
+            # Deterministic, naturally attainable level-35 warrior state:
+            # 34 level gains at their midpoint (40 HP / 20 SP), starter
+            # attributes, and all 102 earned stat points left unspent. Keeping
+            # starter damage makes the mounted cadence observable on map-one
+            # monsters without manufacturing an extreme combat profile.
+            hp, mp, stamina = 2120, 940, 950
+            random_hp, random_sp = 1360, 680
+            level, st, ht, dx, iq, stat_points = MOUNTED_FIXTURE_LEVEL, 6, 4, 3, 3, 102
             horse_level = MOUNTED_FIXTURE_HORSE_LEVEL
             horse_riding = 1
             horse_hp = MOUNTED_FIXTURE_HORSE_HP
@@ -359,6 +433,7 @@ def build_fixture_sql(
             hp, mp, stamina = 760, 260, 800
             random_hp = random_sp = 0
             level, st, ht, dx, iq = FIXTURE_LEVEL, 6, 4, 3, 3
+            stat_points = 0
             horse_level = horse_riding = horse_hp = horse_stamina = 0
             horse_hp_droptime = "0"
             skill_blob = "REPEAT(CHAR(0), 1530)"
@@ -370,17 +445,61 @@ def build_fixture_sql(
             f"DELETE FROM player_index WHERE id=@aid_{esc(login)} OR pid1=@old_pid_{esc(login)} OR pid2=@old_pid_{esc(login)} OR pid3=@old_pid_{esc(login)} OR pid4=@old_pid_{esc(login)};\n"
             f"DELETE FROM player WHERE id=@old_pid_{esc(login)} OR (account_id=@aid_{esc(login)} AND name='{esc(character)}');\n"
             f"INSERT INTO player (account_id, name, job, voice, dir, x, y, z, map_index, exit_x, exit_y, exit_map_index, hp, mp, stamina, random_hp, random_sp, level, level_step, st, ht, dx, iq, exp, gold, stat_point, skill_point, skill_group, skill_level, alignment, horse_level, horse_riding, horse_hp, horse_hp_droptime, horse_stamina, last_play)\n"
-            f"VALUES (@aid_{esc(login)}, '{esc(character)}', 0, 0, 0, {FIXTURE_X}, {FIXTURE_Y}, 0, {FIXTURE_MAP_INDEX}, {FIXTURE_X}, {FIXTURE_Y}, {FIXTURE_MAP_INDEX}, {hp}, {mp}, {stamina}, {random_hp}, {random_sp}, {level}, 0, {st}, {ht}, {dx}, {iq}, 0, 0, 0, 0, 0, {skill_blob}, 0, {horse_level}, {horse_riding}, {horse_hp}, {horse_hp_droptime}, {horse_stamina}, NOW());\n"
+            f"VALUES (@aid_{esc(login)}, '{esc(character)}', 0, 0, 0, {FIXTURE_X}, {FIXTURE_Y}, 0, {FIXTURE_MAP_INDEX}, {FIXTURE_X}, {FIXTURE_Y}, {FIXTURE_MAP_INDEX}, {hp}, {mp}, {stamina}, {random_hp}, {random_sp}, {level}, 0, {st}, {ht}, {dx}, {iq}, 0, 0, {stat_points}, 0, 0, {skill_blob}, 0, {horse_level}, {horse_riding}, {horse_hp}, {horse_hp_droptime}, {horse_stamina}, NOW());\n"
             f"SET @pid_{esc(login)} = LAST_INSERT_ID();\n"
             f"INSERT INTO player_index (id, pid1, empire) VALUES (@aid_{esc(login)}, @pid_{esc(login)}, {FIXTURE_EMPIRE});\n"
             f"INSERT INTO item (owner_id, window, pos, count, vnum) VALUES (@pid_{esc(login)}, 'EQUIPMENT', 4, 1, 10);\n"
             f"INSERT INTO item (owner_id, window, pos, count, vnum) VALUES (@pid_{esc(login)}, 'INVENTORY', 0, 50, 27001);\n"
+            f"INSERT INTO item (owner_id, window, pos, count, vnum) VALUES (@pid_{esc(login)}, 'INVENTORY', 1, 50, 27004);\n"
         )
         if is_mounted_profile:
             player_statements.append(
                 f"INSERT INTO item (owner_id, window, pos, count, vnum) VALUES (@pid_{esc(login)}, 'INVENTORY', 2, 1, 50053);\n"
             )
     return "\n".join(account_statements), "\n".join(player_statements)
+
+
+def provision_fixture(
+    credentials: FixtureCredentials,
+    *,
+    mounted_bot: bool = False,
+    runtime: str | None = None,
+    database_container: str = "metin2-db",
+    runner: Any = subprocess.run,
+    which: Any = __import__("shutil").which,
+) -> dict[str, Any]:
+    """Reset only the dedicated fixture rows before an authenticated episode."""
+    selected_runtime = resolve_container_runtime(runtime, which=which)
+    account_sql, player_sql = build_fixture_sql(credentials, mounted_bot=mounted_bot)
+    command_base = [
+        selected_runtime,
+        "exec",
+        "-i",
+        database_container,
+        "sh",
+        "-ec",
+        'exec mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" "$1"',
+        "fixture-provision",
+    ]
+    for database, sql in (("account", account_sql), ("player", player_sql)):
+        try:
+            result = runner(
+                [*command_base, database],
+                input=sql,
+                text=True,
+                capture_output=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError) as error:
+            raise FixtureGuardError(
+                f"{database} fixture provisioning could not run: {type(error).__name__}"
+            ) from error
+        if result.returncode != 0:
+            raise FixtureGuardError(f"{database} fixture provisioning failed")
+    return {
+        "profile": "mounted" if mounted_bot else "foot",
+        "databases": ["account", "player"],
+    }
 
 
 _SQL_ESCAPE_OK = True

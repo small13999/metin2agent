@@ -59,9 +59,11 @@ uses the encrypted Metin2 protocol.
 
 The machine-readable source of current claims is
 [`agent-harness/capabilities.json`](agent-harness/capabilities.json). Its
-dimensions are intentionally independent: implementation, unit tests, live
-server dispatch, graphical observation, and exact r40250 reference-client
-comparison. No domain is currently strict-benchmark eligible.
+dimensions are intentionally independent per scenario: implementation, unit
+tests, live server dispatch, graphical observation, and exact r40250
+reference-client comparison. Unarmed, sword, mounted, multi-victim, push,
+foot/mounted AutoHunt, pickup, revival, and soak evidence cannot imply one
+another. No scenario is currently strict-benchmark eligible.
 
 Implemented and exercised in public tests:
 
@@ -73,14 +75,20 @@ Implemented and exercised in public tests:
   and mounted normal warrior melee; and
 - bounded AutoHunt composition with cancellation and stop conditions.
 
-The 2026-08-19/20 live findings are historical server-dispatch and graphical
-observations attached to the reviewed commit named in the ledger. They are not
-an exact reference-client comparison and are not silently promoted to current
-strict conformance.
+The 2026-08-19/20 findings now separate historical evidence from current
+foundation-branch evidence. Current automatic evidence passes foot/mounted
+combat and AutoHunt, multi-victim resolution, push synchronization,
+packet-derived revival, and a five-minute soak. Current graphical evidence
+passes sword and mounted attacks, but fails obstacle-aware movement and visible
+revival. Pickup was attempted but not demonstrated because no target died and
+no owned drop appeared. Exact reference-client comparison was not run.
 
-Important qualification: AutoHunt already contains optional looting and ownership
-checks. It is not yet a finished loot system. Loot policy, inventory-pressure
-behavior, prioritization, and sustained live validation remain open.
+Important qualifications: bounded direct movement currently has no map collision
+or pathfinding model and was observed crossing the spawn-bridge side and
+river-bank barriers. AutoHunt target policy can select blue wolves for a level-1
+fixture. AutoHunt's optional ownership-aware looting is not a finished loot
+system: loot policy, inventory pressure, prioritization, and sustained live
+validation remain open.
 
 ## Missing product capabilities
 
@@ -310,6 +318,10 @@ order:
 Each milestone should define live graphical-client evidence, packet-derived
 completion evidence, cancellation behavior, failure taxonomy, and a bounded
 multi-agent scenario before implementation starts.
+
+The next tranche is **Inventory and Equipment Foundation**. Graphical checks in
+that tranche must run one bounded scenario at a time, with structured observer
+feedback recorded before the next scenario starts.
 
 ## Questions for architecture review
 
