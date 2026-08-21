@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import datetime as dt
 import secrets
@@ -15,7 +16,7 @@ import sys
 import time
 import threading
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 try:
     from .autohunt import AutoHuntController
     from .map_identity import MapIdentityResolver
@@ -614,11 +615,6 @@ RECOVERY_RUN_SCHEMA = {
     "required": ["character", "config"],
     "additionalProperties": False,
 }
-RECOVERY_CANCEL_SCHEMA = {
-    "type": "object",
-    "properties": {},
-    "additionalProperties": False,
-}
 
 
 TOOLS = [
@@ -869,12 +865,6 @@ TOOLS = [
         "inputSchema": RECOVERY_RUN_SCHEMA,
         "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
     },
-    {
-        "name": "metin_recovery_cancel",
-        "description": "Cancel any in-flight manual recovery run for this session.",
-        "inputSchema": RECOVERY_CANCEL_SCHEMA,
-        "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False},
-    },
 ]
 TOOL_COMMANDS = {
     "metin_move_to": ("move_to", ("x", "y")),
@@ -908,7 +898,7 @@ KNOWLEDGE_TOOL_NAMES = {
     "metin_knowledge_affect",
 }
 CONSUMABLE_TOOL_NAME = "metin_use_consumable"
-RECOVERY_TOOL_NAMES = {"metin_recovery_run", "metin_recovery_cancel"}
+RECOVERY_TOOL_NAMES = {"metin_recovery_run"}
 
 # operation -> (required argument fields, rejected argument fields)
 _ITEM_OPERATION_FIELDS = {
@@ -947,23 +937,55 @@ def observation_failure(error: ObservationError) -> BridgeError:
     message = f"{error.code}: {error}"
     if details:
         message = f"{message} ({details})"
-    return BridgeError(message)
+    return BridgeError(_public_error_text(message))
+
+
+_PATHISH = re.compile(
+    r"(?:[A-Za-z]:\\[^\s\"']*|/(?:usr|opt|home|root|var|tmp|etc|mnt|srv|proc|dev)(?:/[^\s\"']*)?|\.{1,2}/[^\s\"']*)"
+)
+
+
+def _public_error_text(text: str) -> str:
+    """Strip host paths and native transport details from public error text.
+
+    Full diagnostics stay in private logs; player-facing messages carry only
+    stable codes and bounded, path-free context.
+    """
+    if not isinstance(text, str):
+        return "bridge_error"
+    cleaned = _PATHISH.sub("[redacted]", text)
+    for marker in ("m2-headless-client", "fixture.json", ".json", ".py"):
+        cleaned = cleaned.replace(marker, "[redacted]")
+    return cleaned
+
+
+def _public_error_details(details: Mapping[str, Any]) -> dict[str, Any]:
+    """Sanitize structured error details before they cross the boundary."""
+    safe: dict[str, Any] = {}
+    for key, value in details.items():
+        if isinstance(value, str):
+            safe[key] = _public_error_text(value)
+        elif isinstance(value, (int, bool)) or value is None:
+            safe[key] = value
+        else:
+            safe[key] = _public_error_text(str(value))
+    return safe
 
 
 class KnowledgeQueryError(BridgeError):
     """Bridge error carrying the stable knowledge failure code and details."""
 
     def __init__(self, message: str, code: str, details: dict[str, Any] | None = None) -> None:
-        super().__init__(f"{code}: {message}")
+        super().__init__(f"{code}: {_public_error_text(message)}")
         self.knowledge_code = code
-        self.details = dict(details or {})
+        self.details = _public_error_details(details or {})
 
 
 class RecoveryConfigError(BridgeError):
     """Bridge error carrying the stable recovery failure code."""
 
     def __init__(self, code: str, message: str) -> None:
-        super().__init__(f"{code}: {message}")
+        super().__init__(f"{code}: {_public_error_text(message)}")
         self.recovery_code = code
 
 
@@ -1053,6 +1075,39 @@ class _UnavailableKnowledge:
     def point(self, id_or_name: Any) -> dict[str, Any]:
         raise KnowledgeError("artifact_unavailable", "static knowledge is unavailable", reason=self._reason)
 
+
+def _public_character(character: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Allowlisted public DTO for one native character row.
+
+    Native rows carry the database identity (``id``/dwID) and routed
+    connection details (``port``); those stay private.  The player plane
+    sees only the selection contract: public name and slot index.
+    """
+    if not isinstance(character, Mapping):
+        return None
+    name = character.get("name")
+    index = character.get("index")
+    if not isinstance(name, str) or not name or len(name) > 24:
+        return None
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < 4:
+        return None
+    return {"name": name, "slot": index}
+
+
+def _public_characters(characters: Any) -> list[dict[str, Any]]:
+    """Project raw native rows onto allowlisted public DTOs, order-stable."""
+    if not isinstance(characters, list):
+        raise BridgeError("native client returned an invalid character list")
+    projected = [
+        dto
+        for dto in (_public_character(row) for row in characters)
+        if dto is not None
+    ]
+    if not projected:
+        raise BridgeError("native client returned an invalid character list")
+    return projected
+
+
 class M2Client:
     """Persistent Mineflayer-like facade over the native encrypted client."""
 
@@ -1072,6 +1127,8 @@ class M2Client:
             os.environ.get("M2_CLIENT_NAVIGATION_MANIFEST"),
             expected_fingerprint=os.environ.get("M2_CLIENT_NAVIGATION_FINGERPRINT"),
         )
+        self._characters: list[dict[str, Any]] = []
+        self._characters_raw: list[Any] = []
         self._knowledge_store: KnowledgeStore | None = None
         self._knowledge_unavailable_reason = "knowledge_unconfigured"
         self._load_knowledge_store()
@@ -1187,6 +1244,7 @@ class M2Client:
             return None
         return "duplicate_login_session_preempted"
 
+
     def create(self, login: str, password: str) -> dict[str, Any]:
         self.close()
         self._assert_fixture(login=login)
@@ -1212,13 +1270,10 @@ class M2Client:
         try:
             result = self._command("create", host, auth_port, game_port, login, password, timeout=30)
             characters = result.get("characters")
-            if not isinstance(characters, list):
-                raise BridgeError("native client returned an invalid character list")
-            self._characters = [
-                character
-                for character in characters
-                if isinstance(character, dict) and isinstance(character.get("id"), int) and character["id"] > 0
-            ]
+            # Raw native rows (dwID id, routed port) stay private; the
+            # session keeps them for selection while callers get DTOs.
+            self._characters_raw = characters
+            self._characters = _public_characters(characters)
             self._selected = None
             return {"ok": True, "characters": self._characters}
         except BaseException:
@@ -1229,14 +1284,8 @@ class M2Client:
         if self.process is None:
             raise BridgeError("call metin_client_create before listing characters")
         result = self._command("list")
-        characters = result.get("characters")
-        if not isinstance(characters, list):
-            raise BridgeError("native client returned an invalid character list")
-        self._characters = [
-            character
-            for character in characters
-            if isinstance(character, dict) and isinstance(character.get("id"), int) and character["id"] > 0
-        ]
+        self._characters_raw = result.get("characters")
+        self._characters = _public_characters(self._characters_raw)
         return {"ok": True, "characters": self._characters}
 
     def attack_status(self) -> dict[str, Any]:
@@ -1298,6 +1347,15 @@ class M2Client:
             str(destination_cell),
             str(quantity),
         )
+
+    def send_use_item(self, slot: int) -> dict[str, Any]:
+        """Emit one normal native use_item intention for the semantic
+        consumable layer (the ConsumableDriver transport contract)."""
+        if self._selected is None:
+            raise BridgeError("headless client is not in the world")
+        if isinstance(slot, bool) or not isinstance(slot, int) or not 0 <= slot <= 89:
+            raise BridgeError("slot must be an integer in [0, 89]")
+        return self._command("use_item", str(slot))
 
     def observatory_for(self, character: str) -> Observatory:
         self._validate_field("character", character, 24)
@@ -1374,17 +1432,14 @@ class M2Client:
         cancel: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         executor = self.recovery_executor_for(character)
-        merged_cancel = cancel
+        # The executor always receives a cancel callable: the shared
+        # session flag (set by close()) merged with any caller-supplied one.
         session_cancel = self._recovery_cancelled.is_set
         if cancel is not None:
             merged_cancel = lambda: cancel() or session_cancel()  # noqa: E731
         else:
             merged_cancel = session_cancel
         return executor.run(config, owner=owner, cancel=merged_cancel)
-
-    def cancel_recovery(self) -> dict[str, Any]:
-        self._recovery_cancelled.set()
-        return {"ok": True, "cancelled": True}
 
     def reset_recovery_cancellation(self) -> None:
         self._recovery_cancelled.clear()
@@ -1515,27 +1570,26 @@ class M2Client:
     def _login_with_character_locked(self, character_name: str) -> dict[str, Any]:
         if self._selected is not None:
             raise BridgeError(f"headless client is already in the world as {self._selected!r}")
+        # Selection resolves the public name/slot contract against the
+        # allowlisted DTOs, then maps back to the private native row.
         matches = [
-            character
-            for character in self._characters
-            if character.get("name") == character_name
+            dto for dto in self._characters if dto.get("name") == character_name
         ]
         if not matches:
             folded = [
-                character
-                for character in self._characters
-                if str(character.get("name", "")).casefold() == character_name.casefold()
+                dto
+                for dto in self._characters
+                if str(dto.get("name", "")).casefold() == character_name.casefold()
             ]
             matches = folded if len(folded) == 1 else []
         if not matches:
             raise BridgeError(f"character {character_name!r} is not in the authenticated account")
 
-        selected = matches[0]
-        index = selected.get("index")
-        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < 4:
-            raise BridgeError("native client returned an invalid character index")
+        # The public contract is name + slot; the native select command is
+        # 1-based over the same slot ordering.  Raw rows stay private.
+        selected_slot = matches[0]["slot"]
         try:
-            result = self._command("select", str(index + 1), timeout=20)
+            result = self._command("select", str(selected_slot + 1), timeout=20)
             selected_name = result.get("character")
             if not isinstance(selected_name, str) or not selected_name:
                 raise BridgeError("native client did not confirm character selection")
@@ -1673,6 +1727,7 @@ class M2Client:
             process = self.process
             if process is None:
                 self._characters = []
+                self._characters_raw = []
                 self._selected = None
                 return {"ok": True, "closed": True}
             try:
@@ -1694,6 +1749,7 @@ class M2Client:
                             pass
                 self.process = None
                 self._characters = []
+                self._characters_raw = []
                 self._selected = None
                 self.semantic = None
                 self.observatory = None
@@ -2010,10 +2066,6 @@ def tool_call(
             raise BridgeError("tool arguments must be an object")
         if m2_client is None:
             raise BridgeError("native client actions are unavailable in this runtime")
-        if name == "metin_recovery_cancel":
-            if arguments:
-                raise BridgeError("metin_recovery_cancel takes no arguments")
-            return m2_client.cancel_recovery()
         character = arguments.get("character")
         if not isinstance(character, str):
             raise BridgeError("character is required")
@@ -2030,7 +2082,6 @@ def tool_call(
         m2_client.reset_recovery_cancellation()
         result = m2_client.run_recovery(character, config, owner=owner)
         result["owner"] = owner
-        result["cancellable"] = True
         return result
 
     if name in AUTOMATION_TOOL_NAMES:
@@ -2351,13 +2402,13 @@ def dispatch(
         if method == "tools/call":
             result = {
                 "ok": False,
-                "error": {"code": error.knowledge_code, "message": str(error), **error.details},
+                "error": {"code": error.knowledge_code, "message": str(error), **_public_error_details(error.details)},
             }
             result = tool_result(result)
             if modern:
                 result["resultType"] = "complete"
             return {"jsonrpc": "2.0", "id": request_id, "result": result}
-        return jsonrpc_error(request_id, -32602, str(error), {"code": error.knowledge_code, **error.details})
+        return jsonrpc_error(request_id, -32602, str(error), {"code": error.knowledge_code, **_public_error_details(error.details)})
     except RecoveryConfigError as error:
         if method == "tools/call":
             result = {
@@ -2373,43 +2424,43 @@ def dispatch(
         if method == "tools/call":
             result = {
                 "ok": False,
-                "error": {"code": error.code, "message": str(error)},
+                "error": {"code": error.code, "message": _public_error_text(str(error))},
             }
             result = tool_result(result)
             if modern:
                 result["resultType"] = "complete"
             return {"jsonrpc": "2.0", "id": request_id, "result": result}
-        return jsonrpc_error(request_id, -32602, str(error), {"code": error.code})
+        return jsonrpc_error(request_id, -32602, _public_error_text(str(error)), {"code": error.code})
     except ActionError as error:
         if method == "tools/call":
             result = {
                 "ok": False,
-                "error": {"code": error.code, "message": str(error), **error.details},
+                "error": {"code": error.code, "message": _public_error_text(str(error)), **_public_error_details(error.details)},
             }
             result = tool_result(result)
             if modern:
                 result["resultType"] = "complete"
             return {"jsonrpc": "2.0", "id": request_id, "result": result}
-        return jsonrpc_error(request_id, -32602, str(error), {"code": error.code, **error.details})
+        return jsonrpc_error(request_id, -32602, _public_error_text(str(error)), {"code": error.code, **_public_error_details(error.details)})
     except ObservationError as error:
         if method == "tools/call":
             result = {
                 "ok": False,
-                "error": {"code": error.code, "message": str(error), **error.details},
+                "error": {"code": error.code, "message": _public_error_text(str(error)), **_public_error_details(error.details)},
             }
             result = tool_result(result)
             if modern:
                 result["resultType"] = "complete"
             return {"jsonrpc": "2.0", "id": request_id, "result": result}
-        return jsonrpc_error(request_id, -32602, str(error), {"code": error.code, **error.details})
+        return jsonrpc_error(request_id, -32602, _public_error_text(str(error)), {"code": error.code, **_public_error_details(error.details)})
     except BridgeError as error:
         if method == "tools/call":
-            result = {"ok": False, "error": {"code": "bridge_error", "message": str(error)}}
+            result = {"ok": False, "error": {"code": "bridge_error", "message": _public_error_text(str(error))}}
             result = tool_result(result)
             if modern:
                 result["resultType"] = "complete"
             return {"jsonrpc": "2.0", "id": request_id, "result": result}
-        return jsonrpc_error(request_id, -32602, str(error))
+        return jsonrpc_error(request_id, -32602, _public_error_text(str(error)))
 
 
 def serve(client: SpoolClient, m2_client: M2Client) -> int:

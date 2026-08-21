@@ -475,7 +475,6 @@ for line in sys.stdin:
                 "metin_knowledge_affect",
                 "metin_use_consumable",
                 "metin_recovery_run",
-                "metin_recovery_cancel",
             ],
         )
 
@@ -489,7 +488,7 @@ for line in sys.stdin:
         )
         listed = server.dispatch(client, modern_request(2, "tools/list"))
         self.assertEqual(listed["result"]["resultType"], "complete")
-        self.assertEqual(len(listed["result"]["tools"]), 28)
+        self.assertEqual(len(listed["result"]["tools"]), 27)
 
     def test_modern_request_rejects_unsupported_protocol(self):
         response = server.dispatch(
@@ -777,13 +776,13 @@ class PublicSurfaceTests(unittest.TestCase):
     def test_benchmark_mode_exposes_exactly_the_non_lifecycle_surface(self):
         operator_names = [tool["name"] for tool in server.TOOLS]
         benchmark_names = {tool["name"] for tool in server.tools_for_mode(server.BENCHMARK_MODE)}
-        self.assertEqual(len(operator_names), 28)
-        self.assertEqual(len(set(operator_names)), 28)
+        self.assertEqual(len(operator_names), 27)
+        self.assertEqual(len(set(operator_names)), 27)
         self.assertEqual(
             benchmark_names,
             set(operator_names) - server.CLIENT_TOOL_NAMES,
         )
-        self.assertEqual(len(benchmark_names), 23)
+        self.assertEqual(len(benchmark_names), 22)
         for lifecycle in ("metin_client_create", "metin_list_characters",
                           "metin_login_with_character", "metin_client_close",
                           "metin_attack_status"):
@@ -954,9 +953,62 @@ class _KnowledgeEnv:
         for entry_path, size, digest in sorted(manifest):
             blob += f"{entry_path}\0{size}\0{digest}\n".encode()
         artifact_digest = hashlib.sha256(bytes(blob)).hexdigest()
+
+        def item_row(vnum, locale, usage):
+            return {
+                "vnum": vnum,
+                "vnum_range": None,
+                "source_name": f"ITEM_{usage.upper()}",
+                "locale_name": locale,
+                "item_type": {"symbol": "ITEM_USE", "value": 1},
+                "subtype": {"symbol": "POTION", "value": 0},
+                "size": 1,
+                "anti_flags": {"raw_tokens": [], "decoded_bits": 0},
+                "flags": {"raw_tokens": [], "decoded_bits": 0},
+                "wear_flags": {"raw_tokens": [], "decoded_bits": 0},
+                "immune_flags": {"raw_tokens": [], "decoded_bits": 0},
+                "gold": 50,
+                "shop_buy_price": 100,
+                "refined_vnum": 0,
+                "refine_set": 0,
+                "magic_pct": 0,
+                "limits": [],
+                "applies": [],
+                "values": [0, 0, 0, 0, 0, 0],
+                "sockets": [0, 0, 0],
+                "specular": 0,
+                "gain_socket_pct": 0,
+                "addon_type": 0,
+                "stackable": True,
+                "stack_ceiling": 200,
+                "usage_class": usage,
+            }
+
+        items = {
+            "27001": item_row(27001, "Red Potion(HP)", "hp_instant"),
+            "27002": item_row(27002, "Blue Potion(SP)", "sp_instant"),
+        }
+        points = [{"symbol": "POINT_HP_RECOVERY", "value": 35}]
+        affect_types = [{"symbol": "AFFECT_SLOW", "value": 1}]
+        affect_bits = []
+        extensions = {}
+        catalog = {
+            "items": items,
+            "points": points,
+            "affect_types": affect_types,
+            "affect_bits": affect_bits,
+            "extensions": extensions,
+        }
+        catalog_digest = hashlib.sha256(
+            json.dumps(catalog, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+        ).hexdigest()
         document = {
             "schema_version": 1,
-            "artifact": {"kind": "metin2_static_knowledge", "digest": artifact_digest},
+            "artifact": {
+                "kind": "metin2_static_knowledge",
+                "digest": artifact_digest,
+                "catalog_digest": catalog_digest,
+            },
             "provenance": {
                 "source_category": "exact",
                 "locale": "en",
@@ -968,14 +1020,11 @@ class _KnowledgeEnv:
                 "features": {},
                 "fingerprints": {"build_fingerprint": "fp123"},
             },
-            "items": {
-                "27001": {"vnum": 27001, "usage_class": "hp_nodelay", "name": "Red Potion(HP)"},
-                "27002": {"vnum": 27002, "usage_class": "sp_nodelay", "name": "Blue Potion(SP)"},
-            },
-            "points": [{"symbol": "POINT_HP_RECOVERY", "value": 35}],
-            "affect_types": [{"symbol": "AFFECT_SLOW", "value": 1}],
-            "affect_bits": [],
-            "extensions": {},
+            "items": items,
+            "points": points,
+            "affect_types": affect_types,
+            "affect_bits": affect_bits,
+            "extensions": extensions,
         }
         handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
         json.dump(document, handle)
@@ -1036,7 +1085,7 @@ class KnowledgeLifecycleTests(unittest.TestCase):
             item = server.tool_call(None, "metin_knowledge_item",
                                     {"character": "M2B1234ABCD", "vnum": 27001}, client)
             self.assertTrue(item["ok"])
-            self.assertEqual(item["item"]["usage_class"], "hp_nodelay")
+            self.assertEqual(item["item"]["usage_class"], "hp_instant")
             point = server.tool_call(None, "metin_knowledge_point",
                                      {"character": "M2B1234ABCD", "point": "POINT_HP_RECOVERY"}, client)
             self.assertEqual(point["point"]["value"], 35)
@@ -1054,7 +1103,7 @@ class KnowledgeLifecycleTests(unittest.TestCase):
         with _KnowledgeEnv():
             client = knowledge_client()
             page = server.tool_call(None, "metin_knowledge_search_items",
-                                    {"character": "M2B1234ABCD", "usage_class": "sp_nodelay"}, client)
+                                    {"character": "M2B1234ABCD", "usage_class": "sp_instant"}, client)
             self.assertTrue(page["ok"])
             self.assertEqual([row["vnum"] for row in page["items"]], [27002])
             self.assertFalse(page["truncated"])
@@ -1103,13 +1152,6 @@ class KnowledgeSchemaTests(unittest.TestCase):
             self.call("metin_recovery_run", {"character": "c", "config": "fast"}, native)
         self.assertEqual(native.calls, [])
 
-    def test_recovery_cancel_takes_no_arguments(self):
-        class Native(FakeM2Client):
-            def cancel_recovery(self):
-                return {"ok": True, "cancelled": True}
-
-        with self.assertRaisesRegex(server.BridgeError, "takes no arguments"):
-            self.call("metin_recovery_cancel", {"character": "c"}, Native())
 
     def test_invalid_trigger_percent_maps_to_typed_invalid_config(self):
         class Native(FakeM2Client):
@@ -1155,14 +1197,8 @@ class ConsumableRecoveryDispatchTests(unittest.TestCase):
             [("use_consumable", "M2B1234ABCD", 4, None, None)],
         )
 
-    def test_recovery_dispatch_generates_owner_and_reports_cancellable(self):
+    def test_recovery_dispatch_generates_owner_without_public_cancel(self):
         observed = {}
-
-        class Executor:
-            def run(self, config, owner=None, cancel=None):
-                observed["owner"] = owner
-                observed["cancel_callable"] = callable(cancel)
-                return {"schema_version": 1, "ok": True, "terminal_reason": "not_triggered"}
 
         class Native(FakeM2Client):
             def __init__(self):
@@ -1187,31 +1223,50 @@ class ConsumableRecoveryDispatchTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(result["terminal_reason"], "not_triggered")
         self.assertTrue(observed["owner"].startswith("recovery-"))
-        # Dispatch itself passes no cancel callable; the session-bound
-        # M2Client.run_recovery merges the shared cancellation flag.
-        self.assertIsNone(observed.get("cancel_arg"))
-        self.assertTrue(result["cancellable"])
+        # Dispatch passes no cancel callable of its own; the session-bound
+        # M2Client.run_recovery injects the shared flag (tested separately).
+        self.assertIsNone(observed["cancel_arg"])
+        self.assertNotIn("cancellable", result)
         self.assertEqual(native.reset_calls, 1)
 
-    def test_recovery_cancel_sets_session_flag_until_next_login(self):
+    def test_session_run_recovery_merges_shared_cancellation_flag(self):
+        observed = {}
+
+        class Executor:
+            def run(self, config, owner=None, cancel=None):
+                observed["cancel_callable"] = callable(cancel)
+                return {"schema_version": 1, "ok": True, "terminal_reason": "not_triggered"}
+
+        client = knowledge_client()
+        client.recovery_executor = Executor()
+        client._selected = "M2B1234ABCD"
+        client.run_recovery("M2B1234ABCD", None, owner="recovery-test")
+        self.assertTrue(observed["cancel_callable"])
+
+    def test_removed_cancel_tool_is_unknown(self):
+        native = FakeM2Client()
+        with self.assertRaisesRegex(server.BridgeError, "unknown tool: metin_recovery_cancel"):
+            server.tool_call(FakeClient({"ok": True}), "metin_recovery_cancel", {}, native)
+        self.assertEqual(native.calls, [])
+
+    def test_close_sets_internal_recovery_cancellation(self):
         client = knowledge_client()
         self.assertFalse(client._recovery_cancelled.is_set())
-        cancelled = server.tool_call(FakeClient({"ok": True}), "metin_recovery_cancel", {}, client)
-        self.assertEqual(cancelled, {"ok": True, "cancelled": True})
+        client.close()
         self.assertTrue(client._recovery_cancelled.is_set())
-        # A fresh session (login) clears the stale flag.
+
+    def test_login_clears_stale_internal_cancellation_flag(self):
+        client = knowledge_client()
+        client._recovery_cancelled.set()
         client._selected = None
         client.observatory = None
+        client.semantic = None
         client.process = type(
             "_FakeProcess", (), {"poll": lambda self: 0, "wait": lambda self, timeout=None: None}
         )()
-        client._characters = [{"index": 0, "id": 7, "name": "M2B1234ABCD"}]
-        script_seen = {}
-
-        original_command = client._command
+        client._characters = [{"name": "M2B1234ABCD", "slot": 0}]
 
         def fake_command(command, *fields, **kwargs):
-            script_seen[command] = True
             if command == "select":
                 return {"ok": True, "character": "M2B1234ABCD"}
             if command == "view":
@@ -1245,7 +1300,7 @@ class ConsumableRecoveryDispatchTests(unittest.TestCase):
         client.process = type(
             "_FakeProcess", (), {"poll": lambda self: 0, "wait": lambda self, timeout=None: None}
         )()
-        client._characters = [{"index": 0, "id": 7, "name": "M2B1234ABCD"}]
+        client._characters = [{"name": "M2B1234ABCD", "slot": 0}]
 
         def fake_command(command, *fields, **kwargs):
             if command == "select":
@@ -1438,6 +1493,148 @@ class AffectSurfaceTests(unittest.TestCase):
         )
         self.assertTrue(result["ok"])
         self.assertEqual(native.calls, [("state", "M2B1234ABCD", ["player", "affects"])])
+
+
+class BoundaryDTOTests(unittest.TestCase):
+    """CAI-TB-001/007: native identity and transport data never go public."""
+
+    RAW_ROW = {"index": 2, "id": 424242, "name": "M2B1234ABCD", "port": 13000}
+
+    def test_create_and_list_return_allowlisted_dtos_only(self):
+        client = knowledge_client()
+        client._command = lambda command, *fields, **kwargs: {
+            "ok": True, "characters": [dict(self.RAW_ROW)]
+        }
+        fake_process = type(
+            "_FakeProcess", (), {"poll": lambda self: 0, "wait": lambda self, timeout=None: None}
+        )()
+        with mock.patch.object(server.subprocess, "Popen", return_value=fake_process):
+            created = client.create("account", "secret")
+        listed = client.list_characters()
+        for payload in (created, listed):
+            self.assertEqual(payload["characters"], [{"name": "M2B1234ABCD", "slot": 2}])
+            serialized = json.dumps(payload)
+            for forbidden in ("id", "port", "424242", "13000", "dwID"):
+                self.assertNotIn(f'"{forbidden}"', serialized)
+        # Raw rows stay private to the session for selection.
+        self.assertEqual(client._characters_raw, [dict(self.RAW_ROW)])
+        client.close()
+        self.assertEqual(client._characters_raw, [])
+
+    def test_m2client_send_use_item_is_the_consumable_driver(self):
+        """M2Client satisfies ConsumableDriver via one normal native command;
+        no second semantic action path is involved."""
+        client = knowledge_client()
+        seen = []
+
+        def fake_command(command, *fields, **kwargs):
+            seen.append((command, fields))
+            return {"ok": True, "packet_summary": {"header": 71}}
+
+        client.process = type(
+            "_FakeProcess", (), {"poll": lambda self: 0, "wait": lambda self, timeout=None: None}
+        )()
+        client._selected = "M2B1234ABCD"
+        with mock.patch.object(client, "_command", side_effect=fake_command):
+            reply = client.send_use_item(7)
+        self.assertEqual(seen, [("use_item", ("7",))])
+        self.assertTrue(reply["ok"])
+        # The driver contract SemanticConsumables expects.
+        self.assertTrue(hasattr(client, "observe_raw"))
+        client.close()
+
+    def test_m2client_send_use_item_rejects_bad_slots(self):
+        client = knowledge_client()
+        client._selected = "M2B1234ABCD"
+        for bad in (-1, 90, True, "3"):
+            with self.assertRaisesRegex(server.BridgeError, "slot must be an integer"):
+                client.send_use_item(bad)
+        client._selected = None
+        with self.assertRaisesRegex(server.BridgeError, "not in the world"):
+            client.send_use_item(0)
+
+    def test_login_selects_by_public_name_and_slot(self):
+        client = knowledge_client()
+        seen_commands = []
+
+        def fake_command(command, *fields, **kwargs):
+            seen_commands.append((command, fields))
+            if command == "select":
+                return {"ok": True, "character": "M2B1234ABCD"}
+            if command == "view":
+                return {
+                    "ok": True, "sequence": 1, "session_generation": 1,
+                    "map_generation": 1,
+                    "player": {"name": "M2B1234ABCD", "x": 1, "y": 2},
+                    "entities": [], "inventory": [], "equipment": [],
+                    "ground_items": [], "affects": [],
+                }
+            return {"ok": True}
+
+        client.process = type(
+            "_FakeProcess", (), {"poll": lambda self: 0, "wait": lambda self, timeout=None: None}
+        )()
+        client._characters_raw = [dict(self.RAW_ROW)]
+        client._characters = server._public_characters(client._characters_raw)
+        with mock.patch.object(client, "_command", side_effect=fake_command):
+            entered = client.login_with_character("M2B1234ABCD")
+        try:
+            self.assertTrue(entered["ok"])
+            # slot 2 -> native select argument "3"; no raw id/port is sent.
+            self.assertIn(("select", ("3",)), seen_commands)
+            serialized = json.dumps(seen_commands)
+            self.assertNotIn("424242", serialized)
+            self.assertNotIn("13000", serialized)
+        finally:
+            client.close()
+
+
+class BoundaryErrorSanitizationTests(unittest.TestCase):
+    """CAI-TB-012: host paths and native names never serialize in errors."""
+
+    def test_public_error_text_redacts_paths_and_binary_names(self):
+        samples = [
+            "/opt/m2agent/knowledge.json missing",
+            "C:\\private\\trace\\client.log rotated",
+            "../secrets/fixture.json unreadable",
+            "spawn of /usr/local/bin/m2-headless-client failed",
+        ]
+        for sample in samples:
+            cleaned = server._public_error_text(sample)
+            self.assertNotIn("/", cleaned.replace("[redacted]", ""))
+            self.assertNotIn("\\", cleaned.replace("[redacted]", ""))
+            self.assertNotIn("m2-headless-client", cleaned)
+            self.assertNotIn("fixture.json", cleaned)
+
+    def test_dispatch_sanitizes_path_bearing_bridge_errors(self):
+        class Native(FakeM2Client):
+            def state(self, character, domains=None):
+                raise server.BridgeError(
+                    "artifact_unavailable: /opt/m2/private/knowledge.json not found"
+                )
+
+        native = Native()
+        response = server.dispatch(
+            FakeClient({"ok": True}),
+            modern_request(9, "tools/call", {"name": "metin_state",
+                                             "arguments": {"character": "M2B1234ABCD"}}),
+            native,
+        )
+        text = json.dumps(response)
+        self.assertNotIn("/opt/m2", text)
+        self.assertNotIn("knowledge.json", text)
+        self.assertIn("redacted", text)
+
+    def test_knowledge_query_error_details_are_sanitized(self):
+        error = server.KnowledgeQueryError(
+            "knowledge artifact not found at /opt/m2/secret/artifact.json",
+            "artifact_unavailable",
+            {"path": "/opt/m2/secret/artifact.json", "attempt": 3},
+        )
+        self.assertNotIn("/opt/m2", str(error))
+        sanitized = error.details["path"]
+        self.assertNotIn("/", sanitized.replace("[redacted]", ""))
+        self.assertNotIn("artifact.json", sanitized)
 
 
 if __name__ == "__main__":
