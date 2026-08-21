@@ -546,8 +546,43 @@ class LiveConsumableBackend:
             **({"seeded_affect": seeded_affect} if seeded_affect else {}),
         }
 
+    def _require_fresh_server_writer(self) -> None:
+        """Preflight: the game's trace writer must be initialized and not
+        exhausted.  agent_trace.cpp logs AGENT_TRACE enabled once per
+        process and disables itself permanently on budget exhaustion; a
+        missing/disabled writer can never produce scenario evidence."""
+        result = self._runner(
+            [
+                self.resources.runtime,
+                "exec",
+                self.resources.game_container,
+                "sh",
+                "-ec",
+                "grep -c 'AGENT_TRACE enabled' /var/log/syslog 2>/dev/null || "
+                "grep -c 'AGENT_TRACE enabled' /var/log/game/syslog 2>/dev/null || "
+                "echo 0",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if result.returncode != 0 or not result.stdout.strip().isdigit():
+            raise ConsumableScenarioError(
+                "server_writer_unverifiable",
+                "could not verify the game server trace writer state",
+                failure_kind="trace_defect",
+            )
+        if int(result.stdout.strip()) == 0:
+            raise ConsumableScenarioError(
+                "server_writer_not_enabled",
+                "game server trace writer never initialized; restart the "
+                "game container to obtain a fresh bounded writer",
+                failure_kind="environment_defect",
+            )
+
     def allocate_traces(self) -> dict[str, Any]:
         self._guard_admin("allocate_traces")
+        self._require_fresh_server_writer()
         factory = self._trace_factory or (
             lambda **kwargs: TraceSession(
                 client_instance_id=f"m2c-lab-{self.run_token}",
@@ -559,8 +594,16 @@ class LiveConsumableBackend:
         lane_dir = trace.lane_dir
 
         def stop_server_writer() -> None:
-            """Stop the game's server trace writer by truncating its global
-            lane through bounded container exec (administrative phase only)."""
+            """Reset the game's global server trace lane.
+
+            Exact source contract (agent_trace.cpp): the writer keeps
+            in-memory byte/event counters and an O_APPEND fd, re-initializing
+            only once per process.  A host-side truncate empties the lane;
+            whether the writer still accepts events depends on its remaining
+            budget.  A lane that stays empty through a scenario is a typed
+            trace_defect at close, and the CLI preflight requires a fresh
+            game writer (recent AGENT_TRACE enabled syslog line).
+            """
             result = self._runner(
                 [
                     self.resources.runtime,

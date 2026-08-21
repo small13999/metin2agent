@@ -51,8 +51,12 @@ class RecordingRunner:
 
     def __call__(self, command, **_kwargs):
         self.commands.append(list(command))
-        text = "\n".join(self.outputs.get(key, "") for key in self.outputs if key in command)
-        return SimpleNamespace(returncode=0, stdout=text or "0", stderr="")
+        parts: list[str] = []
+        for key, value in self.outputs.items():
+            hit = any(key == part or key in part for part in map(str, command))
+            if hit:
+                parts.append(value)
+        return SimpleNamespace(returncode=0, stdout="\n".join(parts) if parts else "0", stderr="")
 
 
 class FakeSession:
@@ -633,7 +637,7 @@ class CommandSequenceTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_knowledge_staging_mounts_readonly_and_chowns_in_volume(self):
-        runner = RecordingRunner()
+        runner = RecordingRunner(outputs={"AGENT_TRACE enabled": "1"})
         self.backend._runner = runner
         path = self.backend._stage_artifact_into_volume()
         self.assertTrue(path.startswith("/opt/m2agent/knowledge-c-hp_delayed_use-"))
@@ -708,7 +712,8 @@ class TraceFreshnessTests(unittest.TestCase):
         self.temp.cleanup()
 
     def _runner_accepting_truncate(self):
-        return RecordingRunner(outputs={"0": "0"})
+        # Answers the preflight grep count (1) and any stat with 0.
+        return RecordingRunner(outputs={"AGENT_TRACE enabled": "1"})
 
     def test_allocate_traces_creates_two_fresh_lanes_under_one_run(self):
         traces = []
@@ -769,7 +774,7 @@ class TraceFreshnessTests(unittest.TestCase):
         self.backend._trace_factory = lambda **kwargs: (
             traces.append(FakeTrace(kwargs["runs_dir"])) or traces[0]
         )
-        runner = RecordingRunner()
+        runner = RecordingRunner(outputs={"AGENT_TRACE enabled": "1"})
         self.backend._runner = runner
         # Production reads the global lane size once, after rotation: it
         # must be empty.  The truncate command itself is asserted below.
