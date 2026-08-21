@@ -42,6 +42,7 @@ ENTITIES_DOMAIN = "entities"
 GROUND_ITEMS_DOMAIN = "ground_items"
 INVENTORY_DOMAIN = "inventory"
 EQUIPMENT_DOMAIN = "equipment"
+AFFECTS_DOMAIN = "affects"
 
 SNAPSHOT_DOMAINS = (
     MAP_DOMAIN,
@@ -50,9 +51,12 @@ SNAPSHOT_DOMAINS = (
     EQUIPMENT_DOMAIN,
     GROUND_ITEMS_DOMAIN,
     ENTITIES_DOMAIN,
+    AFFECTS_DOMAIN,
 )
 # Deterministic delta ordering: map, player, entities, ground items,
-# inventory, equipment; within a domain by canonical key then event type.
+# inventory, equipment, affects; within a domain by canonical key then event
+# type.  Affects append after equipment (rank 6) so every pre-existing rank
+# and same-capture ordering is preserved.
 DELTA_DOMAIN_RANK = {
     MAP_DOMAIN: 0,
     PLAYER_DOMAIN: 1,
@@ -60,6 +64,7 @@ DELTA_DOMAIN_RANK = {
     GROUND_ITEMS_DOMAIN: 3,
     INVENTORY_DOMAIN: 4,
     EQUIPMENT_DOMAIN: 5,
+    AFFECTS_DOMAIN: 6,
 }
 RANK_DELTA_DOMAIN = {rank: domain for domain, rank in DELTA_DOMAIN_RANK.items()}
 DOMAIN_ALIASES = {"world_actors": ENTITIES_DOMAIN}
@@ -92,6 +97,25 @@ SOCKET_COUNT = 3
 NATIVE_ATTRIBUTE_COUNT = 7
 SIGNED_32_MIN = -(2**31)
 SIGNED_32_MAX = 2**31 - 1
+
+# Exact r40250 GC affect wire fields (packed ABI, headers 126/127): type is
+# DWORD, apply_on BYTE, and apply_value/flag/duration/sp_cost follow
+# TPacketAffectElement (long is 32-bit under the mandated -m32 build).
+AFFECT_FIELDS = ("type", "apply_on", "apply_value", "flag", "duration", "sp_cost")
+AFFECT_TYPE_MAX = 2**32 - 1
+AFFECT_APPLY_ON_MAX = 255
+_AFFECT_FIELD_BOUNDS = {
+    "type": (0, AFFECT_TYPE_MAX),
+    "apply_on": (0, AFFECT_APPLY_ON_MAX),
+    "apply_value": (SIGNED_32_MIN, SIGNED_32_MAX),
+    "flag": (0, AFFECT_TYPE_MAX),
+    "duration": (SIGNED_32_MIN, SIGNED_32_MAX),
+    "sp_cost": (SIGNED_32_MIN, SIGNED_32_MAX),
+}
+# Defensive serialization bound: the public checkout exposes no exact
+# client/server affect-capacity constant, so the tracker caps records and
+# fails closed on malformed entries instead of guessing a source limit.
+MAX_AFFECT_RECORDS = 256
 SIGNED_16_MIN = -(2**15)
 SIGNED_16_MAX = 2**15 - 1
 
@@ -115,10 +139,18 @@ EVENT_TYPES = frozenset(
         "item_equipped",
         "item_unequipped",
         "yang_changed",
+        "affect_added",
+        "affect_changed",
+        "affect_removed",
     }
 )
 
-PLAYER_POINT_FIELDS = ("hp", "max_hp", "sp", "max_sp", "exp", "level")
+# Client-visible points including the delayed-recovery accumulators
+# (exact point IDs 35/36); they flow through the ordinary
+# player_point_changed path and stay outside the threshold whitelist.
+PLAYER_POINT_FIELDS = (
+    "hp", "max_hp", "sp", "max_sp", "exp", "level", "hp_recovery", "sp_recovery",
+)
 POSITION_FIELDS = ("x", "y", "z")
 ENTITY_DIFF_FIELDS = ("race", "name", "entity_type", "x", "y", "z", "level", "hp_percent", "dead")
 
@@ -147,6 +179,8 @@ CONDITION_KINDS = frozenset(
         "ground_item_disappeared",
         "yang_changed",
         "actor_disappeared_or_dead",
+        "affect_present",
+        "affect_removed",
         "player_point_threshold",
         "map_generation_changed",
         "no_relevant_state_changed",
@@ -160,6 +194,8 @@ _CONDITION_FIELDS = {
     "ground_item_disappeared": {"vid", "vnum"},
     "yang_changed": {"from_gold", "to_gold"},
     "actor_disappeared_or_dead": {"vid"},
+    "affect_present": {"type", "apply_on", "generation"},
+    "affect_removed": {"type", "apply_on"},
     "player_point_threshold": {"point", "threshold_percent", "at_most", "at_least"},
     "map_generation_changed": {"from_map_generation"},
     "no_relevant_state_changed": {"quiet_ms", "domains"},
@@ -172,6 +208,8 @@ _CONDITION_REQUIRED = {
     "ground_item_disappeared": set(),
     "yang_changed": set(),
     "actor_disappeared_or_dead": {"vid"},
+    "affect_present": {"type", "apply_on"},
+    "affect_removed": {"type", "apply_on"},
     "player_point_threshold": {"point"},
     "map_generation_changed": set(),
     "no_relevant_state_changed": {"quiet_ms"},
@@ -325,7 +363,10 @@ def _canonical_player(raw_player: Mapping[str, Any]) -> dict[str, Any]:
         if not isinstance(dead, bool):
             raise ObservationError("invalid_view", "player dead flag must be boolean")
         result["dead"] = dead
-    for field in ("vid", "race", "x", "y", "z", "hp", "max_hp", "sp", "max_sp", "gold", "exp", "level", "mount_vnum"):
+    for field in (
+        "vid", "race", "x", "y", "z", "hp", "max_hp", "sp", "max_sp",
+        "gold", "exp", "level", "mount_vnum", "hp_recovery", "sp_recovery",
+    ):
         value = raw_player.get(field)
         if value is None:
             continue
@@ -375,6 +416,7 @@ class Observatory:
         self._cell_lineage: dict[tuple[str, int], dict[str, Any]] = {}
         self._entity_lineage: dict[int, dict[str, Any]] = {}
         self._ground_lineage: dict[int, dict[str, Any]] = {}
+        self._affect_lineage: dict[tuple[int, int], dict[str, Any]] = {}
 
     # ------------------------------------------------------------------
     # Capture and canonical snapshots
@@ -419,11 +461,13 @@ class Observatory:
             raw_equipment = raw_view.get("equipment", [])
             raw_entities = raw_view.get("entities", [])
             raw_ground = raw_view.get("ground_items", [])
+            raw_affects = raw_view.get("affects", [])
             for name, value in (
                 ("inventory", raw_inventory),
                 ("equipment", raw_equipment),
                 ("entities", raw_entities),
                 ("ground_items", raw_ground),
+                ("affects", raw_affects),
             ):
                 if not isinstance(value, list):
                     raise ObservationError("invalid_view", f"{name} must be an array")
@@ -437,6 +481,7 @@ class Observatory:
             items = self._canonical_items(list(raw_inventory) + list(raw_equipment), revision)
             entities = self._canonical_entities(raw_entities, revision, map_generation)
             ground_items = self._canonical_ground_items(raw_ground, revision, map_generation)
+            affects = self._canonical_affects(raw_affects, revision)
             previous = self._state
 
             current = {
@@ -446,6 +491,7 @@ class Observatory:
                 "items": items,
                 "entities": entities,
                 "ground": ground_items,
+                "affects": affects,
             }
             rows = self._compute_event_rows(previous, current)
             events = self._finalize_events(rows, previous, current, observed_at, monotonic_ms)
@@ -475,6 +521,7 @@ class Observatory:
                 "equipment": equipment_records,
                 "ground_items": ground_records,
                 "entities": entity_records,
+                "affects": [affects[key] for key in sorted(affects)],
                 "domain_provenance": {
                     MAP_DOMAIN: DOMAIN_PROVENANCE,
                     PLAYER_DOMAIN: DOMAIN_PROVENANCE,
@@ -482,6 +529,7 @@ class Observatory:
                     EQUIPMENT_DOMAIN: DOMAIN_PROVENANCE,
                     GROUND_ITEMS_DOMAIN: DOMAIN_PROVENANCE,
                     ENTITIES_DOMAIN: DOMAIN_PROVENANCE,
+                    AFFECTS_DOMAIN: DOMAIN_PROVENANCE,
                 },
             }
             self._snapshot = envelope
@@ -769,6 +817,133 @@ class Observatory:
             }
         return ground
 
+    def _canonical_affects(
+        self, raw_affects: list[Any], revision: int
+    ) -> dict[tuple[int, int], dict[str, Any]]:
+        """Canonicalize packet-shaped affects keyed by (type, apply_on).
+
+        The native bridge stores the client-visible collection under exactly
+        this protocol-expressible pair: an add inserts or replaces the key
+        and a remove deletes it.  Duplicate server affects that collapse onto
+        one wire key are therefore indistinguishable client-side; no
+        occurrence identity is manufactured here.
+        """
+        affects: dict[tuple[int, int], dict[str, Any]] = {}
+        for raw in raw_affects:
+            if not isinstance(raw, Mapping):
+                raise ObservationError("invalid_view", "affect records must be mappings")
+            unknown = set(raw) - set(AFFECT_FIELDS)
+            if unknown:
+                raise ObservationError(
+                    "invalid_view",
+                    f"affect record rejects fields {sorted(str(field) for field in unknown)}",
+                    fields=sorted(str(field) for field in unknown),
+                )
+            missing = set(AFFECT_FIELDS) - set(raw)
+            if missing:
+                raise ObservationError(
+                    "invalid_view",
+                    f"affect record requires fields {sorted(missing)}",
+                    fields=sorted(missing),
+                )
+            values: dict[str, int] = {}
+            for field in AFFECT_FIELDS:
+                value = raw[field]
+                low, high = _AFFECT_FIELD_BOUNDS[field]
+                if not _is_int(value) or not low <= value <= high:
+                    raise ObservationError(
+                        "invalid_view",
+                        f"affect field {field} outside exact wire bounds {low}..{high}",
+                        field=field,
+                    )
+                values[field] = value
+            key = (values["type"], values["apply_on"])
+            if key in affects:
+                raise ObservationError(
+                    "invalid_view",
+                    "duplicate affect record for one (type, apply_on) wire key",
+                    type=values["type"],
+                    apply_on=values["apply_on"],
+                )
+            if len(affects) >= MAX_AFFECT_RECORDS:
+                raise ObservationError(
+                    "invalid_view",
+                    f"affect collection exceeds the bounded record cap of {MAX_AFFECT_RECORDS}",
+                )
+            signature = tuple(values[field] for field in AFFECT_FIELDS[2:])
+            lineage = self._affect_lineage.get(key)
+            if lineage is None or lineage["signature"] != signature:
+                generation, first_seen = (lineage["generation"] + 1 if lineage else 1), revision
+            else:
+                generation, first_seen = lineage["generation"], lineage["first_seen"]
+            self._affect_lineage[key] = {"generation": generation, "signature": signature, "first_seen": first_seen}
+            affects[key] = {
+                "type": values["type"],
+                "apply_on": values["apply_on"],
+                "apply_value": values["apply_value"],
+                "flag": values["flag"],
+                "duration": values["duration"],
+                "sp_cost": values["sp_cost"],
+                "handle": {
+                    "type": values["type"],
+                    "apply_on": values["apply_on"],
+                    "generation": generation,
+                    "first_seen_revision": first_seen,
+                    "view_revision": revision,
+                    "session_generation": self._session_generation,
+                },
+                "provenance": DOMAIN_PROVENANCE,
+            }
+        # Keys that disappeared keep their lineage; a later re-add is a new
+        # occurrence and must not inherit the previous generation.
+        occupied = set(affects)
+        for key, lineage in self._affect_lineage.items():
+            if key not in occupied and lineage["signature"] is not None:
+                lineage["signature"] = None
+        return affects
+
+    def _affect_rows(self, rows, prev_affects, curr_affects) -> None:
+        rank = DELTA_DOMAIN_RANK[AFFECTS_DOMAIN]
+        for key in sorted(set(prev_affects) - set(curr_affects)):
+            gone = prev_affects[key]
+            rows.append(
+                (
+                    rank,
+                    ("affect",) + key,
+                    "affect_removed",
+                    (),
+                    {
+                        "type": gone["type"],
+                        "apply_on": gone["apply_on"],
+                        "generation": gone["handle"]["generation"],
+                    },
+                )
+            )
+        for key in sorted(set(curr_affects) - set(prev_affects)):
+            rows.append((rank, ("affect",) + key, "affect_added", (), {"affect": curr_affects[key]}))
+        for key in sorted(set(prev_affects) & set(curr_affects)):
+            before = prev_affects[key]
+            after = curr_affects[key]
+            changes = {}
+            for field in AFFECT_FIELDS[2:]:
+                if before[field] != after[field]:
+                    changes[field] = {"from": before[field], "to": after[field]}
+            if changes:
+                rows.append(
+                    (
+                        rank,
+                        ("affect",) + key,
+                        "affect_changed",
+                        (),
+                        {
+                            "type": after["type"],
+                            "apply_on": after["apply_on"],
+                            "generation": after["handle"]["generation"],
+                            "changes": changes,
+                        },
+                    )
+                )
+
     # ------------------------------------------------------------------
     # Deterministic typed deltas
     # ------------------------------------------------------------------
@@ -798,6 +973,7 @@ class Observatory:
             self._ground_rows(rows, previous["ground"], current["ground"])
         self._player_rows(rows, previous["player"], current["player"])
         self._item_rows(rows, previous["items"], current["items"])
+        self._affect_rows(rows, previous["affects"], current["affects"])
         return rows
 
     def _player_rows(self, rows, prev_player, curr_player) -> None:
@@ -1540,6 +1716,29 @@ class Observatory:
                     normalized[name] = value
         elif kind == "actor_disappeared_or_dead":
             normalized["vid"] = condition["vid"]
+        elif kind in ("affect_present", "affect_removed"):
+            affect_type = condition.get("type")
+            apply_on = condition.get("apply_on")
+            if not _is_int(affect_type) or not 0 <= affect_type <= AFFECT_TYPE_MAX:
+                raise ObservationError(
+                    "invalid_condition",
+                    f"affect type must be an integer in 0..{AFFECT_TYPE_MAX}",
+                )
+            if not _is_int(apply_on) or not 0 <= apply_on <= AFFECT_APPLY_ON_MAX:
+                raise ObservationError(
+                    "invalid_condition",
+                    f"affect apply_on must be an integer in 0..{AFFECT_APPLY_ON_MAX}",
+                )
+            normalized.update({"type": affect_type, "apply_on": apply_on})
+            if kind == "affect_present":
+                generation = condition.get("generation")
+                if generation is not None and (not _is_int(generation) or generation < 1):
+                    raise ObservationError(
+                        "invalid_condition",
+                        "generation must be a positive integer",
+                    )
+                if generation is not None:
+                    normalized["generation"] = generation
         elif kind == "player_point_threshold":
             point = condition.get("point")
             if not isinstance(point, str) or point not in THRESHOLD_POINTS:
@@ -1707,6 +1906,25 @@ class Observatory:
             if entity["dead"]:
                 return True, {"vid": vid, "dead": True}
             return False, None
+        if kind in ("affect_present", "affect_removed"):
+            key = (condition["type"], condition["apply_on"])
+            record = next(
+                (item for item in snapshot["affects"] if (item["type"], item["apply_on"]) == key),
+                None,
+            )
+            if kind == "affect_present":
+                if record is None:
+                    return False, None
+                if "generation" in condition and record["handle"]["generation"] != condition["generation"]:
+                    return False, None
+                return True, record
+            for event in fresh_events:
+                if event["type"] != "affect_removed":
+                    continue
+                data = event["data"]
+                if (data["type"], data["apply_on"]) == key:
+                    return True, {"type": data["type"], "apply_on": data["apply_on"]}
+            return False, None
         if kind == "player_point_threshold":
             player = snapshot["player"]
             point = condition["point"]
@@ -1837,7 +2055,9 @@ class Observatory:
 
 
 __all__ = [
-    "ACTION_COMPLETED",
+    "AFFECTS_DOMAIN",
+    "AFFECT_FIELDS",
+    "AFFECT_TYPE_MAX",
     "AMBIGUOUS_ITEM_IDENTITY",
     "CONDITION_KINDS",
     "DEFAULT_CHANGE_LIMIT",
@@ -1854,15 +2074,13 @@ __all__ = [
     "ITEM_FAILURE_REASONS",
     "ITEM_WINDOWS",
     "MAP_DOMAIN",
+    "MAX_AFFECT_RECORDS",
     "MAX_CHANGE_LIMIT",
     "MAX_HISTORY_LIMIT",
     "MAX_WAIT_DELTAS",
     "ObservationError",
     "Observatory",
     "PLAYER_DOMAIN",
-    "SCHEMA_VERSION",
-    "SNAPSHOT_DOMAINS",
-    "SNAPSHOT_SOURCE",
     "STACK_MAX",
     "WINDOW_CELL_BOUNDS",
 ]

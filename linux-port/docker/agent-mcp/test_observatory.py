@@ -26,7 +26,7 @@ def item(cell=1, *, window="inventory", vnum=1000, count=1, sockets=None, attrib
 
 def view(sequence=1, *, map_generation=1, gold=10, hp=100, inventory=None,
          equipment=None, entities=None, ground_items=None, session_generation=1,
-         x=10, y=20):
+         x=10, y=20, affects=None, hp_recovery=0, sp_recovery=0):
     return {
         "ok": True,
         "view_source": "client_packets",
@@ -38,12 +38,27 @@ def view(sequence=1, *, map_generation=1, gold=10, hp=100, inventory=None,
             "name": "Fixture", "x": x, "y": y, "z": 0,
             "hp": hp, "max_hp": 100, "sp": 50, "max_sp": 50,
             "exp": 0, "level": 1, "gold": gold,
+            "hp_recovery": hp_recovery, "sp_recovery": sp_recovery,
         },
         "inventory": list(inventory or []),
         "equipment": list(equipment or []),
         "entities": list(entities or []),
         "ground_items": list(ground_items or []),
+        "affects": list(affects or []),
     }
+
+
+def affect(type_=1, apply_on=2, **overrides):
+    record = {
+        "type": type_,
+        "apply_on": apply_on,
+        "apply_value": 2000,
+        "flag": 0,
+        "duration": 30,
+        "sp_cost": 0,
+    }
+    record.update(overrides)
+    return record
 
 
 class ObservatorySnapshotTests(unittest.TestCase):
@@ -419,6 +434,236 @@ class ObservatoryConditionWhitelistTests(unittest.TestCase):
         self.assertEqual(cursor["client_instance_id"], "client-a")
         self.assertEqual(cursor["session_generation"], 3)
         self.assertEqual(cursor["map_generation"], 0)
+
+
+class ObservatoryAffectsTests(unittest.TestCase):
+    def setUp(self):
+        self.obs = Observatory("client-a", 1)
+        self.obs.capture(view(sequence=1))
+
+    def types_since(self, cursor=None):
+        return [event["type"] for event in self.obs.changes(cursor)["events"]]
+
+    def test_snapshot_provenance_ordering_and_handle(self):
+        snap = self.obs.capture(view(sequence=2, affects=[affect(2), affect(1)]))
+        self.assertEqual(snap["domain_provenance"]["affects"], "client_packets")
+        self.assertEqual([record["type"] for record in snap["affects"]], [1, 2])
+        handle = snap["affects"][0]["handle"]
+        self.assertEqual(
+            set(handle),
+            {"type", "apply_on", "generation", "first_seen_revision",
+             "view_revision", "session_generation"},
+        )
+        self.assertEqual(handle["generation"], 1)
+        self.assertEqual(handle["session_generation"], 1)
+        for record in snap["affects"]:
+            self.assertEqual(set(record) - {"handle"}, {
+                "type", "apply_on", "apply_value", "flag", "duration", "sp_cost",
+                "provenance",
+            })
+
+    def test_affects_domain_selection_and_filtering(self):
+        self.obs.capture(view(sequence=2, affects=[affect()]))
+        selected = self.obs.snapshot(["affects"])
+        self.assertIn("affects", selected)
+        self.assertNotIn("inventory", selected)
+        self.assertEqual(set(selected["domain_provenance"]), {"affects"})
+        self.obs.capture(view(sequence=3, affects=[affect(duration=29)], gold=11))
+        only_affects = self.obs.changes(domains=["affects"])
+        self.assertEqual({event["domain"] for event in only_affects["events"]}, {"affects"})
+        other = self.obs.changes(domains=["player"])
+        self.assertTrue(other["events"])
+        self.assertNotIn("affect_changed", [event["type"] for event in other["events"]])
+
+    def test_add_change_remove_lifecycle_events(self):
+        self.obs.capture(view(sequence=2, affects=[affect()]))
+        added = self.obs.changes()["events"]
+        self.assertEqual([event["type"] for event in added], ["affect_added"])
+        self.assertEqual(added[0]["domain"], "affects")
+        cursor = self.obs.cursor()
+        self.obs.capture(view(sequence=3, affects=[affect(duration=29)]))
+        changed = self.obs.changes(cursor)["events"]
+        self.assertEqual([event["type"] for event in changed], ["affect_changed"])
+        self.assertEqual(changed[0]["data"]["changes"], {"duration": {"from": 30, "to": 29}})
+        cursor = self.obs.cursor()
+        self.obs.capture(view(sequence=4))
+        removed = self.obs.changes(cursor)["events"]
+        self.assertEqual([event["type"] for event in removed], ["affect_removed"])
+        self.assertEqual(removed[0]["data"], {"type": 1, "apply_on": 2, "generation": 2})
+
+    def test_duplicate_wire_key_collapses_to_change(self):
+        # The native bridge keys the collection by (type, apply_on); a second
+        # server affect on the same wire key replaces the first client-side.
+        self.obs.capture(view(sequence=2, affects=[affect(apply_value=100)]))
+        cursor = self.obs.cursor()
+        snap = self.obs.capture(view(sequence=3, affects=[affect(apply_value=500)]))
+        events = self.obs.changes(cursor)["events"]
+        self.assertEqual([event["type"] for event in events], ["affect_changed"])
+        self.assertEqual(events[0]["data"]["changes"], {"apply_value": {"from": 100, "to": 500}})
+        self.assertEqual(len(snap["affects"]), 1)
+        with self.assertRaises(ObservationError) as caught:
+            self.obs.capture(view(sequence=4, affects=[affect(), affect()]))
+        self.assertEqual(caught.exception.code, "invalid_view")
+
+    def test_removal_is_conservative_across_duplicate_history(self):
+        # A remove packet carries only (type, apply_on); the tracker deletes
+        # the wire key without claiming which indistinguishable record left.
+        self.obs.capture(view(sequence=2, affects=[affect(apply_value=100)]))
+        cursor = self.obs.cursor()
+        self.obs.capture(view(sequence=3, affects=[affect(apply_value=500)]))
+        self.obs.capture(view(sequence=4))
+        removed = [event for event in self.obs.changes(cursor)["events"]
+                   if event["type"] == "affect_removed"]
+        self.assertEqual(len(removed), 1)
+        self.assertEqual(removed[0]["data"]["type"], 1)
+        self.assertEqual(removed[0]["data"]["apply_on"], 2)
+        self.assertNotIn("apply_value", removed[0]["data"])
+
+    def test_readd_after_removal_gets_new_generation(self):
+        first = self.obs.capture(view(sequence=2, affects=[affect()]))["affects"][0]["handle"]
+        self.obs.capture(view(sequence=3))
+        cursor = self.obs.cursor()
+        second = self.obs.capture(view(sequence=4, affects=[affect()]))["affects"][0]["handle"]
+        self.assertGreater(second["generation"], first["generation"])
+        self.assertEqual(self.types_since(cursor), ["affect_added"])
+
+    def test_map_warp_preserves_affects_without_reset(self):
+        self.obs.capture(view(sequence=2, affects=[affect()]))
+        cursor = self.obs.cursor()
+        snap = self.obs.capture(view(sequence=3, map_generation=2, affects=[affect()]))
+        self.assertEqual(len(snap["affects"]), 1)
+        self.assertEqual(snap["affects"][0]["handle"]["generation"], 1)
+        self.assertEqual(self.types_since(cursor), ["map_changed"])
+
+    def test_expiry_via_duration_tick_emits_change_then_removal(self):
+        self.obs.capture(view(sequence=2, affects=[affect(duration=1)]))
+        cursor = self.obs.cursor()
+        self.obs.capture(view(sequence=3, affects=[affect(duration=0)]))
+        self.assertEqual(self.types_since(cursor), ["affect_changed"])
+        cursor = self.obs.cursor()
+        self.obs.capture(view(sequence=4))
+        self.assertEqual(self.types_since(cursor), ["affect_removed"])
+
+    def test_malformed_affect_records_fail_closed(self):
+        cases = [
+            [affect(type_=-1)],
+            [affect(apply_on=256)],
+            [affect(apply_value=2**31)],
+            [affect(flag=-1)],
+            [{"type": 1, "apply_on": 2}],
+            [dict(affect(), verifier_only=1)],
+            ["not-a-record"],
+        ]
+        for bad in cases:
+            with self.subTest(record=bad):
+                with self.assertRaises(ObservationError) as caught:
+                    self.obs.capture(view(sequence=2, affects=bad))
+                self.assertIn(caught.exception.code, {"invalid_view", "verifier_field_rejected"})
+
+    def test_affect_wait_for_add_change_and_removal(self):
+        add_wait = self.obs.wait_for(
+            {"kind": "no_relevant_state_changed", "quiet_ms": 1},
+            self._sequenced(view(sequence=2, affects=[affect()])),
+            timeout_ms=20, poll_interval_ms=1,
+        )
+        self.assertTrue(add_wait["ok"])
+        obs = Observatory("client-a", 1)
+        obs.capture(view(sequence=1))
+        result = obs.wait_for(
+            {"kind": "affect_removed", "type": 1, "apply_on": 2},
+            self._sequenced(view(sequence=2, affects=[affect()]), view(sequence=3)),
+            timeout_ms=20, poll_interval_ms=1,
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["state"], {"type": 1, "apply_on": 2})
+        present = obs.wait_for(
+            {"kind": "affect_present", "type": 1, "apply_on": 2},
+            self._sequenced(view(sequence=4, affects=[affect()])),
+            timeout_ms=20, poll_interval_ms=1,
+        )
+        self.assertTrue(present["ok"])
+        self.assertEqual(present["state"]["handle"]["generation"], 2)
+        stale = Observatory("client-a", 1)
+        stale.capture(view(sequence=1, affects=[affect()]))
+        handle = stale.snapshot(["affects"])["affects"][0]["handle"]
+        result = stale.wait_for(
+            {"kind": "affect_present", "type": 1, "apply_on": 2, "generation": handle["generation"]},
+            self._sequenced(view(sequence=2)),
+            timeout_ms=20, poll_interval_ms=1,
+        )
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "timeout")
+
+    @staticmethod
+    def _sequenced(*values):
+        values = iter(values)
+        last = None
+        def observe():
+            nonlocal last
+            try:
+                last = next(values)
+            except StopIteration:
+                pass
+            return copy.deepcopy(last)
+        return observe
+
+    def test_recovery_accumulator_point_changes_are_typed_player_events(self):
+        cursor = self.obs.cursor()
+        self.obs.capture(view(sequence=2, hp_recovery=300))
+        events = self.obs.changes(cursor)["events"]
+        self.assertEqual(
+            [event["data"] for event in events],
+            [{"point": "hp_recovery", "from": 0, "to": 300}],
+        )
+        self.assertEqual({event["domain"] for event in events}, {"player"})
+        cursor = self.obs.cursor()
+        # A delayed potion drain drops the accumulator while SP rises; both
+        # transitions are ordinary typed player point deltas.
+        self.obs.capture(view(sequence=3, hp_recovery=200, sp_recovery=250))
+        events = self.obs.changes(cursor)["events"]
+        self.assertEqual(
+            [event["data"] for event in events],
+            [
+                {"point": "hp_recovery", "from": 300, "to": 200},
+                {"point": "sp_recovery", "from": 0, "to": 250},
+            ],
+        )
+        snap = self.obs.snapshot(["player"])
+        self.assertEqual(snap["player"]["hp_recovery"], 200)
+        self.assertEqual(snap["player"]["sp_recovery"], 250)
+
+    def test_recovery_points_stay_outside_threshold_whitelist(self):
+        for point in ("hp_recovery", "sp_recovery"):
+            with self.assertRaises(ObservationError) as caught:
+                self.obs.wait_for(
+                    {"kind": "player_point_threshold", "point": point, "at_most": 10},
+                    lambda: view(), timeout_ms=5, poll_interval_ms=1,
+                )
+            self.assertEqual(caught.exception.code, "invalid_condition")
+
+    def test_affects_rank_appends_after_equipment(self):
+        from observatory import DELTA_DOMAIN_RANK, EQUIPMENT_DOMAIN, SNAPSHOT_DOMAINS
+        self.assertEqual(DELTA_DOMAIN_RANK["affects"], DELTA_DOMAIN_RANK[EQUIPMENT_DOMAIN] + 1)
+        self.assertEqual(SNAPSHOT_DOMAINS[-1], "affects")
+        self.assertEqual(SNAPSHOT_DOMAINS[:6], (
+            "map_identity", "player", "inventory", "equipment",
+            "ground_items", "entities",
+        ))
+
+    def test_affect_event_orders_after_equipment_in_same_capture(self):
+        # Within one capture an affect delta is the last domain block; player
+        # and item deltas keep their historical ranks ahead of it.
+        self.obs.capture(view(sequence=2, equipment=[item(cell=4, window="equipment", vnum=19)]))
+        cursor = self.obs.cursor()
+        self.obs.capture(view(
+            sequence=3,
+            inventory=[item(cell=8, vnum=19)],
+            affects=[affect()],
+            gold=11,
+        ))
+        types = self.types_since(cursor)
+        self.assertLess(types.index("yang_changed"), types.index("item_unequipped"))
+        self.assertLess(types.index("item_unequipped"), types.index("affect_added"))
 
 
 if __name__ == "__main__":
