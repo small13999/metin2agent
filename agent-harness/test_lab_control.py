@@ -614,14 +614,14 @@ class AffectFixtureTests(unittest.TestCase):
                     "flag": 0,
                     "duration": 30,
                     "sp_cost": 0,
-                    "remainder": 0,
                 }
             ],
         )
         self.assertEqual(seeded, 1)
         sql = "\n".join(db.sqls)
         self.assertIn("INSERT INTO player.affect (dwPID,", sql)
-        for column in lab.AFFECT_SEED_FIELDS:
+        # The exact live schema column names, mapped from the wire fields.
+        for column in lab._AFFECT_COLUMNS.values():
             self.assertIn(column, sql)
 
     def test_seed_affects_rejects_unknown_and_missing_fields(self):
@@ -645,7 +645,7 @@ class AffectFixtureTests(unittest.TestCase):
     def test_seed_affects_rejects_duplicate_wire_keys(self):
         db = self._db()
         row = {"type": 1, "apply_on": 2, "apply_value": 1, "flag": 0,
-               "duration": 30, "sp_cost": 0, "remainder": 0}
+               "duration": 30, "sp_cost": 0}
         with self.assertRaises(lab.LabError) as caught:
             db.seed_affects(IDENTITY["login"], IDENTITY["character"], [row, dict(row)])
         self.assertEqual(caught.exception.code, "value_invalid")
@@ -657,7 +657,7 @@ class AffectFixtureTests(unittest.TestCase):
                 IDENTITY["login"],
                 IDENTITY["character"],
                 [{"type": 1, "apply_on": 2, "apply_value": 1, "flag": 0,
-                  "duration": 30, "sp_cost": 0, "remainder": 0}],
+                  "duration": 30, "sp_cost": 0}],
             )
         self.assertEqual(caught.exception.code, "postcondition_failed")
 
