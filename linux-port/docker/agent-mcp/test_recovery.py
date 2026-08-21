@@ -124,7 +124,7 @@ class ManualClock:
         self.value += seconds
 
 
-def snapshot(player=None, inventory=(), session_generation=1, map_generation=1, revision=1):
+def snapshot(player=None, inventory=(), equipment=(), session_generation=1, map_generation=1, revision=1):
     base_player = {
         "name": "Fixture",
         "x": 1,
@@ -159,8 +159,17 @@ def hp_config(**overrides):
     return RecoveryConfig(**fields)
 
 
-def run_executor(snapshots, config=None, consumables=None, revive=None, knowledge=None,
+def run_executor(snapshots, config=None, consumables=None, revive=None, knowledge="default",
                  clock=None, cancel=None, deadline=None, owner="job-1"):
+    if knowledge == "default":
+        knowledge = FakeKnowledge(
+            classes={
+                "potion_hp_delayed": (27001,),
+                "potion_hp_nodelay": (27004,),
+                "potion_sp_delayed": (27004,),
+                "potion_sp_nodelay": (27001,),
+            }
+        )
     observation = FakeObservation(snapshots)
     executor = RecoveryExecutor(
         observation,
@@ -249,9 +258,9 @@ class TriggerBoundaryTests(unittest.TestCase):
         config = hp_config()
         # 50/200 == 25% <= 50%: equality at any representable percentage.
         self.assertEqual(evaluate_triggers(config, {"hp": 50, "max_hp": 200}), ("hp",))
-        # 1/3 == 33.333%: cross multiplication avoids float rounding.
-        self.assertEqual(evaluate_triggers(hp_config(hp_trigger_percent=33), {"hp": 1, "max_hp": 3}), ("hp",))
-        self.assertEqual(evaluate_triggers(hp_config(hp_trigger_percent=34), {"hp": 1, "max_hp": 3}), ())
+        # 1/3 == 33.333%: exact equality holds because 1*100 <= 3*34 but not 3*33.
+        self.assertEqual(evaluate_triggers(hp_config(hp_trigger_percent=34), {"hp": 1, "max_hp": 3}), ("hp",))
+        self.assertEqual(evaluate_triggers(hp_config(hp_trigger_percent=33), {"hp": 1, "max_hp": 3}), ())
 
     def test_one_point_above_threshold_does_not_trigger(self):
         config = hp_config()
@@ -389,7 +398,9 @@ class ExecutorSuccessTests(unittest.TestCase):
         consumables = FakeConsumables()
         states = [snapshot(player={"hp": 10, "max_hp": 100}, inventory=[item_record(1, count=9)])]
         for index in range(1, 5):
-            states.append(snapshot(player={"hp": 10 + index * 25, "max_hp": 100},
+            # Rise by 12 HP per use: the resource stays at or below the exact
+            # 50 percent trigger through the fourth use and clears it after.
+            states.append(snapshot(player={"hp": 10 + index * 12, "max_hp": 100},
                                    inventory=[item_record(1, count=9 - index)], revision=index + 1))
         result = run_executor(states, consumables=consumables)
         self.assertEqual(result["terminal_reason"], "resources_restored")
@@ -434,7 +445,7 @@ class ExecutorFailureTests(unittest.TestCase):
         high = snapshot(player={"hp": 90, "max_hp": 100}, inventory=[item_record(2, count=4)], revision=2)
         result = run_executor([low, high], knowledge=knowledge)
         self.assertEqual(result["terminal_reason"], "resources_restored")
-        self.assertEqual(result["detail"]["malformed_knowledge_records"], 2)
+        self.assertEqual(result["detail"]["malformed_knowledge_records"], 4)
 
     def test_reserve_floor_blocks_final_protected_count(self):
         knowledge = FakeKnowledge(classes={"potion_hp_delayed": (27001,)})
@@ -554,13 +565,15 @@ class ExecutorFailureTests(unittest.TestCase):
             )
 
     def test_session_change_fails_closed(self):
+        first = snapshot(player={"hp": 10, "max_hp": 100}, inventory=[item_record(1)])
         shifted = snapshot(player={"hp": 10, "max_hp": 100}, session_generation=2, revision=5)
-        result = run_executor([shifted])
+        result = run_executor([first, shifted])
         self.assertEqual(result["terminal_reason"], "session_changed")
 
     def test_map_change_fails_closed(self):
+        first = snapshot(player={"hp": 10, "max_hp": 100}, inventory=[item_record(1)])
         warped = snapshot(player={"hp": 10, "max_hp": 100}, map_generation=9, revision=5)
-        result = run_executor([warped])
+        result = run_executor([first, warped])
         self.assertEqual(result["terminal_reason"], "map_changed")
 
     def test_observation_error_maps_to_observation_failed(self):
@@ -583,7 +596,9 @@ class ExecutorBoundTests(unittest.TestCase):
         consumables = FakeConsumables()
         states = [snapshot(player={"hp": 10, "max_hp": 100}, inventory=[item_record(1, count=99)])]
         for index in range(1, 12):
-            states.append(snapshot(player={"hp": 10, "max_hp": 100},
+            # Steady small gains keep the resource below the trigger so the
+            # run only stops at the configured maximum number of uses.
+            states.append(snapshot(player={"hp": min(49, 10 + index * 5), "max_hp": 100},
                                    inventory=[item_record(1, count=99 - index)], revision=index + 1))
         result = run_executor(states, config=hp_config(max_uses=4), consumables=consumables)
         self.assertEqual(result["terminal_reason"], "max_uses_reached")
@@ -592,13 +607,23 @@ class ExecutorBoundTests(unittest.TestCase):
 
     def test_time_budget_exhausted_before_any_action(self):
         clock = ManualClock()
-        result = run_executor(
-            [snapshot(player={"hp": 10, "max_hp": 100})],
-            config=hp_config(max_elapsed_seconds=30),
+
+        class SlowObservation(FakeObservation):
+            def observe(self):
+                clock.advance(40)
+                return super().observe()
+
+        observation = SlowObservation([snapshot(player={"hp": 10, "max_hp": 100}, inventory=[item_record(1)])])
+        executor = RecoveryExecutor(
+            observation,
+            FakeConsumables(),
+            knowledge=FakeKnowledge(classes={"potion_hp_delayed": (27001,)}),
             clock=clock,
         )
-        self.assertEqual(result["elapsed_seconds"], 0.0)
+        result = executor.run(hp_config(max_elapsed_seconds=30), "job-1")
         self.assertEqual(result["terminal_reason"], "time_budget_exhausted")
+        self.assertEqual(result["elapsed_seconds"], 40.0)
+        self.assertEqual(result["uses"], 0)
 
     def test_external_deadline_clamps_budget(self):
         clock = ManualClock()
@@ -609,9 +634,16 @@ class ExecutorBoundTests(unittest.TestCase):
                 return super().observe()
 
         observation = DeadlineObservation([snapshot(player={"hp": 10, "max_hp": 100}, inventory=[item_record(1)])])
-        executor = RecoveryExecutor(observation, FakeConsumables(), clock=clock)
-        result = executor.run(hp_config(max_elapsed_seconds=600), "job-1", deadline=clock() + 25)
+        executor = RecoveryExecutor(
+            observation,
+            FakeConsumables(),
+            knowledge=FakeKnowledge(classes={"potion_hp_delayed": (27001,)}),
+            clock=clock,
+        )
+        result = executor.run(hp_config(max_elapsed_seconds=600, no_progress_limit=16), "job-1", deadline=clock() + 25)
         self.assertEqual(result["terminal_reason"], "time_budget_exhausted")
+        self.assertEqual(result["elapsed_seconds"], 30.0)
+        self.assertEqual(result["uses"], 2)
 
     def test_no_progress_limit_terminates_after_repeated_failed_uses(self):
         consumables = FakeConsumables()
@@ -631,11 +663,11 @@ class ExecutorBoundTests(unittest.TestCase):
             snapshot(player={"hp": 35, "max_hp": 100}, inventory=[item_record(1, count=98)], revision=2),
             snapshot(player={"hp": 35, "max_hp": 100}, inventory=[item_record(1, count=97)], revision=3),
             snapshot(player={"hp": 60, "max_hp": 100}, inventory=[item_record(1, count=96)], revision=4),
-            snapshot(player={"hp": 85, "max_hp": 100}, inventory=[item_record(1, count=95)], revision=5),
         ]
         result = run_executor(states, config=hp_config(no_progress_limit=2), consumables=consumables)
         self.assertEqual(result["terminal_reason"], "resources_restored")
-        self.assertEqual(result["uses"], 4)
+        self.assertEqual(result["uses"], 3)
+        self.assertEqual(result["no_progress_streak"], 0)
 
     def test_cancellation_before_loop_terminates_immediately(self):
         consumables = FakeConsumables()
@@ -657,7 +689,7 @@ class ExecutorBoundTests(unittest.TestCase):
         consumables = FakeConsumables()
         states = [snapshot(player={"hp": 10, "max_hp": 100}, inventory=[item_record(1, count=200)])]
         for index in range(1, 80):
-            states.append(snapshot(player={"hp": 10, "max_hp": 100},
+            states.append(snapshot(player={"hp": min(99, 10 + index), "max_hp": 100},
                                    inventory=[item_record(1, count=200 - index)], revision=index + 1))
         result = run_executor(states, config=hp_config(max_uses=64, no_progress_limit=16), consumables=consumables)
         self.assertLessEqual(len(result["transitions"]), MAX_EVIDENCE_TRANSITIONS)

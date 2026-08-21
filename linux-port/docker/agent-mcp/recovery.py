@@ -190,14 +190,6 @@ def _reject_extra(value: Mapping[str, Any], allowed: frozenset[str], label: str)
         raise RecoveryError("invalid_config", f"{label} rejects fields {unknown}", fields=unknown)
 
 
-def _ordered_unique(classes: tuple[str, ...]) -> tuple[str, ...]:
-    seen: list[str] = []
-    for cls in classes:
-        if cls not in seen:
-            seen.append(cls)
-    return tuple(seen)
-
-
 class ObservationSource(Protocol):
     """Narrow observation protocol: one canonical Observatory snapshot."""
 
@@ -642,32 +634,35 @@ class RecoveryExecutor:
             return view, None
 
         def candidates_for(resource: str) -> tuple[Mapping[str, tuple[int, ...]] | None, str | None]:
+            """Resolve the requested resource's usage classes lazily, caching per class."""
             nonlocal knowledge_cache, knowledge_error, malformed_records
             if self._knowledge is None:
                 knowledge_error = "knowledge_store_unavailable"
                 return None, "knowledge_unavailable"
             if knowledge_cache is None:
-                cache: dict[str, tuple[int, ...]] = {}
-                try:
-                    for usage_class in _ordered_unique(config.preference("hp") + config.preference("sp")):
-                        records = self._knowledge.search_items(usage_class=usage_class, limit=KNOWLEDGE_SEARCH_LIMIT)
-                        vnums: list[int] = []
-                        for record in records or ():
-                            vnum = record.get("vnum") if isinstance(record, Mapping) else None
-                            if (
-                                _is_int(vnum)
-                                and vnum >= 0
-                                and record.get("usage_class") == usage_class
-                            ):
-                                vnums.append(vnum)
-                            else:
-                                malformed_records += 1
-                        cache[usage_class] = tuple(sorted(set(vnums)))
-                except Exception as error:
-                    knowledge_error = str(error)[:120] or type(error).__name__
-                    return None, "knowledge_unavailable"
-                knowledge_cache = cache
-            return {cls: knowledge_cache.get(cls, ()) for cls in config.preference(resource)}, None
+                knowledge_cache = {}
+            preference = config.preference(resource)
+            try:
+                for usage_class in preference:
+                    if usage_class in knowledge_cache:
+                        continue
+                    records = self._knowledge.search_items(usage_class=usage_class, limit=KNOWLEDGE_SEARCH_LIMIT)
+                    vnums: list[int] = []
+                    for record in records or ():
+                        vnum = record.get("vnum") if isinstance(record, Mapping) else None
+                        if (
+                            _is_int(vnum)
+                            and vnum >= 0
+                            and record.get("usage_class") == usage_class
+                        ):
+                            vnums.append(vnum)
+                        else:
+                            malformed_records += 1
+                    knowledge_cache[usage_class] = tuple(sorted(set(vnums)))
+            except Exception as error:
+                knowledge_error = str(error)[:120] or type(error).__name__
+                return None, "knowledge_unavailable"
+            return {cls: knowledge_cache.get(cls, ()) for cls in preference}, None
 
         def invoke_use(candidate: ConsumableCandidate, timeout: float) -> Mapping[str, Any]:
             try:
@@ -728,9 +723,32 @@ class RecoveryExecutor:
             player = snapshot["player"]
             if pending_use is not None:
                 progressed = _use_progressed(pending_use["player"], player, pending_use["resources"])
+                settled = _direct_progress(pending_use["player"], player, pending_use["resource"])
+                evidence_offered += 1
+                if len(evidence) < MAX_RECOVERY_EVIDENCE:
+                    evidence.append(
+                        {
+                            "event": "use_progress",
+                            "resource": pending_use["resource"],
+                            "use_index": pending_use["use"],
+                            "progressed": progressed,
+                            "settled": settled,
+                            "hp_before": _int_or_zero(pending_use["player"].get("hp")),
+                            "hp_after": _int_or_zero(player.get("hp")),
+                            "sp_before": _int_or_zero(pending_use["player"].get("sp")),
+                            "sp_after": _int_or_zero(player.get("sp")),
+                        }
+                    )
                 if progressed:
                     no_progress_streak = 0
-                    note("progress", use=pending_use["use"], gained=True)
+                    if settled:
+                        note("progress", use=pending_use["use"], gained=True, settled=True)
+                        pending_use = None
+                    else:
+                        # Delayed potion queued progress; wait for the real HP/SP
+                        # rise before deciding whether another use is useful.
+                        note("progress", use=pending_use["use"], gained=True, settled=False)
+                        continue
                 else:
                     no_progress_streak += 1
                     note("progress", use=pending_use["use"], gained=False, streak=no_progress_streak)
@@ -788,7 +806,7 @@ class RecoveryExecutor:
             note("use_result", resource=resource, action_ok=result.get("ok") is True, action_reason=reason[:64])
             if result.get("ok") is not True:
                 return done(_ACTION_FAILURE_TERMINALS.get(reason, "action_failed"))
-            pending_use = {"player": player, "resources": triggered, "use": uses}
+            pending_use = {"player": player, "resources": triggered, "resource": resource, "use": uses}
 
 
 def _use_progressed(before: Mapping[str, Any], after: Mapping[str, Any], resources: tuple[str, ...]) -> bool:
@@ -801,11 +819,24 @@ def _use_progressed(before: Mapping[str, Any], after: Mapping[str, Any], resourc
     """
     for resource in resources:
         direct = RESOURCE_POINT_FIELDS[resource]
-        accumulator = RESOURCE_RECOVERY_FIELDS[resource]
         if _int_or_zero(after.get(direct)) > _int_or_zero(before.get(direct)):
             return True
+        accumulator = RESOURCE_RECOVERY_FIELDS[resource]
         if _int_or_zero(after.get(accumulator)) > _int_or_zero(before.get(accumulator)):
             return True
+    return False
+
+
+def _direct_progress(before: Mapping[str, Any], after: Mapping[str, Any], resource: str) -> bool:
+    """Whether the addressed resource's direct HP/SP rose client-visibly.
+
+    Recovery-tick drain into the point also counts as a settled rise: the
+    accumulator falls while the direct value rises.  Absent fields read as
+    zero.  Only the addressed resource is inspected.
+    """
+    direct = RESOURCE_POINT_FIELDS[resource]
+    if _int_or_zero(after.get(direct)) > _int_or_zero(before.get(direct)):
+        return True
     return False
 
 
