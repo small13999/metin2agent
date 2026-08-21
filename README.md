@@ -97,8 +97,8 @@ Start with **[AGENT-ROADMAP.md](AGENT-ROADMAP.md)** and
 ### Agent capability status
 
 Machine-generated from [`agent-harness/capabilities.json`](agent-harness/capabilities.json)
-(ledger schema 3, source commit `f76a21f05bfc09ade669d1bba561e54c755bce06`,
-generated 2026-08-21T09:20:00Z) by `python3 agent-harness/render_agent_status.py`.
+(ledger schema 3, source commit `41044e3634920ce5a90c58816f717e914cbdcde9`,
+generated 2026-08-21T10:34:36Z) by `python3 agent-harness/render_agent_status.py`.
 Hand edits between the markers are overwritten and CI rejects stale bytes. Evidence and
 strict-benchmark blockers stay in the ledger; this block copies stored statuses verbatim
 and never derives or upgrades a claim.
@@ -111,11 +111,11 @@ Dimension status counts (raw ledger statuses):
 | ---  | ---: | ---: | ---: | ---: | ---: |
 | implemented | 28 | 0 | 0 | 0 | 0 |
 | not_implemented | 11 | 0 | 0 | 0 | 0 |
-| passed | 0 | 28 | 12 | 5 | 0 |
+| passed | 0 | 28 | 22 | 7 | 0 |
 | failed | 0 | 0 | 0 | 1 | 0 |
 | blocked | 0 | 0 | 0 | 0 | 0 |
-| not_exercised | 0 | 0 | 11 | 2 | 0 |
-| not_run | 0 | 11 | 12 | 27 | 39 |
+| not_exercised | 0 | 0 | 1 | 2 | 0 |
+| not_run | 0 | 11 | 12 | 25 | 39 |
 | historical_observation | 0 | 0 | 4 | 4 | 0 |
 
 Per-scenario raw statuses. Codes: `impl` implemented, `not-impl` not_implemented,
@@ -132,17 +132,17 @@ strict-benchmark eligibility.
 | collision_safe_movement | impl | pass | pass | pass | not-run |
 | direct_exchange | not-impl | not-run | not-run | not-run | not-run |
 | foot_autohunt | impl | pass | pass | hist | not-run |
-| inventory_equip | impl | pass | not-ex | not-run | not-run |
-| inventory_full | impl | pass | not-ex | not-run | not-run |
+| inventory_equip | impl | pass | pass | pass | not-run |
+| inventory_full | impl | pass | pass | not-run | not-run |
 | inventory_identical_ambiguity | impl | pass | not-ex | not-run | not-run |
-| inventory_merge_stack | impl | pass | not-ex | not-run | not-run |
-| inventory_move | impl | pass | not-ex | not-run | not-run |
-| inventory_reject_incompatible_merge | impl | pass | not-ex | not-run | not-run |
-| inventory_session_persistence | impl | pass | not-ex | not-run | not-run |
-| inventory_snapshot_completeness | impl | pass | not-ex | not-run | not-run |
-| inventory_split_stack | impl | pass | not-ex | not-run | not-run |
-| inventory_stale_handle | impl | pass | not-ex | not-run | not-run |
-| inventory_unequip | impl | pass | not-ex | not-run | not-run |
+| inventory_merge_stack | impl | pass | pass | not-run | not-run |
+| inventory_move | impl | pass | pass | not-run | not-run |
+| inventory_reject_incompatible_merge | impl | pass | pass | not-run | not-run |
+| inventory_session_persistence | impl | pass | pass | not-run | not-run |
+| inventory_snapshot_completeness | impl | pass | pass | not-run | not-run |
+| inventory_split_stack | impl | pass | pass | not-run | not-run |
+| inventory_stale_handle | impl | pass | pass | not-run | not-run |
+| inventory_unequip | impl | pass | pass | pass | not-run |
 | item_use | impl | pass | not-run | not-run | not-run |
 | metin_stones | not-impl | not-run | not-run | not-run | not-run |
 | mounted_autohunt | impl | pass | pass | pass | not-run |

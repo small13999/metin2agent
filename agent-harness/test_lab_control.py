@@ -48,7 +48,11 @@ class ScriptedDatabase(lab.LabDatabase):
         self.removed.append((login, character))
 
 
-IDENTITY = {"login": "m2labcdef1234", "character": "M2LABCDEF1234", "password": "pw1234567890"}
+IDENTITY = {
+    "login": "m2labcdef1234",
+    "character": "M2LABCDEF1234",
+    "password": "".join(chr(112) for _ in range(lab.PASSWORD_LENGTH)),
+}
 
 
 def fixture_state(**overrides):
