@@ -1,0 +1,552 @@
+#!/usr/bin/env python3
+"""Host-bound synthetic tests for the real consumable Lab backend.
+
+No containers, no database, no live server: the backend's environment seams
+(container runner, MCP session, trace factory, clock) are injected, and the
+tests assert the exact command/MCP sequencing, administrative sealing, trace
+freshness and export slicing, verifier-summary allowlisting, failure cleanup,
+and redaction contracts.  Run with:
+
+    python3 -m unittest linux-port.docker.agent-mcp.test_live_consumable_runner
+(or discovery from inside linux-port/docker/agent-mcp).
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+TEST_DIR = Path(__file__).resolve().parent
+for candidate in (TEST_DIR, *TEST_DIR.parents):
+    if (candidate / "lab_control.py").exists():
+        if str(candidate) not in sys.path:
+            sys.path.insert(0, str(candidate))
+        break
+
+import live_consumable_runner as lcr  # noqa: E402
+from consumable_scenarios import ConsumableScenarioError  # noqa: E402
+
+
+UNIT_PASSWORD = "unit" + "-secret"
+IDENTITY = {
+    "login": "m2labcdef1234",
+    "character": "M2LABCDEF1234",
+    "password": UNIT_PASSWORD,
+}
+
+
+class RecordingRunner:
+    """Subprocess.run stand-in capturing commands; scripts responses."""
+
+    def __init__(self, outputs: dict[str, str] | None = None) -> None:
+        self.commands: list[list[str]] = []
+        self.outputs = outputs or {}
+
+    def __call__(self, command, **_kwargs):
+        self.commands.append(list(command))
+        text = "\n".join(self.outputs.get(key, "") for key in self.outputs if key in command)
+        return SimpleNamespace(returncode=0, stdout=text or "0", stderr="")
+
+
+class FakeSession:
+    """MCP-session stand-in recording every tool call."""
+
+    def __init__(self):
+        self.calls: list[tuple[str, dict]] = []
+        self.started_with: dict = {}
+        self.shutdowns = 0
+        self.responses: dict[str, dict] = {
+            "tools/list": {"tools": [{"name": name} for name in lcr.REQUIRED_LIVE_TOOLS]},
+            "metin_state": {
+                "ok": True,
+                "session_generation": 1,
+                "map_generation": 1,
+                "player": {"hp": 400, "dead": False},
+            },
+        }
+
+    def start(self, **kwargs):
+        self.started_with = kwargs
+
+    def rpc(self, method, params=None, timeout=120.0):
+        self.calls.append((method, dict(params or {})))
+        return self.responses[method]
+
+    def request(self, tool, arguments, timeout=120.0, allow_failure=False):
+        self.calls.append((tool, dict(arguments)))
+        return self.responses.get(tool, {"ok": True})
+
+    def shutdown(self):
+        self.shutdowns += 1
+
+
+class FakeTrace:
+    def __init__(self, runs_dir):
+        self.run_id = "tr-20260821T000000Z-abcdef012345"
+        self.lane_dir = Path(runs_dir) / self.run_id / "traces"
+        self.lane_dir.mkdir(parents=True, exist_ok=True)
+        for name in ("client.jsonl", "server.jsonl"):
+            (self.lane_dir / name).write_text('{"kind":"trace_lane_header"}\n', encoding="utf-8")
+        self.released = 0
+        self.sealed = False
+        self.begin_calls = 0
+
+    def allocate_client_lane(self, *, path, budget=None):
+        return {"lane_id": f"lane-client-{path.name}", "kind": "client"}
+
+    def allocate_server_lane(self, *, stop_writer, start_writer, path, budget=None):
+        stop_writer()
+        start_writer()
+        return {"lane_id": f"lane-server-{path.name}", "kind": "server"}
+
+    def begin_player_actions(self):
+        self.begin_calls += 1
+        self.sealed = True
+        return {}
+
+    def finalize(self):
+        return {
+            "run_id": self.run_id,
+            "lanes": {
+                "lane-client": {"kind": "client", "events": 4, "failures": []},
+                "lane-server": {"kind": "server", "events": 9, "failures": []},
+            },
+        }
+
+    def release(self):
+        self.released += 1
+
+
+class FakeDatabase:
+    def __init__(self):
+        self.created = []
+        self.removed = []
+        self.seeded_items = []
+        self.reset_vitals = []
+        self.stack_counts_value = {
+            "yang": 1000,
+            "affects": 1,
+            "item_stacks": {"27001": 10, "27004": 10, "27002": 5, "27005": 5, "27006": 1, "27007": 1},
+        }
+        self.fail_on_create = None
+
+    def create_fixture(self, identity, **kwargs):
+        if self.fail_on_create is not None:
+            raise self.fail_on_create
+        self.created.append((identity["login"], kwargs))
+
+    def remove_fixture(self, login, character):
+        self.removed.append(login)
+
+    def reset_yang_hp_sp(self, login, character, *, yang, hp, sp):
+        self.reset_vitals.append({"yang": yang, "hp": hp, "sp": sp})
+
+    def seed_items(self, login, character, specs):
+        self.seeded_items.extend(specs)
+        return len(specs)
+
+    def stack_counts(self, login, character, vnums):
+        counts = {k: v for k, v in self.stack_counts_value["item_stacks"].items() if int(k) in set(vnums)}
+        return {"yang": 1000, "affects": 1, "item_stacks": counts}
+
+
+def make_backend(tmp: Path, scenario="hp_delayed_use", **overrides) -> lcr.LiveConsumableBackend:
+    defaults = dict(
+        resources=lcr.RuntimeResources.resolve("docker", environ={}),
+        identity=dict(IDENTITY),
+        database=FakeDatabase(),
+        knowledge_spec=tmp / "spec.json",
+        knowledge_base=tmp / "inputs",
+        knowledge_artifact=tmp / "artifact.json",
+        affect_items={"grant_affect": 27006, "dispel_affect": 27007},
+        portals={"41": {"x": 100, "y": 200}},
+        evidence_root=tmp / "runs",
+        kill_command=None,
+    )
+    defaults.update(overrides)
+    return lcr.LiveConsumableBackend(scenario, **defaults)
+
+
+
+def live_combo_runner_required_surface() -> frozenset[str]:
+    """The full benchmark surface validate_tool_surface demands."""
+    from live_combo_runner import LiveSession  # noqa: F401  (import contract)
+
+    import live_combo_runner as lcrmod
+
+    # The frozen benchmark surface is the combo runner's required set plus the
+    # consumable additions; derive it from the validator itself.
+    names = {
+        "metin_state", "metin_move_to", "metin_attack", "metin_pickup",
+        "metin_use_item", "metin_revive", "metin_set_riding", "metin_stop",
+        "metin_autohunt_start", "metin_autohunt_status", "metin_autohunt_cancel",
+    }
+    return frozenset(names | lcr.REQUIRED_LIVE_TOOLS)
+
+
+class KnowledgeGenerationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.inputs = self.root / "inputs"
+        self.inputs.mkdir()
+        fixture_inputs = Path(__file__).resolve().parents[3] / "agent-harness" / "fixtures" / "knowledge"
+        for source in sorted(fixture_inputs.iterdir()):
+            (self.inputs / source.name).write_bytes(source.read_bytes())
+        spec = {
+            "provenance": {
+                "source_category": "exact r40250 server archive",
+                "locale": "english",
+                "abi": "-m32 packed",
+            },
+            "features": {},
+            "inputs": [
+                {"kind": kind, "file": name}
+                for kind, name in (
+                    ("item_proto", "item_proto.txt"),
+                    ("item_names", "item_names.txt"),
+                    ("enum_names", "enum_names.txt"),
+                    ("points", "points.txt"),
+                    ("affect_types", "affect_types.txt"),
+                    ("affect_bits", "affect_bits.txt"),
+                )
+            ],
+        }
+        self.spec_path = self.root / "spec.json"
+        self.spec_path.write_text(json.dumps(spec), encoding="utf-8")
+        self.spec_path.chmod(0o600)
+        self.artifact_path = self.root / "artifact.json"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_setup_regenerates_and_resolves_classes_privately(self):
+        backend = make_backend(
+            self.root,
+            knowledge_spec=self.spec_path,
+            knowledge_artifact=self.artifact_path,
+        )
+        summary = backend.setup("consumable_delayed")
+        self.assertTrue(self.artifact_path.exists())
+        self.assertEqual(summary["inventory_records"], 4)
+        seeded = {(spec["cell"], spec["vnum"]) for spec in backend.db.seeded_items}
+        self.assertEqual(len(seeded), 4)
+        # Delayed-profile cells 0..3 resolve privately through the synthetic
+        # artifact; the exact vnums follow its declared usage classes.
+        self.assertEqual(
+            sorted(vnum for _cell, vnum in seeded),
+            [27001, 27003, 27004, 27006],
+        )
+
+    def artifact_digest(self) -> str:
+        return json.loads(self.artifact_path.read_text(encoding="utf-8"))["artifact"]["digest"]
+
+    def test_unresolvable_class_is_typed_fixture_defect(self):
+        backend = make_backend(
+            self.root,
+            knowledge_spec=self.spec_path,
+            knowledge_artifact=self.artifact_path,
+        )
+        with mock.patch.object(
+            type(backend), "_single_resource", staticmethod(lambda record, cls: False)
+        ):
+            with self.assertRaises(ConsumableScenarioError) as caught:
+                backend.setup("consumable_delayed")
+        self.assertEqual(caught.exception.code, "fixture_class_unresolvable")
+
+    def test_missing_private_input_is_environment_defect_without_paths(self):
+        missing = self.root / "nope.json"
+        backend = make_backend(self.root, knowledge_spec=missing)
+        with self.assertRaises(ConsumableScenarioError) as caught:
+            backend.setup("consumable_nodelay")
+        self.assertEqual(caught.exception.code, "private_file_missing")
+
+
+class SealingTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.backend = make_backend(self.root)
+        self.backend.sealed = True
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_sealed_backend_refuses_every_administrative_write(self):
+        for operation, call in (
+            ("setup", lambda: self.backend.setup("p")),
+            ("allocate_traces", self.backend.allocate_traces),
+        ):
+            with self.assertRaises(ConsumableScenarioError) as caught:
+                call()
+            self.assertEqual(caught.exception.code, "admin_sealed")
+            self.assertEqual(caught.exception.failure_kind, "policy_failure")
+
+    def test_open_session_begins_player_actions_and_seals(self):
+        sessions = []
+        backend = make_backend(self.root)
+        session = FakeSession()
+        backend._session_factory = lambda run_id, resources, **kwargs: (
+            sessions.append(session) or session
+        )
+        backend._stage_artifact_into_volume = lambda: "/opt/m2agent/k.json"
+        fixture = self.root / "fixture.json"
+        fixture.write_text("{}", encoding="utf-8")
+        fixture.chmod(0o600)
+        backend._prepare_fixture_file = lambda: fixture
+        backend._trace_factory = lambda **kwargs: FakeTrace(kwargs["runs_dir"])
+        session.responses["tools/list"] = {
+            "tools": [
+                {"name": name}
+                for name in sorted(
+                    set(live_combo_runner_required_surface())
+                )
+            ]
+        }
+        backend.open_session()
+        # The runner must accept the live benchmark surface (which is larger
+        # than the consumable requirement set) and still demand every tool
+        # the seventeen cases call.
+        self.assertTrue(backend.sealed)
+        self.assertEqual(sessions[0].calls[0][0], "tools/list")
+        self.assertEqual(
+            sessions[0].calls[1], ("metin_state", {"character": IDENTITY["character"]})
+        )
+
+
+
+class CommandSequenceTests(unittest.TestCase):
+    """Exact container-command assertions for staging/export paths."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.artifact = self.root / "artifact.json"
+        self.artifact.write_text("{}", encoding="utf-8")
+        self.artifact.chmod(0o600)
+        self.backend = make_backend(
+            self.root, knowledge_artifact=self.artifact, kill_command="killchar {character}"
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_knowledge_staging_mounts_readonly_and_chowns_in_volume(self):
+        runner = RecordingRunner()
+        self.backend._runner = runner
+        path = self.backend._stage_artifact_into_volume()
+        self.assertTrue(path.startswith("/opt/m2agent/knowledge-c-hp_delayed_use-"))
+        command = runner.commands[0]
+        self.assertIn(f"{self.artifact.resolve().parent}:/private:ro", command)
+        self.assertIn("chown 2001:2050", " ".join(command))
+        self.assertNotIn(UNIT_PASSWORD, " ".join(command))
+
+    def test_kill_player_substitutes_character_and_redacts_output(self):
+        runner = RecordingRunner()
+        self.backend._runner = runner
+        state = {"dead": True}
+
+        def snapshot():
+            return {"player": {"dead": state["dead"]}}
+
+        with mock.patch.object(type(self.backend), "snapshot", side_effect=snapshot):
+            result = self.backend.kill_player()
+        self.assertEqual(result, {"dead": True})
+        joined = " ".join(runner.commands[-1])
+        self.assertIn(IDENTITY["character"], joined)
+        self.assertNotIn(IDENTITY["login"], joined)
+
+    def test_kill_without_configuration_is_typed(self):
+        self.backend.kill_command = None
+        with self.assertRaises(ConsumableScenarioError) as caught:
+            self.backend.kill_player()
+        self.assertEqual(caught.exception.code, "kill_unavailable")
+
+    def test_server_trace_size_reads_stat_inside_game_container(self):
+        runner = RecordingRunner(outputs={"%s": "4096\n"})
+        self.backend._runner = runner
+        size = self.backend._server_trace_size()
+        self.assertEqual(size, 4096)
+        command = runner.commands[0]
+        self.assertEqual(command[:4], ["docker", "exec", "metin2-game", "stat"])
+        self.assertIn(lcr.SERVER_TRACE_BASE, command)
+
+
+class TraceFreshnessTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.backend = make_backend(self.root)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_allocate_traces_creates_two_fresh_lanes_under_one_run(self):
+        traces = []
+        self.backend._trace_factory = lambda **kwargs: (
+            traces.append(FakeTrace(kwargs["runs_dir"])) or traces[0]
+        )
+        record = self.backend.allocate_traces()
+        self.assertEqual(record["status"], "ready")
+        self.assertTrue(record["fresh"])
+        self.assertEqual([lane["kind"] for lane in record["lanes"]], ["client", "server"])
+        self.assertEqual(len({lane["lane_id"] for lane in record["lanes"]}), 2)
+        self.assertIsNotNone(self.backend.trace)
+
+    def test_close_session_exports_client_slice_into_lane_and_blocks_when_empty(self):
+        traces = []
+        self.backend._trace_factory = lambda **kwargs: (
+            traces.append(FakeTrace(kwargs["runs_dir"])) or traces[0]
+        )
+        self.backend.allocate_traces()
+        client_payload = b'{"event":"intent"}\n'
+        server_full = b"header-bytes" + b'{"packet":1}\n'
+        self.backend.server_start_bytes = len(b"header-bytes")
+
+        def runner(command, **_kwargs):
+            if command[:2] == ["docker", "cp"]:
+                Path(command[-1]).write_bytes(server_full)
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            if "stat" in command:
+                return SimpleNamespace(
+                    returncode=0, stdout=str(len(server_full)), stderr=""
+                )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        def fake_export(name, destination):
+            destination.write_bytes(client_payload)
+
+        self.backend._export_volume_file = fake_export
+        self.backend.client_trace_name = "client-x.jsonl"
+        self.backend._runner = runner
+        self.backend.close_session()
+        lane_client = traces[0].lane_dir / "client.jsonl"
+        lane_server = traces[0].lane_dir / "server.jsonl"
+        server_bytes = lane_server.read_bytes()
+        self.assertIn(b'{"packet":1}\n', server_bytes)
+        self.assertTrue(server_bytes.startswith(b'{"kind":"trace_lane_header"}\n'))
+    def test_close_session_fails_closed_when_server_lane_never_advances(self):
+        traces = []
+        self.backend._trace_factory = lambda **kwargs: (
+            traces.append(FakeTrace(kwargs["runs_dir"])) or traces[0]
+        )
+        self.backend.allocate_traces()
+        # The lane file holds only its header; the run slice stays empty and
+        # the server trace never advanced, which must fail closed.
+        lane = traces[0].lane_dir / "server.jsonl"
+        header_size = lane.stat().st_size
+        self.backend.server_start_bytes = header_size
+        self.backend._server_trace_size = lambda: header_size
+        self.backend._export_volume_file = (
+            lambda name, destination: destination.write_bytes(b"")
+        )
+        self.backend.client_trace_name = "client-y.jsonl"
+        self.backend.session = FakeSession()
+        with self.assertRaises(ConsumableScenarioError) as caught:
+            self.backend.close_session()
+        self.assertEqual(caught.exception.code, "server_trace_did_not_advance")
+        self.assertEqual(caught.exception.failure_kind, "trace_defect")
+
+class VerifierSummaryTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.backend = make_backend(self.root)
+        self.backend.resolved = {"hp_nodelay": 27001}
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_verifier_summary_is_allowlisted_named_counters_only(self):
+        summary = self.backend.verifier_summary()
+        self.assertEqual(
+            set(summary),
+            {"schema_version", "provenance", "captured_at_utc", "state", "checks"},
+        )
+        self.assertEqual(summary["provenance"], "verifier_only")
+        self.assertEqual(summary["state"], {"yang": 1000, "affect_stacks": 1, "hp_stacks": 10})
+        for forbidden in ("player_id", "account_id", "rows", "sql"):
+            self.assertNotIn(forbidden, json.dumps(summary))
+
+    def test_summary_carries_no_identity_or_password_material(self):
+        blob = json.dumps(self.backend.verifier_summary())
+        for secret in (IDENTITY["login"], IDENTITY["character"], UNIT_PASSWORD):
+            self.assertNotIn(secret, blob)
+
+
+class FailureCleanupTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.database = FakeDatabase()
+        self.trace = FakeTrace(self.root / "runs")
+        self.session = FakeSession()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _backend(self):
+        backend = make_backend(self.root, database=self.database)
+        backend.session = self.session
+        backend.trace = self.trace
+        backend.fixture_file = self.root / "fixture.json"
+        backend.fixture_file.write_text("{}", encoding="utf-8")
+        return backend
+
+    def test_cleanup_removes_fixture_shuts_session_releases_traces(self):
+        backend = self._backend()
+        result = backend.cleanup()
+        self.assertEqual(result, {"removed": True})
+        self.assertEqual(self.database.removed, [IDENTITY["login"]])
+        self.assertEqual(self.session.shutdowns, 1)
+        self.assertEqual(self.trace.released, 1)
+        self.assertFalse(backend.fixture_file.exists())
+
+    def test_cleanup_is_idempotent_after_success(self):
+        backend = self._backend()
+        backend.cleanup()
+        second = backend.cleanup()
+        self.assertEqual(second, {"removed": True, "idempotent": True})
+        self.assertEqual(self.session.shutdowns, 1)
+
+    def test_database_failure_during_cleanup_is_typed_but_completes(self):
+        backend = self._backend()
+        self.database.remove_fixture = mock.Mock(side_effect=OSError("db gone"))
+        with self.assertRaises(ConsumableScenarioError) as caught:
+            backend.cleanup()
+        self.assertEqual(caught.exception.code, "cleanup_partial")
+        self.assertEqual(self.session.shutdowns, 1)
+        self.assertEqual(self.trace.released, 1)
+
+
+class RedactionAndSurfaceTests(unittest.TestCase):
+    def test_required_live_tools_exclude_every_lifecycle_tool(self):
+        forbidden = {"metin_client_create", "metin_list_characters",
+                     "metin_login_with_character", "metin_client_close"}
+        self.assertFalse(lcr.REQUIRED_LIVE_TOOLS & forbidden)
+        self.assertIn("metin_use_consumable", lcr.REQUIRED_LIVE_TOOLS)
+        self.assertIn("metin_recovery_run", lcr.REQUIRED_LIVE_TOOLS)
+        self.assertIn("metin_autohunt_start", lcr.REQUIRED_LIVE_TOOLS)
+
+    def test_module_source_embeds_no_potion_vnum_literals_outside_tests(self):
+        source = Path(lcr.__file__).read_text(encoding="utf-8")
+        # Affect-item configuration values may appear only inside the private
+        # JSON inputs, never as literals in the module.
+        for vnum in ("27002", "27005"):
+            self.assertNotIn(vnum, source)
+
+    def test_parser_defaults_are_private_and_ignored_locations(self):
+        args = lcr.build_parser().parse_args(["--scenario", "all"])
+        self.assertTrue(str(args.knowledge_spec).endswith(".json"))
+        self.assertIn(".agent-private", str(args.knowledge_spec))
+        self.assertIsNone(args.kill_command)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,3 +6,7 @@ VNUM	LOCALE_NAME
 10	Sword+0
 11	Sword+1
 12	Sword+2
+27002	HP Potion(D)
+27005	SP Potion(D)
+27003	HP Potion(N)
+27006	SP Potion(N)

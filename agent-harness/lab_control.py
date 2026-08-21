@@ -86,6 +86,19 @@ RATE_MAX = 20_000
 PROVENANCE_ADMINISTRATIVE = "administrative_setup"
 PROVENANCE_VERIFIER = "verifier_only"
 PROVENANCE_LABELS = (PROVENANCE_ADMINISTRATIVE, PROVENANCE_VERIFIER)
+#: Allowlisted affect seed fields: the exact client-visible GC-126 wire
+#: fields (consumable_scenarios._AFFECT_FIELDS) plus the authoritative
+#: remaining-tick column.  Nothing else may be seeded administratively.
+AFFECT_SEED_FIELDS = (
+    "type",
+    "apply_on",
+    "apply_value",
+    "flag",
+    "duration",
+    "sp_cost",
+    "remainder",
+)
+
 #: Bounded in-memory provenance history per scenario run; doctrine requires
 #: bounded state, so the oldest entry is evicted once the cap is reached.
 PROVENANCE_HISTORY_LIMIT = 256
@@ -680,6 +693,123 @@ WHERE id={ref};
             except RuntimeError:
                 presence[table] = False
         return presence
+
+    # -- affect fixtures ---------------------------------------------------------
+
+    def seed_affects(
+        self,
+        login: str,
+        character: str,
+        rows: list[dict[str, Any]],
+    ) -> int:
+        """Seed exact affect rows from allowlisted administrative specs.
+
+        Each row carries the six client-visible GC-126 wire fields
+        (``type``, ``apply_on``, ``apply_value``, ``flag``, ``duration``,
+        ``sp_cost``) plus an optional remaining-tick remainder.  Only these
+        fields are accepted; anything else is a typed rejection.  This is
+        administrative/verifier-provenance fixture preparation for the
+        naturally attainable affect lifecycle cases -- never a player path.
+        """
+        self._guard(login, character)
+        if not isinstance(rows, list) or not rows:
+            raise LabError("value_invalid", "seed_affects requires at least one row")
+        normalized: list[tuple[int, int, int, int, int, int]] = []
+        seen: set[tuple[int, int]] = set()
+        for index, row in enumerate(rows):
+            if not isinstance(row, dict):
+                raise LabError("value_invalid", f"affect row {index} must be an object")
+            unknown = set(row) - set(AFFECT_SEED_FIELDS)
+            if unknown:
+                raise LabError(
+                    "value_invalid",
+                    f"affect row {index} rejects fields: {', '.join(sorted(unknown))}",
+                )
+            missing = set(AFFECT_SEED_FIELDS) - set(row)
+            if missing:
+                raise LabError(
+                    "value_invalid",
+                    f"affect row {index} requires fields: {', '.join(sorted(missing))}",
+                )
+            values = tuple(
+                _int_field(row[field], f"affect[{index}].{field}", 0, 0xFFFFFFFF)
+                for field in AFFECT_SEED_FIELDS
+            )
+            key = (values[0], values[1])
+            if key in seen:
+                raise LabError(
+                    "value_invalid",
+                    f"duplicate affect wire key type={values[0]} apply_on={values[1]}",
+                )
+            seen.add(key)
+            normalized.append(values)
+        ref = self._player_ref(login, character)
+        columns = ", ".join(AFFECT_SEED_FIELDS)
+        values_sql = ",\n    ".join(
+            "(" + ref + ", " + ", ".join(str(value) for value in row) + ")"
+            for row in normalized
+        )
+        sql = (
+            f"INSERT INTO player.affect (dwPID, {columns}) VALUES\n    {values_sql};"
+        )
+        self.execute(sql)
+        counted = self.affect_count(login, character)
+        if counted != len(normalized):
+            raise LabError(
+                "postcondition_failed",
+                f"expected {len(normalized)} seeded affect rows, found {counted}",
+            )
+        return len(normalized)
+
+    def clear_affects(self, login: str, character: str) -> None:
+        self._guard(login, character)
+        ref = self._player_ref(login, character)
+        self.execute(f"DELETE FROM player.affect WHERE dwPID={ref};")
+
+    def affect_count(self, login: str, character: str) -> int:
+        self._guard(login, character)
+        ref = self._player_ref(login, character)
+        row = self._query_row(f"SELECT COUNT(*) FROM player.affect WHERE dwPID={ref};")
+        return int(row[0]) if row else 0
+
+    # -- verifier counters -------------------------------------------------------
+
+    def stack_counts(
+        self,
+        login: str,
+        character: str,
+        vnums: list[int],
+    ) -> dict[str, Any]:
+        """Verifier-only named counters over the fixture's own rows.
+
+        Returns Yang, the authoritative affect-row count, and per-vnum stack
+        totals restricted to the caller-supplied vnum list.  No database row
+        identifier crosses this boundary; callers build allowlisted summaries.
+        """
+        self._guard(login, character)
+        checked = [
+            _int_field(vnum, "stack vnum", 1, VITAL_MAX)
+            for vnum in vnums
+        ]
+        ref = self._player_ref(login, character)
+        item_stacks: dict[str, int] = {}
+        if checked:
+            distinct = sorted(set(checked))
+            vnum_list = ", ".join(str(vnum) for vnum in distinct)
+            rows = self._query_column(
+                f"SELECT vnum, SUM(count) FROM player.item "
+                f"WHERE owner_id={ref} AND vnum IN ({vnum_list}) GROUP BY vnum;"
+            )
+            for line in rows:
+                name, _, total = line.partition("\t")
+                item_stacks[str(int(name))] = int(total)
+        gold_row = self._query_row(f"SELECT gold FROM player.player WHERE id={ref};")
+        yang = int(gold_row[0]) if gold_row else 0
+        return {
+            "yang": yang,
+            "affects": self.affect_count(login, character),
+            "item_stacks": item_stacks,
+        }
 
 
 #: Semantic window/cell -> window-relative position stored in

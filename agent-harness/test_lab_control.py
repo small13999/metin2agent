@@ -592,5 +592,100 @@ class EquipmentPositionTests(unittest.TestCase):
         self.assertEqual(lab.wire_pos("equipment", 31), 121)
 
 
+
+class AffectFixtureTests(unittest.TestCase):
+    """Narrow Lab-only affect preparation and verifier counters."""
+    def _db(self, responses=None):
+        return ScriptedDatabase(responses=responses or {})
+
+    def test_seed_affects_writes_exact_wire_columns(self):
+        db = self._db(
+            # First read: pre-count; second read: postcondition after INSERT.
+            {"SELECT COUNT(*) FROM player.affect": ["1"]},
+        )
+        seeded = db.seed_affects(
+            IDENTITY["login"],
+            IDENTITY["character"],
+            [
+                {
+                    "type": 1,
+                    "apply_on": 2,
+                    "apply_value": 100,
+                    "flag": 0,
+                    "duration": 30,
+                    "sp_cost": 0,
+                    "remainder": 0,
+                }
+            ],
+        )
+        self.assertEqual(seeded, 1)
+        sql = "\n".join(db.sqls)
+        self.assertIn("INSERT INTO player.affect (dwPID,", sql)
+        for column in lab.AFFECT_SEED_FIELDS:
+            self.assertIn(column, sql)
+
+    def test_seed_affects_rejects_unknown_and_missing_fields(self):
+        db = self._db()
+        with self.assertRaises(lab.LabError) as caught:
+            db.seed_affects(
+                IDENTITY["login"],
+                IDENTITY["character"],
+                [{"type": 1, "apply_on": 2, "owner_id": 7}],
+            )
+        self.assertEqual(caught.exception.code, "value_invalid")
+        with self.assertRaises(lab.LabError) as caught:
+            db.seed_affects(
+                IDENTITY["login"],
+                IDENTITY["character"],
+                [{"type": 1}],
+            )
+        self.assertEqual(caught.exception.code, "value_invalid")
+        self.assertEqual(db.sqls, [])
+
+    def test_seed_affects_rejects_duplicate_wire_keys(self):
+        db = self._db()
+        row = {"type": 1, "apply_on": 2, "apply_value": 1, "flag": 0,
+               "duration": 30, "sp_cost": 0, "remainder": 0}
+        with self.assertRaises(lab.LabError) as caught:
+            db.seed_affects(IDENTITY["login"], IDENTITY["character"], [row, dict(row)])
+        self.assertEqual(caught.exception.code, "value_invalid")
+
+    def test_seed_affects_postcondition_counts_rows(self):
+        db = self._db({"SELECT COUNT(*) FROM player.affect": ["0", "0"]})
+        with self.assertRaises(lab.LabError) as caught:
+            db.seed_affects(
+                IDENTITY["login"],
+                IDENTITY["character"],
+                [{"type": 1, "apply_on": 2, "apply_value": 1, "flag": 0,
+                  "duration": 30, "sp_cost": 0, "remainder": 0}],
+            )
+        self.assertEqual(caught.exception.code, "postcondition_failed")
+
+    def test_stack_counts_returns_named_counters_without_row_ids(self):
+        db = self._db(
+            {
+                "GROUP BY vnum": ["27001\t10\n27002\t5"],
+                "SELECT gold FROM player.player": ["1000"],
+                "SELECT COUNT(*) FROM player.affect": ["2"],
+            }
+        )
+        counts = db.stack_counts(IDENTITY["login"], IDENTITY["character"], [27001, 27002])
+        self.assertEqual(
+            counts,
+            {"yang": 1000, "affects": 2, "item_stacks": {"27001": 10, "27002": 5}},
+        )
+        flat = "\n".join(db.sqls)
+        # Queries scope by the namespace-guarded subselect; the returned
+        # counters carry names only, never a database row identifier.
+        self.assertIn("GROUP BY vnum", flat)
+        blob = json.dumps(counts)
+        for forbidden in ("player_id", "account_id", "owner_id"):
+            self.assertNotIn(forbidden, blob)
+    def test_clear_affects_deletes_only_fixture_rows(self):
+        db = self._db()
+        db.clear_affects(IDENTITY["login"], IDENTITY["character"])
+        self.assertIn("DELETE FROM player.affect WHERE dwPID=", "\n".join(db.sqls))
+
+
 if __name__ == "__main__":
     unittest.main()

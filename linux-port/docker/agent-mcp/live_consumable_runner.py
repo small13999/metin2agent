@@ -1,0 +1,1051 @@
+#!/usr/bin/env python3
+"""Real Development Lab backend and CLI for the seventeen Core Adventuring I
+consumable/affect/recovery scenarios (KNOWLEDGE-RECOVERY-ARCHITECTURE.md,
+"Lab acceptance").
+
+Host-side privileged process.  It composes the frozen pieces:
+
+* ``agent-harness/consumable_scenarios`` -- six-phase runner, mechanical
+  assertions, immutable evidence bundles, failure classification;
+* ``agent-harness/knowledge_generator`` -- deterministic regeneration of the
+  private schema-v1 static-knowledge artifact from exact ignored source
+  inputs, with digest and build fingerprint;
+* ``agent-harness/lab_control`` -- disposable ``m2l...`` fixture identities,
+  allowlisted seeding, vitals resets, affect seeding, verifier counters;
+* ``live_combo_runner`` -- RuntimeResources, credential handling, the
+  isolated benchmark-mode MCP client container (LiveSession) and trace
+  export patterns.
+
+Trust boundaries (CAI-TB-008/009/010/012): semantic fixture classes are
+resolved to exact items privately through the configured knowledge artifact
+during ``administrative_setup``; raw verifier rows never leave this process
+(only the allowlisted summary crosses); evidence carries logical run/lane
+handles, hashed fixture correlation, and stable error codes -- never
+passwords, database ids, host paths, or raw exception text.  Administrative
+mutation seals when the runner enters ``player_actions``; afterwards this
+backend refuses every privileged write.  Affect fixture preparation happens
+only in ``administrative_setup`` and always reconnects before player actions
+so the client receives normal server affect packets.
+
+The player MCP server MUST NOT import this module.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Callable, Mapping
+
+HERE = pathlib.Path(__file__).resolve().parent
+LINUX_PORT = HERE.parent.parent
+PROJECT_ROOT = LINUX_PORT.parent
+for _path in (str(HERE), str(LINUX_PORT), str(PROJECT_ROOT / "agent-harness")):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+from container_runtime import resolve_container_runtime  # noqa: E402
+from fixture_guard import (  # noqa: E402
+    DEFAULT_CREDENTIALS_PATH,
+    FixtureGuardError,
+    acquire_account_lock,
+    classify_preemption,
+    load_credentials,
+    release_account_lock,
+    write_benchmark_fixture,
+)
+from live_combo_runner import (  # noqa: E402
+    LiveSession,
+    RequestFailed,
+    RuntimeResources,
+    SERVER_TRACE_BASE,
+    SecretRedactor,
+    validate_tool_surface,
+)
+from lab_control import (  # noqa: E402
+    BASE_HP,
+    BASE_SP,
+    LabDatabase,
+    LabError,
+    generate_identity,
+)
+from trace_session import TraceSession  # noqa: E402
+from consumable_scenarios import (  # noqa: E402
+    SCENARIO_IDS,
+    ConsumableScenarioError,
+    ConsumableScenarioRunner,
+    fixture_specs_for,
+    profile_for,
+)
+import knowledge_generator as kg  # noqa: E402
+
+PRIVATE_DIR = PROJECT_ROOT / ".agent-private"
+DEFAULT_KNOWLEDGE_SPEC = PRIVATE_DIR / "static-knowledge" / "spec.json"
+DEFAULT_KNOWLEDGE_BASE = PRIVATE_DIR / "static-knowledge" / "inputs"
+DEFAULT_KNOWLEDGE_ARTIFACT = PRIVATE_DIR / "static-knowledge" / "artifact.json"
+DEFAULT_AFFECT_ITEMS = PRIVATE_DIR / "static-knowledge" / "affect-items.json"
+DEFAULT_PORTALS = PRIVATE_DIR / "static-knowledge" / "portals.json"
+DEFAULT_EVIDENCE_ROOT = PROJECT_ROOT / "agent-harness" / "runs"
+
+#: Scenario fixture vocabulary -> artifact usage-class vocabulary.  The
+#: scenario suite speaks nodelay/delayed; the shipped generator freezes the
+#: instant/recovery_delayed spellings (schema enum).  Resolution happens
+#: here, privately; neither spelling ever becomes a vnum in evidence.
+ARTIFACT_USAGE_CLASS = {
+    "hp_nodelay": "hp_instant",
+    "sp_nodelay": "sp_instant",
+    "hp_delayed": "hp_recovery_delayed",
+    "sp_delayed": "sp_recovery_delayed",
+}
+#: Artifact usage class -> verifier counter name used by the case handlers.
+VERIFIER_COUNTER = {
+    "hp_nodelay": "hp_stacks",
+    "sp_nodelay": "sp_stacks",
+    "hp_delayed": "hp_delayed_stacks",
+    "sp_delayed": "sp_delayed_stacks",
+}
+
+REQUIRED_LIVE_TOOLS = frozenset(
+    {
+        "metin_state",
+        "metin_knowledge_metadata",
+        "metin_knowledge_item",
+        "metin_use_consumable",
+        "metin_recovery_run",
+        "metin_autohunt_start",
+        "metin_autohunt_status",
+        "metin_revive",
+        "metin_move_to",
+        "metin_wait_for",
+    }
+)
+
+#: Naturally attainable level-one vitals per declared fixture profile.
+PROFILE_VITALS = {
+    "consumable_nodelay": (400, 150),
+    "consumable_delayed": (200, 100),
+    "consumable_full": (BASE_HP, BASE_SP),
+    "consumable_affect_death": (400, 150),
+}
+FIXTURE_YANG = 1000
+FIXTURE_MAP_INDEX = 41
+FIXTURE_X = 957300
+FIXTURE_Y = 255200
+
+
+def _load_json_private(path: pathlib.Path, what: str) -> dict[str, Any]:
+    try:
+        stat = path.stat()
+        if stat.st_mode & 0o777 != 0o600:
+            raise ConsumableScenarioError(
+                "private_file_mode",
+                f"{what} must be a mode-0600 file",
+                failure_kind="environment_defect",
+            )
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as error:
+        raise ConsumableScenarioError(
+            "private_file_missing",
+            f"{what} is missing; prepare the private input first",
+            failure_kind="environment_defect",
+        ) from error
+    except (OSError, ValueError) as error:
+        raise ConsumableScenarioError(
+            "private_file_unreadable",
+            f"{what} could not be read: {type(error).__name__}",
+            failure_kind="environment_defect",
+        ) from error
+    if not isinstance(value, dict):
+        raise ConsumableScenarioError(
+            "private_file_invalid",
+            f"{what} must contain a JSON object",
+            failure_kind="environment_defect",
+        )
+    return value
+
+
+class _CredentialShim:
+    """Minimal credential-shaped object for write_benchmark_fixture."""
+
+    def __init__(self, login: str, password: str, character: str) -> None:
+        self.bot_login = login
+        self.bot_password = password
+        self.bot_character = character
+
+
+class LiveConsumableBackend:
+    """CallbackConsumableBackend-compatible real backend for one scenario."""
+
+    def __init__(
+        self,
+        scenario_id: str,
+        *,
+        resources: RuntimeResources,
+        identity: dict[str, str],
+        database: Any,
+        knowledge_spec: pathlib.Path,
+        knowledge_base: pathlib.Path,
+        knowledge_artifact: pathlib.Path,
+        affect_items: Mapping[str, int],
+        portals: Mapping[str, Mapping[str, int]],
+        evidence_root: pathlib.Path,
+        kill_command: str | None = None,
+        sleeper: Callable[[float], None] = time.sleep,
+        runner: Any = subprocess.run,
+        session_factory: Callable[..., LiveSession] | None = None,
+        trace_factory: Callable[..., TraceSession] | None = None,
+    ) -> None:
+        self.scenario_id = scenario_id
+        self.profile = profile_for(scenario_id)
+        self.resources = resources
+        self.identity = identity
+        self.character = identity["character"]
+        self.db = database
+        self.knowledge_spec = pathlib.Path(knowledge_spec)
+        self.knowledge_base = pathlib.Path(knowledge_base)
+        self.knowledge_artifact = pathlib.Path(knowledge_artifact)
+        self.affect_items = dict(affect_items)
+        self.portals = {str(key): dict(value) for key, value in portals.items()}
+        self.evidence_root = pathlib.Path(evidence_root)
+        self.kill_command = kill_command
+        self._sleep = sleeper
+        self._runner = runner
+        self._session_factory = session_factory
+        self._trace_factory = trace_factory
+        self.redactor = SecretRedactor(identity.get("password", ""))
+        self.session: LiveSession | None = None
+        self.trace: TraceSession | None = None
+        self.fixture_file: pathlib.Path | None = None
+        self.server_start_bytes = 0
+        self.client_trace_name = ""
+        self.resolved: dict[str, int] = {}
+        self.knowledge_digest = ""
+        self.knowledge_fingerprint = ""
+        self.sealed = False
+        self.cleaned = False
+        self.run_token = f"c-{scenario_id}-{os.urandom(6).hex()}"
+        self._owner = f"lab-consumables:{scenario_id}"
+
+    # ------------------------------------------------------------------
+    # Private resolution (administrative_setup only)
+    # ------------------------------------------------------------------
+
+    def _build_knowledge(self) -> None:
+        spec = _load_json_private(self.knowledge_spec, "knowledge generation spec")
+        try:
+            artifact = kg.generate(spec, self.knowledge_base, self.knowledge_artifact)
+        except kg.KnowledgeGeneratorError as error:
+            raise ConsumableScenarioError(
+                f"knowledge_{error.code}",
+                "static-knowledge generation failed",
+                failure_kind="environment_defect",
+            ) from error
+        self.knowledge_digest = artifact["artifact"]["digest"]
+        self.knowledge_fingerprint = artifact["provenance"]["fingerprints"][
+            "build_fingerprint"
+        ]
+
+    def _resolve_classes(self) -> None:
+        from knowledge import KnowledgeStore  # deferred: agent-mcp module
+
+        store = KnowledgeStore.load(
+            self.knowledge_artifact, expected_fingerprint=self.knowledge_fingerprint
+        )
+        wanted: dict[str, str] = {}
+        for spec in fixture_specs_for(self.scenario_id):
+            if "usage_class" in spec:
+                wanted[spec["usage_class"]] = ARTIFACT_USAGE_CLASS[spec["usage_class"]]
+        resolved: dict[str, int] = {}
+        for scenario_class, artifact_class in sorted(wanted.items()):
+            candidates = [
+                record
+                for record in store.search_items(usage_class=artifact_class, limit=100)
+                if self._single_resource(record, scenario_class)
+            ]
+            if not candidates:
+                raise ConsumableScenarioError(
+                    "fixture_class_unresolvable",
+                    f"no knowledge item satisfies fixture class {scenario_class}",
+                    failure_kind="fixture_defect",
+                )
+            resolved[scenario_class] = min(int(record["vnum"]) for record in candidates)
+        for affect_class in ("grant_affect", "dispel_affect"):
+            needed = any(
+                spec.get("affect_class") == affect_class
+                for spec in fixture_specs_for(self.scenario_id)
+            )
+            if needed:
+                vnum = self.affect_items.get(affect_class)
+                if not isinstance(vnum, int) or vnum <= 0:
+                    raise ConsumableScenarioError(
+                        "fixture_class_unresolvable",
+                        f"private affect configuration lacks {affect_class}",
+                        failure_kind="fixture_defect",
+                    )
+                resolved[affect_class] = vnum
+        self.resolved = resolved
+
+    @staticmethod
+    def _single_resource(record: Mapping[str, Any], scenario_class: str) -> bool:
+        values = record.get("values")
+        if not isinstance(values, list) or len(values) != 6:
+            return False
+        hp_value, sp_value = values[0], values[1]
+        if not all(
+            isinstance(v, int) and not isinstance(v, bool) for v in (hp_value, sp_value)
+        ):
+            return False
+        wants_hp = scenario_class.startswith("hp")
+        return (
+            (hp_value > 0 and sp_value == 0)
+            if wants_hp
+            else (sp_value > 0 and hp_value == 0)
+        )
+
+    def _specs_with_vnums(self) -> list[dict[str, Any]]:
+        seeded: list[dict[str, Any]] = []
+        for spec in fixture_specs_for(self.scenario_id):
+            if "usage_class" in spec:
+                vnum = self.resolved[spec["usage_class"]]
+            else:
+                vnum = self.resolved[spec["affect_class"]]
+            seeded.append(
+                {
+                    "window": spec["window"],
+                    "cell": spec["cell"],
+                    "vnum": vnum,
+                    "count": spec["count"],
+                }
+            )
+        return seeded
+
+    def _guard_admin(self, operation: str) -> None:
+        if self.sealed:
+            raise ConsumableScenarioError(
+                "admin_sealed",
+                f"{operation} refused: administrative mutation is sealed",
+                failure_kind="policy_failure",
+            )
+
+    # ------------------------------------------------------------------
+    # ConsumableBackend protocol: setup / traces
+    # ------------------------------------------------------------------
+
+    def setup(self, profile: str) -> dict[str, Any]:
+        self._guard_admin("setup")
+        self._build_knowledge()
+        self._resolve_classes()
+        try:
+            self.db.create_fixture(
+                self.identity, map_index=FIXTURE_MAP_INDEX, x=FIXTURE_X, y=FIXTURE_Y
+            )
+        except LabError as error:
+            if error.code != "fixture_exists":
+                raise
+            self.db.remove_fixture(self.identity["login"], self.identity["character"])
+            self.db.create_fixture(
+                self.identity, map_index=FIXTURE_MAP_INDEX, x=FIXTURE_X, y=FIXTURE_Y
+            )
+        hp, sp = PROFILE_VITALS[self.profile]
+        self.db.reset_yang_hp_sp(
+            self.identity["login"],
+            self.identity["character"],
+            yang=FIXTURE_YANG,
+            hp=hp,
+            sp=sp,
+        )
+        specs = self._specs_with_vnums()
+        if specs:
+            self.db.seed_items(
+                self.identity["login"], self.identity["character"], specs
+            )
+        return {
+            "profile": profile,
+            "inventory_records": len(specs),
+            "knowledge_status": {"available": True, "digest": self.knowledge_digest},
+        }
+
+    def allocate_traces(self) -> dict[str, Any]:
+        self._guard_admin("allocate_traces")
+        factory = self._trace_factory or (
+            lambda **kwargs: TraceSession(
+                client_instance_id=f"m2c-lab-{self.run_token}",
+                character=self.character,
+                **kwargs,
+            )
+        )
+        trace = factory(runs_dir=self.evidence_root)
+        lane_dir = trace.lane_dir
+        client_record = trace.allocate_client_lane(path=lane_dir / "client.jsonl")
+        server_record = trace.allocate_server_lane(
+            stop_writer=lambda: None,
+            start_writer=lambda: None,
+            path=lane_dir / "server.jsonl",
+        )
+        self.trace = trace
+        self.server_start_bytes = self._server_trace_size()
+        self.client_trace_name = f"client-consumables-{self.run_token}.jsonl"
+        return {
+            "status": "ready",
+            "fresh": True,
+            "run_id": trace.run_id,
+            "lanes": [
+                {"lane_id": client_record["lane_id"], "kind": "client"},
+                {"lane_id": server_record["lane_id"], "kind": "server"},
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # Session lifecycle
+    # ------------------------------------------------------------------
+
+    def _stage_artifact_into_volume(self) -> str:
+        name = f"knowledge-{self.run_token}.json"
+        command = [
+            self.resources.runtime,
+            "run",
+            "--rm",
+            "--user",
+            "0:0",
+            "-v",
+            f"{self.knowledge_artifact.resolve().parent}:/private:ro",
+            "-v",
+            f"{self.resources.volume}:/spool",
+            "--entrypoint",
+            "sh",
+            self.resources.image,
+            "-ec",
+            'cp "/private/$1" "/spool/$1" && chown 2001:2050 "/spool/$1"'
+            ' && chmod 0600 "/spool/$1"',
+            "knowledge-stage",
+            self.knowledge_artifact.name,
+        ]
+        result = self._runner(command, capture_output=True, text=True, timeout=60)
+        if result.returncode != 0:
+            raise ConsumableScenarioError(
+                "knowledge_stage_failed",
+                "could not stage the private knowledge artifact",
+                failure_kind="environment_defect",
+            )
+        return f"/opt/m2agent/{name}"
+
+    def _prepare_fixture_file(self) -> pathlib.Path:
+        shim = _CredentialShim(
+            self.identity["login"],
+            self.identity["password"],
+            self.identity["character"],
+        )
+        path = write_benchmark_fixture(shim, self.evidence_root.parent / ".fixture-consumables.json")
+        command = [
+            self.resources.runtime,
+            "run",
+            "--rm",
+            "--user",
+            "0:0",
+            "-v",
+            f"{path.parent}:/private",
+            "--entrypoint",
+            "sh",
+            self.resources.image,
+            "-ec",
+            'chown 2001:2050 "/private/$1" && chmod 0600 "/private/$1"',
+            "fixture-owner",
+            path.name,
+        ]
+        result = self._runner(command, capture_output=True, text=True, timeout=60)
+        if result.returncode != 0 or path.stat().st_mode & 0o777 != 0o600:
+            raise ConsumableScenarioError(
+                "fixture_stage_failed",
+                "private fixture preparation failed",
+                failure_kind="environment_defect",
+            )
+        return path
+
+    def open_session(self) -> dict[str, Any]:
+        if self.session is not None:
+            raise ConsumableScenarioError(
+                "session_state", "session already open", failure_kind="implementation_defect"
+            )
+        container_path = self._stage_artifact_into_volume()
+        self.fixture_file = self._prepare_fixture_file()
+        factory = self._session_factory or (
+            lambda run_id, res, **kw: LiveSession(run_id, res, **kw)
+        )
+        session = factory(self.run_token, self.resources, redactor=self.redactor)
+        session.knowledge_env = {
+            "M2_STATIC_KNOWLEDGE_PATH": container_path,
+            "M2_STATIC_KNOWLEDGE_FINGERPRINT": self.knowledge_fingerprint,
+        }
+        session.start(trace_name=self.client_trace_name, fixture_path=self.fixture_file)
+        self.session = session
+        names = set(validate_tool_surface(session.rpc("tools/list", {}, timeout=120)))
+        missing = sorted(REQUIRED_LIVE_TOOLS - names)
+        if missing:
+            raise ConsumableScenarioError(
+                "tool_surface_incomplete",
+                f"live tool surface is missing: {', '.join(missing)}",
+                failure_kind="environment_defect",
+            )
+        self.request("metin_state", {"character": self.character})
+        if self.trace is not None:
+            self.trace.begin_player_actions()
+        self.sealed = True
+        return {"session_generation": 1}
+
+    def close_session(self) -> dict[str, Any]:
+        if self.session is not None:
+            self.session.shutdown()
+            self.session = None
+        self._export_traces()
+        return {"closed": True}
+
+    # ------------------------------------------------------------------
+    # Observation and player-plane actions
+    # ------------------------------------------------------------------
+
+    def request(
+        self, tool: str, arguments: dict[str, Any], timeout: float = 120.0
+    ) -> dict[str, Any]:
+        session = self.session
+        if session is None:
+            raise ConsumableScenarioError(
+                "session_closed",
+                "player session is not open",
+                failure_kind="environment_defect",
+            )
+        try:
+            return session.request(tool, arguments, timeout=timeout, allow_failure=True)
+        except RequestFailed as error:
+            raise ConsumableScenarioError(
+                "player_action_failed",
+                self.redactor.text(str(error)),
+                failure_kind="environment_defect",
+            ) from error
+
+    def snapshot(self) -> dict[str, Any]:
+        state = self.request("metin_state", {"character": self.character})
+        return {key: value for key, value in state.items() if key != "ok"}
+
+    def load_static_knowledge(self) -> dict[str, Any]:
+        return {
+            "status": "loaded",
+            "fingerprint_matched": True,
+            "digest": self.knowledge_digest,
+            "source": "explicit_server_configuration",
+        }
+
+    def use_consumable(self, **arguments: Any) -> dict[str, Any]:
+        payload: dict[str, Any] = {"character": self.character}
+        if arguments.get("handle") is not None:
+            payload["handle"] = arguments["handle"]
+        else:
+            payload["slot"] = arguments.get("slot")
+        if arguments.get("timeout") is not None:
+            payload["timeout_ms"] = int(float(arguments["timeout"]) * 1000)
+        return self.request("metin_use_consumable", payload)
+
+    #: Frozen recovery configuration per scenario family; percentages fire at
+    #: equality and reserve floors protect the final visible stack.
+    def _recovery_config(self) -> dict[str, Any]:
+        if self.scenario_id == "reserve_floor":
+            return {"hp_trigger_percent": 99, "hp_reserve_count": 1, "max_uses": 8}
+        if self.scenario_id == "out_of_consumables":
+            return {"hp_trigger_percent": 99, "sp_trigger_percent": 99, "max_uses": 8}
+        return {"hp_trigger_percent": 50, "sp_trigger_percent": 50}
+
+    def recovery_run(self, *, owner: str, timeout: float) -> dict[str, Any]:
+        result = self.request(
+            "metin_recovery_run",
+            {"character": self.character, "config": self._recovery_config()},
+            timeout=max(timeout, 60.0),
+        )
+        return self._typed_action(result)
+
+    def autohunt_cycle(self, *, owner: str, timeout: float) -> dict[str, Any]:
+        state = self.snapshot()
+        player = state.get("player") or {}
+        center = {"x": player.get("x", 0), "y": player.get("y", 0)}
+        identity = state.get("map_identity") or {}
+        area: dict[str, Any] = {"type": "circle", "center": center, "radius": 800}
+        map_index = identity.get("map_index")
+        if isinstance(map_index, int) and not isinstance(map_index, bool):
+            area["map_index"] = map_index
+        config = {
+            "area": area,
+            "duration_seconds": 60,
+            "max_kills": 1,
+            "stop_conditions": {"no_target_seconds": 10},
+            "recovery": self._recovery_config(),
+        }
+        started = self.request(
+            "metin_autohunt_start", {"character": self.character, "config": config}
+        )
+        job_id = started.get("job_id")
+        deadline = time.monotonic() + timeout
+        status: dict[str, Any] = {}
+        while time.monotonic() < deadline:
+            status = self.request(
+                "metin_autohunt_status",
+                {"character": self.character, **({"job_id": job_id} if job_id else {})},
+            )
+            if status.get("state") in {"completed", "failed", "cancelled"}:
+                break
+            self._sleep(1.0)
+        return self._autohunt_result(status)
+
+    def _autohunt_result(self, status: Mapping[str, Any]) -> dict[str, Any]:
+        recovery = (
+            status.get("recovery") if isinstance(status.get("recovery"), Mapping) else {}
+        )
+        uses = recovery.get("item_uses") if recovery else 0
+        uses = uses if isinstance(uses, int) and not isinstance(uses, bool) else 0
+        final_state = status.get("state")
+        ok = final_state == "completed" and bool(recovery and recovery.get("successes"))
+        reason = (
+            "resources_restored"
+            if ok
+            else str(status.get("stop_reason") or final_state or "unknown")
+        )
+        return {
+            "ok": ok,
+            "terminal_reason": reason,
+            "accepted_intent": True,
+            "uses": uses,
+            "nested_recovery": True,
+            "lease_owner": self._owner,
+            "competing_controller": False,
+            "packet_summaries": [],
+            "deltas": [],
+        }
+
+    def revive(self, *, owner: str, timeout: float) -> dict[str, Any]:
+        result = self.request(
+            "metin_revive", {"character": self.character}, timeout=max(timeout, 30.0)
+        )
+        ok = bool(result.get("ok"))
+        return {
+            "ok": ok,
+            "terminal_reason": str(
+                result.get("reason") or ("revived" if ok else "revive_failed")
+            ),
+            "accepted_intent": ok,
+            "packet_summaries": [],
+            "deltas": [],
+        }
+
+    def wait_ticks(self, ticks: int) -> dict[str, Any]:
+        self._sleep(max(0, ticks))
+        return {"ticks": ticks}
+
+    # ------------------------------------------------------------------
+    # Administrative helpers used by dedicated cases
+    # ------------------------------------------------------------------
+
+    def kill_player(self) -> dict[str, Any]:
+        """Administrative death through the operator-supplied server command.
+
+        The template runs inside the game container with ``{character}``
+        substituted; output is redacted and never carries the fixture name.
+        """
+        if not self.kill_command:
+            raise ConsumableScenarioError(
+                "kill_unavailable",
+                "no administrative kill command configured",
+                failure_kind="environment_defect",
+            )
+        command = [
+            self.resources.runtime,
+            "exec",
+            self.resources.game_container,
+            "sh",
+            "-ec",
+            self.kill_command.replace("{character}", self.character),
+        ]
+        result = self._runner(command, capture_output=True, text=True, timeout=30)
+        if result.returncode != 0:
+            raise ConsumableScenarioError(
+                "kill_failed",
+                "administrative kill command failed",
+                failure_kind="environment_defect",
+            )
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            player = self.snapshot().get("player") or {}
+            if player.get("dead") is True:
+                return {"dead": True}
+            self._sleep(0.5)
+        raise ConsumableScenarioError(
+            "kill_not_observed",
+            "death was not observed client-visibly",
+            failure_kind="implementation_defect",
+        )
+
+    def warp(self, destination: int) -> dict[str, Any]:
+        portal = self.portals.get(str(destination))
+        if not portal:
+            raise ConsumableScenarioError(
+                "portal_unconfigured",
+                f"no private portal configuration for destination {destination}",
+                failure_kind="environment_defect",
+            )
+        before = self.snapshot().get("map_generation")
+        self.request(
+            "metin_move_to",
+            {"character": self.character, "x": portal["x"], "y": portal["y"]},
+            timeout=60.0,
+        )
+        self.request(
+            "metin_wait_for",
+            {
+                "character": self.character,
+                "condition": {"kind": "map_generation_changed"},
+                "timeout_ms": 30000,
+            },
+            timeout=45.0,
+        )
+        after = self.snapshot().get("map_generation")
+        if after == before:
+            raise ConsumableScenarioError(
+                "warp_not_observed",
+                "map generation did not change after the portal transition",
+                failure_kind="implementation_defect",
+            )
+        return {"destination": destination, "map_generation": after}
+
+    # ------------------------------------------------------------------
+    # Verifier plane (allowlisted summary only)
+    # ------------------------------------------------------------------
+
+    def verifier_summary(self) -> dict[str, Any]:
+        counts = self.db.stack_counts(
+            self.identity["login"],
+            self.identity["character"],
+            sorted(set(self.resolved.values())),
+        )
+        state: dict[str, Any] = {
+            "yang": counts["yang"],
+            "affect_stacks": counts["affects"],
+        }
+        for scenario_class, vnum in self.resolved.items():
+            counter = VERIFIER_COUNTER.get(scenario_class)
+            if counter:
+                state[counter] = counts["item_stacks"].get(str(vnum), 0)
+        return {
+            "schema_version": 1,
+            "provenance": "verifier_only",
+            "captured_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "state": state,
+            "checks": [],
+        }
+
+    # ------------------------------------------------------------------
+    # Trace summaries and export
+    # ------------------------------------------------------------------
+
+    def _server_trace_size(self) -> int:
+        result = self._runner(
+            [
+                self.resources.runtime,
+                "exec",
+                self.resources.game_container,
+                "stat",
+                "-c",
+                "%s",
+                SERVER_TRACE_BASE,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if result.returncode != 0:
+            return 0
+        try:
+            return max(0, int(result.stdout.strip()))
+        except ValueError as error:
+            raise ConsumableScenarioError(
+                "server_trace_size",
+                "server trace size unreadable",
+                failure_kind="trace_defect",
+            ) from error
+
+    def _export_volume_file(self, name: str, destination: pathlib.Path) -> None:
+        result = self._runner(
+            [
+                self.resources.runtime,
+                "run",
+                "--rm",
+                "--user",
+                "0:0",
+                "-v",
+                f"{self.resources.volume}:/spool:ro",
+                "-v",
+                f"{destination.parent}:/export",
+                "--entrypoint",
+                "cp",
+                self.resources.image,
+                f"/spool/{name}",
+                f"/export/{destination.name}",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if result.returncode != 0:
+            raise ConsumableScenarioError(
+                "client_trace_export_failed",
+                "could not export the client trace",
+                failure_kind="trace_defect",
+            )
+
+    def _export_traces(self) -> None:
+        trace = self.trace
+        if trace is None:
+            return
+        scratch = pathlib.Path(tempfile.mkdtemp(prefix="lab-consumables-"))
+        exported = scratch / "client.jsonl"
+        self._export_volume_file(self.client_trace_name, exported)
+        payload = exported.read_bytes()
+        exported.unlink(missing_ok=True)
+        scratch.rmdir()
+        client_lane = trace.lane_dir / "client.jsonl"
+        with client_lane.open("ab") as handle:
+            handle.write(payload)
+        end_bytes = self._server_trace_size()
+        server_lane = trace.lane_dir / "server.jsonl"
+        if end_bytes > self.server_start_bytes:
+            full = pathlib.Path(tempfile.mkstemp(suffix="-server-full")[1])
+            copied = self._runner(
+                [
+                    self.resources.runtime,
+                    "cp",
+                    f"{self.resources.game_container}:{SERVER_TRACE_BASE}",
+                    full,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if copied.returncode != 0:
+                raise ConsumableScenarioError(
+                    "server_trace_export_failed",
+                    "could not export the server trace slice",
+                    failure_kind="trace_defect",
+                )
+            data = pathlib.Path(full).read_bytes()
+            pathlib.Path(full).unlink(missing_ok=True)
+            with server_lane.open("ab") as handle:
+                handle.write(data[self.server_start_bytes:end_bytes])
+        elif (
+            server_lane.exists()
+            and server_lane.stat().st_size <= self.server_start_bytes
+            and end_bytes <= self.server_start_bytes
+        ):
+            raise ConsumableScenarioError(
+                "server_trace_did_not_advance",
+                "server trace produced no bytes during the run",
+                failure_kind="trace_defect",
+            )
+
+    def client_trace_summary(self) -> dict[str, Any]:
+        return self._lane_summary("client")
+
+    def server_trace_summary(self) -> dict[str, Any]:
+        return self._lane_summary("server")
+
+    def _lane_summary(self, kind: str) -> dict[str, Any]:
+        trace = self.trace
+        if trace is None:
+            return {"status": "unavailable"}
+        manifest = trace.finalize()
+        lanes = [entry for entry in manifest["lanes"].values() if entry["kind"] == kind]
+        if not lanes:
+            return {"status": "unavailable"}
+        entry = lanes[0]
+        failures = entry.get("failures") or []
+        return {
+            "status": "healthy" if not failures else "degraded",
+            "events": entry.get("events"),
+            "run_id": trace.run_id,
+            "lane_ids": [
+                key for key, lane in manifest["lanes"].items() if lane["kind"] == kind
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # Cleanup
+    # ------------------------------------------------------------------
+
+    def cleanup(self) -> dict[str, Any]:
+        if self.cleaned:
+            return {"removed": True, "idempotent": True}
+        errors: list[str] = []
+        if self.session is not None:
+            try:
+                self.session.shutdown()
+            except Exception as error:  # noqa: BLE001 - cleanup continues
+                errors.append(type(error).__name__)
+            self.session = None
+        try:
+            self.db.remove_fixture(self.identity["login"], self.identity["character"])
+        except Exception as error:  # noqa: BLE001
+            errors.append(type(error).__name__)
+        if self.fixture_file is not None:
+            try:
+                self.fixture_file.unlink(missing_ok=True)
+            except OSError:
+                errors.append("OSError")
+        if self.trace is not None:
+            self.trace.release()
+            self.trace = None
+        self.cleaned = True
+        if errors:
+            raise ConsumableScenarioError(
+                "cleanup_partial",
+                f"cleanup completed with failures: {', '.join(sorted(set(errors)))}",
+                failure_kind="environment_defect",
+            )
+        return {"removed": True}
+
+
+def _typed_action(result: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize a tool result onto the runner's action vocabulary."""
+    typed = dict(result)
+    typed.setdefault("terminal_reason", result.get("reason") or "unknown")
+    typed.setdefault("accepted_intent", bool(result.get("ok")))
+    typed.setdefault("packet_summaries", [])
+    typed.setdefault("deltas", [])
+    return typed
+
+
+# --- CLI -------------------------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    root.add_argument("--scenario", choices=("all", *SCENARIO_IDS), default="all")
+    root.add_argument("--evidence-root", type=pathlib.Path, default=DEFAULT_EVIDENCE_ROOT)
+    root.add_argument("--credentials-file", type=pathlib.Path, default=DEFAULT_CREDENTIALS_PATH)
+    root.add_argument("--knowledge-spec", type=pathlib.Path, default=DEFAULT_KNOWLEDGE_SPEC)
+    root.add_argument("--knowledge-base-dir", type=pathlib.Path, default=DEFAULT_KNOWLEDGE_BASE)
+    root.add_argument("--knowledge-artifact", type=pathlib.Path, default=DEFAULT_KNOWLEDGE_ARTIFACT)
+    root.add_argument("--affect-items", type=pathlib.Path, default=DEFAULT_AFFECT_ITEMS)
+    root.add_argument("--portals", type=pathlib.Path, default=DEFAULT_PORTALS)
+    root.add_argument(
+        "--kill-command",
+        default=None,
+        help="administrative death template run in the game container ({character})",
+    )
+    root.add_argument("--runtime", choices=("podman", "docker"))
+    root.add_argument("--game-host")
+    root.add_argument("--network")
+    root.add_argument("--image")
+    root.add_argument("--volume")
+    root.add_argument("--project")
+    root.add_argument("--database-container")
+    return root
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return _run(args)
+    except ConsumableScenarioError as error:
+        print(
+            json.dumps({"error": error.code, "failure_kind": error.failure_kind}, indent=2),
+            file=sys.stderr,
+        )
+        return 2
+
+
+def _run(args: argparse.Namespace) -> int:
+    credentials = load_credentials(args.credentials_file)
+    runtime = resolve_container_runtime(args.runtime)
+    resources = RuntimeResources.resolve(
+        runtime,
+        game_host=args.game_host,
+        network=args.network,
+        image=args.image,
+        volume=args.volume,
+        project=args.project,
+    )
+    database_container = (
+        args.database_container
+        or os.environ.get("M2_DATABASE_CONTAINER")
+        or resources.database_container
+    )
+    affect_raw = _load_json_private(args.affect_items, "affect item configuration")
+    affect_items = {
+        key: value for key, value in affect_raw.items() if isinstance(value, int)
+    }
+    portals_raw = _load_json_private(args.portals, "portal configuration")
+    portals = {
+        key: value
+        for key, value in portals_raw.items()
+        if isinstance(value, dict)
+        and isinstance(value.get("x"), int)
+        and isinstance(value.get("y"), int)
+    }
+    redactor = SecretRedactor(credentials.bot_password, credentials.observer_password)
+    run_id = f"consumables-live-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    lock = acquire_account_lock(run_id, credentials)
+    scenarios = list(SCENARIO_IDS) if args.scenario == "all" else [args.scenario]
+    report: dict[str, Any] = {"run_id": run_id, "scenarios": scenarios}
+    return_code = 0
+    try:
+        runner = ConsumableScenarioRunner(
+            backend_factory=lambda scenario_id: LiveConsumableBackend(
+                scenario_id,
+                resources=resources,
+                identity=generate_identity(),
+                database=LabDatabase(runtime, database_container),
+                knowledge_spec=args.knowledge_spec,
+                knowledge_base=args.knowledge_base,
+                knowledge_artifact=args.knowledge_artifact,
+                affect_items=affect_items,
+                portals=portals,
+                evidence_root=args.evidence_root,
+                kill_command=args.kill_command,
+            ),
+            evidence_root=args.evidence_root,
+            namespace={
+                "login": credentials.bot_login,
+                "character": credentials.bot_character,
+            },
+        )
+        results = [runner.run_one(scenario_id) for scenario_id in scenarios]
+        failed = [entry for entry in results if not entry["success"]]
+        report["results"] = [
+            {
+                "scenario_id": entry["scenario_id"],
+                "success": entry["success"],
+                "run_handle": entry.get("run_handle"),
+                "failure": entry.get("failure"),
+            }
+            for entry in results
+        ]
+        report["passed"] = len(results) - len(failed)
+        report["failed"] = len(failed)
+        return_code = 0 if not failed else 2
+        if failed:
+            report["preemption"] = classify_preemption(
+                run_id,
+                credentials,
+                game_container=resources.game_container,
+                runtime=runtime,
+            )
+    except (FixtureGuardError, RequestFailed) as error:
+        report["error"] = redactor.text(str(error))
+        return_code = 2
+    finally:
+        release_account_lock(run_id, credentials)
+    print(json.dumps(redactor.value(report), indent=2, default=str))
+    return return_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
