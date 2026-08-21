@@ -703,6 +703,11 @@ class CommandSequenceTests(unittest.TestCase):
 
 
 class TraceFreshnessTests(unittest.TestCase):
+    """The frozen server-trace contract: bounded stop/reset/start before
+    play, fail-closed export on zero advance or zero current events,
+    incremental reconnect exports, and sealed mutation after the player
+    phase begins."""
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
@@ -711,35 +716,144 @@ class TraceFreshnessTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def _runner_accepting_truncate(self):
-        # Answers the preflight grep count (1) and any stat with 0.
+    # -- doubles -------------------------------------------------------
+
+    def _writer_lifecycle_recorder(self):
+        """RecordingRunner answering the current-state preflight (enabled
+        marker found in a core syslog tail) and every stat with 0."""
         return RecordingRunner(outputs={"AGENT_TRACE enabled": "1"})
 
-    def test_allocate_traces_creates_two_fresh_lanes_under_one_run(self):
-        traces = []
+    def _factory(self, traces):
         self.backend._trace_factory = lambda **kwargs: (
             traces.append(FakeTrace(kwargs["runs_dir"])) or traces[0]
         )
-        self.backend._runner = self._runner_accepting_truncate()
+
+    def _allocate(self, runner=None):
+        traces = []
+        self._factory(traces)
+        self.backend._runner = runner or self._writer_lifecycle_recorder()
         self.backend._server_trace_size = lambda: 0
         record = self.backend.allocate_traces()
+        del self.backend._server_trace_size
+        return traces[0], record
+
+    # -- allocation ----------------------------------------------------
+
+    def test_structural_preemption_reports_bounded_lock_status_only(self):
+        """Preemption classification consumes the current run slice's
+        structural facts and never exposes a host lock path."""
+        report = lcr._structural_preemption("/host/private/locks/run.lock")
+        self.assertEqual(report["status"], "not_applicable")
+        self.assertEqual(report["reason"], "disposable_fixture_identity")
+        self.assertEqual(report["account_lock"], {"held": True, "released": True})
+        self.assertNotIn("run.lock", json.dumps(report))
+
+    def test_allocate_traces_creates_two_fresh_lanes_under_one_run(self):
+        trace, record = self._allocate()
         self.assertEqual(record["status"], "ready")
         self.assertTrue(record["fresh"])
         self.assertEqual([lane["kind"] for lane in record["lanes"]], ["client", "server"])
         self.assertEqual(len({lane["lane_id"] for lane in record["lanes"]}), 2)
-        self.assertIsNotNone(self.backend.trace)
+        self.assertIs(self.backend.trace, trace)
 
-    def test_close_session_exports_client_slice_into_lane_and_blocks_when_empty(self):
+    def test_allocate_traces_runs_bounded_stop_then_start(self):
+        """The writer lifecycle is a real bounded stop/reset/start: the
+        rotation SIGTERMs the writing core and waits for exit, then a
+        supervised relaunch proves readiness.  A truncate-only command
+        never appears."""
         traces = []
-        self.backend._trace_factory = lambda **kwargs: (
-            traces.append(FakeTrace(kwargs["runs_dir"])) or traces[0]
-        )
-        self.backend._runner = self._runner_accepting_truncate()
-        # allocate consumes one real size read (fresh == 0); afterwards the
-        # scripted runner answers stat with the advanced size for export.
-        self.backend._server_trace_size = lambda: 0
+        self._factory(traces)
+        runner = RecordingRunner(outputs={"AGENT_TRACE enabled": "1"})
+        self.backend._runner = runner
+        sizes = iter((0,))
+        self.backend._server_trace_size = lambda: next(sizes)
         self.backend.allocate_traces()
-        del self.backend._server_trace_size  # restore the real stat path
+        stops = [c for c in runner.commands if "trace-stop" in c]
+        starts = [c for c in runner.commands if "trace-start" in c]
+        self.assertEqual(len(stops), 1)
+        self.assertIn("kill -TERM", " ".join(stops[0]))
+        self.assertIn(lcr._writer_pid_probe(), stops[0])
+        self.assertGreaterEqual(len(starts), 1)
+        truncates = [
+            c for c in runner.commands
+            if ": >" in " ".join(c) and lcr.SERVER_TRACE_BASE in c
+        ]
+        self.assertEqual(truncates, [])
+        self.assertTrue(self.backend.server_writer_running)
+
+    def test_stop_failure_is_typed_and_writer_flag_stays_down(self):
+        traces = []
+        self._factory(traces)
+        runner = RecordingRunner()
+        # The preflight succeeds but the bounded stop reports failure.
+        runner.outputs["AGENT_TRACE enabled"] = "1"
+
+        def failing(command, **_kwargs):
+            runner.commands.append(list(command))
+            if "trace-stop" in command:
+                return SimpleNamespace(returncode=1, stdout="", stderr="busy")
+            parts = []
+            for key, value in runner.outputs.items():
+                if any(key in part for part in map(str, command)):
+                    parts.append(value)
+            return SimpleNamespace(returncode=0, stdout="\n".join(parts) if parts else "0", stderr="")
+
+        self.backend._runner = failing
+        self.backend._server_trace_size = lambda: 0
+        with self.assertRaises(ConsumableScenarioError) as caught:
+            self.backend.allocate_traces()
+        self.assertEqual(caught.exception.code, "writer_failed")
+        self.assertEqual(caught.exception.failure_kind, "trace_defect")
+        self.assertFalse(self.backend.server_writer_running)
+
+    def test_restarted_writer_that_never_proves_ready_is_typed(self):
+        traces = []
+        self._factory(traces)
+        calls = {"n": 0}
+
+        def runner(command, **_kwargs):
+            calls["n"] += 1
+            joined = " ".join(map(str, command))
+            if "trace-stop" in command:
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            if "trace-start" in command:
+                return SimpleNamespace(returncode=0, stdout="4242\n", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        self.backend._runner = runner
+        virtual = iter(range(0, 100_000, 10_000))
+        with mock.patch.object(lcr.time, "monotonic", side_effect=lambda: next(virtual)), \
+             mock.patch.object(lcr.time, "sleep"):
+            with self.assertRaises(ConsumableScenarioError) as caught:
+                self.backend.allocate_traces()
+        self.assertEqual(caught.exception.code, "writer_failed")
+        self.assertIn("never became ready", caught.exception.message)
+
+    def test_allocate_traces_rejects_nonempty_lane_after_restart_cycle(self):
+        """After the restart cycle the global lane must verify fresh; bytes
+        left behind mean the lane is not fresh and the scenario fails
+        typed before play."""
+        traces = []
+        self._factory(traces)
+        self.backend._runner = self._writer_lifecycle_recorder()
+        self.backend._server_trace_size = lambda: 4096
+        with self.assertRaises(ConsumableScenarioError) as caught:
+            self.backend.allocate_traces()
+        self.assertEqual(caught.exception.code, "lane_not_fresh")
+        self.assertEqual(caught.exception.failure_kind, "trace_defect")
+
+    # -- export --------------------------------------------------------
+
+    def _post_allocation_export_state(self, traces, header_bytes=b'{"kind":"trace_lane_header"}\n'):
+        lane_server = traces.lane_dir / "server.jsonl"
+        header_size = lane_server.stat().st_size
+        self.backend.server_start_bytes = header_size
+        self.backend._server_lane_bytes = header_size
+        return lane_server
+
+    def test_close_session_exports_current_slice_into_lane(self):
+        traces, _record = self._allocate()
+        lane_server = self._post_allocation_export_state(traces)
         client_payload = b'{"event":"intent"}\n'
         server_full = b'{"packet":1}\n'
 
@@ -751,76 +865,28 @@ class TraceFreshnessTests(unittest.TestCase):
                 return SimpleNamespace(
                     returncode=0, stdout=str(len(server_full)), stderr=""
                 )
-
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-        def fake_export(name, destination):
-            destination.write_bytes(client_payload)
-
-        self.backend._export_volume_file = fake_export
-        self.backend.client_trace_name = "client-x.jsonl"
-        self.backend._runner = runner
-        self.backend.close_session()
-        lane_client = traces[0].lane_dir / "client.jsonl"
-        lane_server = traces[0].lane_dir / "server.jsonl"
-        server_bytes = lane_server.read_bytes()
-        self.assertIn(b'{"packet":1}\n', server_bytes)
-        self.assertTrue(server_bytes.startswith(b'{"kind":"trace_lane_header"}\n'))
-    def test_allocate_traces_rotates_global_server_lane_and_requires_fresh(self):
-        """The real game writer lane is truncated during administrative_setup
-        and must verify empty before play; a non-empty lane is a typed
-        freshness defect, never accepted as a baseline."""
-        traces = []
-        self.backend._trace_factory = lambda **kwargs: (
-            traces.append(FakeTrace(kwargs["runs_dir"])) or traces[0]
-        )
-        runner = RecordingRunner(outputs={"AGENT_TRACE enabled": "1"})
-        self.backend._runner = runner
-        # Production reads the global lane size once, after rotation: it
-        # must be empty.  The truncate command itself is asserted below.
-        sizes = iter((0,))
-        self.backend._server_trace_size = lambda: next(sizes)
-        record = self.backend.allocate_traces()
-        self.assertEqual(record["status"], "ready")
-        # The rotation issued exactly one truncate against the global lane.
-        truncates = [
-            command
-            for command in runner.commands
-            if "trace-stop" in command and lcr.SERVER_TRACE_BASE in command
-        ]
-        self.assertEqual(len(truncates), 1)
-        self.assertIn("exec", truncates[0])
-
-    def test_allocate_traces_rejects_nonempty_lane_after_rotation(self):
-        traces = []
-        self.backend._trace_factory = lambda **kwargs: (
-            traces.append(FakeTrace(kwargs["runs_dir"])) or traces[0]
-        )
-        self.backend._runner = self._runner_accepting_truncate()
-        # Rotation truncates, but the post-rotation freshness read still sees
-        # bytes: simulate a writer that kept producing.
-        self.backend._server_trace_size = lambda: 4096
-        with self.assertRaises(ConsumableScenarioError) as caught:
-            self.backend.allocate_traces()
-        self.assertEqual(caught.exception.code, "lane_not_fresh")
-        self.assertEqual(caught.exception.failure_kind, "trace_defect")
-
-    def test_close_session_fails_closed_when_server_lane_never_advances(self):
-        traces = []
-        self.backend._trace_factory = lambda **kwargs: (
-            traces.append(FakeTrace(kwargs["runs_dir"])) or traces[0]
-        )
-        self.backend._runner = self._runner_accepting_truncate()
-        self.backend._server_trace_size = lambda: 0
-        self.backend.allocate_traces()
-        # The lane file holds only its header; the run slice stays empty and
-        # the server trace never advanced, which must fail closed.
-        lane = traces[0].lane_dir / "server.jsonl"
-        header_size = lane.stat().st_size
-        self.backend.server_start_bytes = header_size
-        self.backend._server_trace_size = lambda: header_size
         self.backend._export_volume_file = (
-            lambda name, destination: destination.write_bytes(b"")
+            lambda name, destination: destination.write_bytes(client_payload)
+        )
+        self.backend.client_trace_name = "client-x.jsonl"
+        self.backend.session = FakeSession()
+        self.backend.close_session()
+        server_bytes = lane_server.read_bytes()
+        self.assertTrue(server_bytes.startswith(b'{"kind":"trace_lane_header"}\n'))
+        self.assertIn(b'{"packet":1}\n', server_bytes)
+        self.assertEqual(self.backend.server_export_generations, 1)
+
+    def test_close_session_zero_advance_with_big_local_header_fails_closed(self):
+        """Freshness is judged by actual lane advance, never by local file
+        size: a huge local header cannot satisfy an unmoved global lane."""
+        traces, _record = self._allocate()
+        lane_server = self._post_allocation_export_state(traces)
+        lane_server.write_bytes(b"x" * 4096)
+        self.backend._server_trace_size = lambda: 4096  # equals baseline
+        self.backend._export_volume_file = (
+            lambda name, destination: destination.write_bytes(b'{"e":1}\n')
         )
         self.backend.client_trace_name = "client-y.jsonl"
         self.backend.session = FakeSession()
@@ -828,6 +894,97 @@ class TraceFreshnessTests(unittest.TestCase):
             self.backend.close_session()
         self.assertEqual(caught.exception.code, "server_trace_did_not_advance")
         self.assertEqual(caught.exception.failure_kind, "trace_defect")
+        # Nothing was appended to the run slice.
+        self.assertNotIn(b'{"e":1}', lane_server.read_bytes())
+
+    def test_close_session_whitespace_only_slice_fails_closed(self):
+        """A slice of only whitespace bytes carries zero valid server
+        events and must fail closed even though the byte counter moved."""
+        traces, _record = self._allocate()
+        lane_server = self._post_allocation_export_state(traces)
+        server_full = b"\n\n  \n"
+        end = len(server_full)
+
+        def runner(command, **_kwargs):
+            if command[:2] == ["docker", "cp"]:
+                Path(command[-1]).write_bytes(server_full)
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            if "stat" in command:
+                return SimpleNamespace(returncode=0, stdout=str(end), stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        self.backend._export_volume_file = (
+            lambda name, destination: destination.write_bytes(b'{"e":1}\n')
+        )
+        self.backend.client_trace_name = "client-z.jsonl"
+        self.backend.session = FakeSession()
+        self.backend._runner = runner
+        with self.assertRaises(ConsumableScenarioError) as caught:
+            self.backend.close_session()
+        self.assertEqual(caught.exception.code, "server_trace_did_not_advance")
+        self.assertNotIn(b'{"e":1}', lane_server.read_bytes())
+
+    def test_close_session_header_only_global_lane_fails_closed(self):
+        """A global lane holding exactly the fresh baseline (header-only)
+        did not advance; the export must fail closed."""
+        traces, _record = self._allocate()
+        lane_server = self._post_allocation_export_state(traces)
+        self.backend._server_trace_size = lambda: self.backend.server_start_bytes
+        self.backend._export_volume_file = (
+            lambda name, destination: destination.write_bytes(b'{"e":1}\n')
+        )
+        self.backend.client_trace_name = "client-h.jsonl"
+        self.backend.session = FakeSession()
+        with self.assertRaises(ConsumableScenarioError) as caught:
+            self.backend.close_session()
+        self.assertEqual(caught.exception.code, "server_trace_did_not_advance")
+
+    def test_reconnect_exports_are_incremental_and_never_duplicate(self):
+        """close/open across a reconnect exports only the bytes appended
+        since the previous export; the final close after no new events
+        would fail closed rather than re-export prior bytes."""
+        traces, _record = self._allocate()
+        lane_server = self._post_allocation_export_state(traces)
+        first_slice = b'{"packet":1}\n{"packet":2}\n'
+        second_slice = b'{"packet":3}\n'
+        full_after_first = first_slice
+        full_after_second = first_slice + second_slice
+        state = {"size": len(full_after_first)}
+
+        def runner(command, **_kwargs):
+            if command[:2] == ["docker", "cp"]:
+                Path(command[-1]).write_bytes(full_after_second)
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            if "stat" in command:
+                return SimpleNamespace(
+                    returncode=0, stdout=str(state["size"]), stderr=""
+                )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        self.backend._export_volume_file = (
+            lambda name, destination: destination.write_bytes(b'{"e":1}\n')
+        )
+        self.backend.client_trace_name = "client-r.jsonl"
+        self.backend.session = FakeSession()
+        self.backend._runner = runner
+        self.backend.close_session()
+        first_bytes = lane_server.read_bytes()
+        self.assertEqual(first_bytes.count(b'"packet"'), 2)
+        self.backend._server_lane_bytes = len(full_after_first)
+        # Reconnect session produced one more event.
+        state["size"] = len(full_after_second)
+        self.backend.session = FakeSession()
+        self.backend.close_session()
+        second_bytes = lane_server.read_bytes()
+        self.assertEqual(second_bytes.count(b'"packet"'), 3)
+        self.assertGreater(len(second_bytes), len(first_bytes))
+        # Final close with no new events fails closed instead of duplicating.
+        self.backend.session = FakeSession()
+        with self.assertRaises(ConsumableScenarioError) as caught:
+            self.backend.close_session()
+        self.assertEqual(caught.exception.code, "server_trace_did_not_advance")
+        self.assertEqual(lane_server.read_bytes(), second_bytes)
+
 
 class VerifierSummaryTests(unittest.TestCase):
     def setUp(self):
