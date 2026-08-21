@@ -166,14 +166,6 @@ FIXTURE_MAP_INDEX = 41
 FIXTURE_X = 957300
 FIXTURE_Y = 255200
 
-#: Bounded tail (bytes) of each core syslog inspected by the writer
-#: preflight; a bounded read keeps the probe cheap and deterministic.
-_TRACE_PROBE_BYTES = 8192
-#: Bounded readiness window (seconds) and poll interval for the restarted
-#: game container to pass m2-healthcheck.
-_WRITER_START_TIMEOUT_S = 60.0
-_WRITER_START_POLL_S = 2.0
-
 #: Exact container paths.  The supervisor renders the live boot plan at
 #: ``$M2_VAR_DIR/boot-plan`` (m2-supervise/m2-healthcheck) as one core per
 #: line: ``name|dir|bin|port|kind``.
@@ -213,25 +205,18 @@ def parse_boot_plan(text: str) -> list[dict[str, str]]:
     return cores
 
 
-def _core_syslog_paths(plan_text: str) -> tuple[str, ...]:
-    """Per-core syslog paths derived from the live boot plan.
-
-    m2-supervise starts every core with CWD set to its own directory and
-    libthecore writes syslog/syserr relative to CWD, so AGENT_TRACE lines
-    land in ``<boot-plan dir>/syslog`` -- never in /var/log.  Paths are
-    validated against a strict allowlist: absolute, inside
-    ``/opt/metin2/var``, and only cores of kind ``game`` can own the
-    packet trace writer (db/auth never emit packet events).
-    """
-    paths: list[str] = []
+def _game_core_count(plan_text: str) -> int:
+    """Allowlist evidence from the live boot plan: how many game-kind
+    cores may hold a writer.  Zero means the plan cannot host a trace
+    writer and allocation must fail typed."""
+    count = 0
     for core in parse_boot_plan(plan_text):
         directory = core["dir"]
         if not directory.startswith("/opt/metin2/var/") or ".." in directory.split("/"):
             continue
-        if core["kind"] != "game":
-            continue
-        paths.append(f"{directory.rstrip('/')}/syslog")
-    return tuple(paths)
+        if core["kind"] == "game":
+            count += 1
+    return count
 
 
 def _load_json_private(path: pathlib.Path, what: str) -> dict[str, Any]:
@@ -642,36 +627,27 @@ class LiveConsumableBackend:
             )
         return result.stdout
 
-    def _require_fresh_server_writer(self) -> None:
-        """Preflight: a game trace writer must be enabled right now.
+    def _require_configured_trace_writer(self) -> None:
+        """Pre-player proof that the restarted container CAN write traces.
 
-        Exact source contract (agent_trace.cpp): ``initialize_trace`` runs
-        once per core process and logs ``AGENT_TRACE enabled`` into that
-        core's syslog; ``disable_trace`` logs nothing itself, so the only
-        durable current-state evidence is the newest marker per game-kind
-        core plus a live lane.  Syslog files survive container restarts,
-        so an old ``disabled`` line from a previous process must never
-        override a newer ``enabled`` line; this preflight therefore weighs
-        the LATEST relevant marker per core syslog (paths derived from the
-        live boot plan) and falls back to a bounded current-event probe of
-        the global lane file.
+        Exact source contract (agent_trace.cpp): ``initialize_trace`` is
+        lazy -- it runs only from the first ``write_event``, so right
+        after a restart no enabled marker exists in any syslog and the
+        global lane is still empty.  A marker or lane-event probe at
+        allocate time would therefore block every live run.  The decisive
+        current-event proof stays where it belongs: the post-session
+        export fails closed on zero advance / zero events.  What can be
+        proven before play is configuration: the boot plan lists game-kind
+        cores, and the container env carries M2_AGENT_TRACE_FILE (or DIR)
+        plus bounded limits, so the first event will initialize a writer.
         """
-        syslog_paths = _core_syslog_paths(self._boot_plan_text())
-        if not syslog_paths:
+        plan_text = self._boot_plan_text()
+        if _game_core_count(plan_text) == 0:
             raise ConsumableScenarioError(
                 "server_writer_unverifiable",
-                "boot plan lists no game-kind cores to verify",
+                "boot plan lists no allowlisted game-kind cores",
                 failure_kind="trace_defect",
             )
-        script = (
-            'found=0; for f in "$@"; do [ -f "$f" ] || continue; '
-            "latest=$(tail -c \"$1\" \"$f\" | grep -e 'AGENT_TRACE enabled' "
-            "-e 'AGENT_TRACE disabled' | tail -n 1); "
-            'case "$latest" in '
-            r"*AGENT_TRACE\ disabled*) echo disabled-in-\"$f\"; exit 0;; "
-            r"*AGENT_TRACE\ enabled*) found=1;; "
-            "esac; done; echo $found"
-        )
         result = self._runner(
             [
                 self.resources.runtime,
@@ -679,46 +655,10 @@ class LiveConsumableBackend:
                 self.resources.game_container,
                 "sh",
                 "-ec",
-                script,
-                "trace-writer-state",
-                str(_TRACE_PROBE_BYTES),
-                *syslog_paths,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if result.returncode != 0:
-            raise ConsumableScenarioError(
-                "server_writer_unverifiable",
-                "could not verify the game server trace writer state",
-                failure_kind="trace_defect",
-            )
-        output = result.stdout.strip().splitlines()
-        if any(line.startswith("disabled-in-") for line in output):
-            raise ConsumableScenarioError(
-                "server_writer_disabled",
-                "game server trace writer is currently disabled "
-                "(budget exhausted); restart the game container to obtain "
-                "a fresh bounded writer",
-                failure_kind="environment_defect",
-            )
-        if bool(output) and output[-1] == "1":
-            return
-        # Fallback probe: at least one game core must already have written
-        # one complete current event into the global lane.  After a fresh
-        # restart with configured trace env this is the decisive evidence;
-        # the export still fails closed on zero events either way.
-        result = self._runner(
-            [
-                self.resources.runtime,
-                "exec",
-                self.resources.game_container,
-                "sh",
-                "-ec",
-                '[ "$(head -n 2 "$1" | wc -l)" = "2" ]',
-                "trace-writer-probe",
-                SERVER_TRACE_BASE,
+                '[ -n "${M2_AGENT_TRACE_FILE}${M2_AGENT_TRACE_DIR}" ] && '
+                '[ -n "${M2_AGENT_TRACE_MAX_EVENTS}" ] && '
+                '[ -n "${M2_AGENT_TRACE_MAX_BYTES}"]',
+                "trace-writer-config",
             ],
             capture_output=True,
             text=True,
@@ -727,12 +667,11 @@ class LiveConsumableBackend:
         if result.returncode != 0:
             raise ConsumableScenarioError(
                 "server_writer_not_enabled",
-                "no current evidence of an enabled game server trace "
-                "writer; restart the game container to obtain a fresh "
-                "bounded writer",
+                "restarted game container lacks M2_AGENT_TRACE "
+                "configuration; enable the trace env before running live "
+                "scenarios",
                 failure_kind="environment_defect",
             )
-
 
     def allocate_traces(self) -> dict[str, Any]:
         self._guard_admin("allocate_traces")
@@ -815,9 +754,12 @@ class LiveConsumableBackend:
 
         def start_server_writer() -> None:
             """Bounded start and readiness wait: bring the container back
-            (m2-supervise launches every core with fresh in-process
-            budgets), prove it with m2-healthcheck, then with the
-            current-state writer preflight."""
+            through m2-supervise, prove it with m2-healthcheck, then
+            verify the trace env is configured.  No marker or lane-event
+            probe runs here: initialize_trace is lazy (first write_event),
+            so the lane is legitimately empty until the scenario plays.
+            The decisive current-event proof is the post-session export.
+            """
             started = self._runner(
                 [
                     self.resources.runtime,
@@ -859,11 +801,11 @@ class LiveConsumableBackend:
                     )
                 time.sleep(_WRITER_START_POLL_S)
             try:
-                self._require_fresh_server_writer()
+                self._require_configured_trace_writer()
             except ConsumableScenarioError as error:
                 raise ConsumableScenarioError(
                     "writer_failed",
-                    f"restarted server trace writer never became ready "
+                    f"restarted game container is not trace-ready "
                     f"({error.code})",
                     failure_kind="trace_defect",
                 ) from error

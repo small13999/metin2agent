@@ -808,9 +808,9 @@ class TraceFreshnessTests(unittest.TestCase):
         self.assertEqual(truncates, [])
         self.assertTrue(self.backend.server_writer_running)
 
-    def test_boot_plan_parses_real_core_layout_and_derives_syslogs(self):
-        """Paths are derived from the exact live boot-plan grammar and
-        allowlisted: absolute under /opt/metin2/var and game-kind only."""
+    def test_boot_plan_parses_real_core_layout_and_counts_game_cores(self):
+        """Paths are derived from the exact live boot-plan grammar; the
+        game-core count is the allowlist evidence for writer capacity."""
         plan = (
             "db|/opt/metin2/var/db|db|15000|db\n"
             "auth|/opt/metin2/var/auth|auth|11000|auth\n"
@@ -820,37 +820,29 @@ class TraceFreshnessTests(unittest.TestCase):
         )
         cores = lcr.parse_boot_plan(plan)
         self.assertEqual([core["name"] for core in cores][0], "db")
-        paths = lcr._core_syslog_paths(plan)
-        self.assertEqual(
-            paths,
-            (
-                "/opt/metin2/var/channel1/first/syslog",
-                "/opt/metin2/var/channel1/game1/syslog",
-                "/opt/metin2/var/channel1/game2/syslog",
-            ),
-        )
+        self.assertEqual(lcr._game_core_count(plan), 3)
         with self.assertRaises(ConsumableScenarioError):
             lcr.parse_boot_plan("db|/opt/metin2/var/db|db|15000\n")
         with self.assertRaises(ConsumableScenarioError):
             lcr.parse_boot_plan("")
 
-    def test_preflight_rejects_escape_or_non_game_paths(self):
-        """A boot plan with traversal or non-game kinds yields no usable
-        syslog targets and the preflight fails typed instead of guessing."""
+    def test_trace_readiness_requires_configured_env_and_game_cores(self):
+        """Pre-player proof: the boot plan must list game-kind cores and
+        the restarted container must carry M2_AGENT_TRACE configuration.
+        No syslog marker or lane-event probe runs at allocate time --
+        initialize_trace is lazy, so an empty lane before play is normal."""
         backend = self.backend
-        evil = (
-            "escape|../../etc|game|13000|game\n"
-            "auth|/opt/metin2/var/auth|auth|11000|auth\n"
-        )
         with mock.patch.object(
-            backend, "_boot_plan_text", return_value=evil
+            backend,
+            "_boot_plan_text",
+            return_value="auth|/opt/metin2/var/auth|auth|11000|auth\n",
         ), mock.patch.object(
             backend,
             "_runner",
-            side_effect=AssertionError("preflight must fail before any exec"),
+            side_effect=AssertionError("must fail before any exec"),
         ):
             with self.assertRaises(ConsumableScenarioError) as caught:
-                backend._require_fresh_server_writer()
+                backend._require_configured_trace_writer()
         self.assertEqual(caught.exception.code, "server_writer_unverifiable")
 
     def test_stop_failure_is_typed_and_writer_flag_stays_down(self):
