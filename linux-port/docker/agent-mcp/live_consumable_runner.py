@@ -371,7 +371,7 @@ class LiveConsumableBackend:
         wants_persistent = self.scenario_id in persistent_cases
         entry_name = "persistent_affect" if wants_persistent else "bad_affect"
         row = self.affect_config.get(entry_name)
-        required = ("type", "apply_on", "apply_value", "flag", "duration", "sp_cost", "remainder")
+        required = ("type", "apply_on", "apply_value", "flag", "duration", "sp_cost")
         if not isinstance(row, Mapping):
             raise ConsumableScenarioError(
                 "fixture_class_unresolvable",
@@ -557,14 +557,49 @@ class LiveConsumableBackend:
         )
         trace = factory(runs_dir=self.evidence_root)
         lane_dir = trace.lane_dir
+
+        def stop_server_writer() -> None:
+            """Stop the game's server trace writer by truncating its global
+            lane through bounded container exec (administrative phase only)."""
+            result = self._runner(
+                [
+                    self.resources.runtime,
+                    "exec",
+                    self.resources.game_container,
+                    "sh",
+                    "-ec",
+                    ': > "$1"',
+                    "trace-stop",
+                    SERVER_TRACE_BASE,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if result.returncode != 0:
+                raise ConsumableScenarioError(
+                    "writer_failed",
+                    "could not stop the server trace writer",
+                    failure_kind="trace_defect",
+                )
+
+        start_server_writer = lambda: None  # the game writer restarts itself
+
         client_record = trace.allocate_client_lane(path=lane_dir / "client.jsonl")
         server_record = trace.allocate_server_lane(
-            stop_writer=lambda: None,
-            start_writer=lambda: None,
+            stop_writer=stop_server_writer,
+            start_writer=start_server_writer,
             path=lane_dir / "server.jsonl",
         )
         self.trace = trace
+        # The rotated global lane is now empty; record the fresh baseline.
         self.server_start_bytes = self._server_trace_size()
+        if self.server_start_bytes != 0:
+            raise ConsumableScenarioError(
+                "lane_not_fresh",
+                "server trace did not verify fresh after rotation",
+                failure_kind="trace_defect",
+            )
         self.client_trace_name = f"client-consumables-{self.run_token}.jsonl"
         return {
             "status": "ready",
@@ -596,10 +631,11 @@ class LiveConsumableBackend:
             "sh",
             self.resources.image,
             "-ec",
-            'cp "/private/$1" "/spool/$1" && chown 2001:2050 "/spool/$1"'
-            ' && chmod 0600 "/spool/$1"',
+            'cp "/private/$1" "/spool/$2" && chown 2001:2050 "/spool/$2"'
+            ' && chmod 0600 "/spool/$2"',
             "knowledge-stage",
             self.knowledge_artifact.name,
+            name,
         ]
         result = self._runner(command, capture_output=True, text=True, timeout=60)
         if result.returncode != 0:
@@ -653,11 +689,14 @@ class LiveConsumableBackend:
             lambda run_id, res, **kw: LiveSession(run_id, res, **kw)
         )
         session = factory(self.run_token, self.resources, redactor=self.redactor)
-        session.knowledge_env = {
-            "M2_STATIC_KNOWLEDGE_PATH": container_path,
-            "M2_STATIC_KNOWLEDGE_FINGERPRINT": self.knowledge_fingerprint,
-        }
-        session.start(trace_name=self.client_trace_name, fixture_path=self.fixture_file)
+        session.start(
+            trace_name=self.client_trace_name,
+            fixture_path=self.fixture_file,
+            extra_env={
+                "M2_STATIC_KNOWLEDGE_PATH": container_path,
+                "M2_STATIC_KNOWLEDGE_FINGERPRINT": self.knowledge_fingerprint,
+            },
+        )
         self.session = session
         names = set(validate_tool_surface(session.rpc("tools/list", {}, timeout=120)))
         missing = sorted(REQUIRED_LIVE_TOOLS - names)
@@ -834,7 +873,7 @@ class LiveConsumableBackend:
             {"character": self.character, "config": self._recovery_config()},
             timeout=max(timeout, 60.0),
         )
-        return self._typed_action(result)
+        return _typed_action(result)
 
     def autohunt_cycle(self, *, owner: str, timeout: float) -> dict[str, Any]:
         state = self.snapshot()

@@ -87,8 +87,9 @@ PROVENANCE_ADMINISTRATIVE = "administrative_setup"
 PROVENANCE_VERIFIER = "verifier_only"
 PROVENANCE_LABELS = (PROVENANCE_ADMINISTRATIVE, PROVENANCE_VERIFIER)
 #: Allowlisted affect seed fields: the exact client-visible GC-126 wire
-#: fields (consumable_scenarios._AFFECT_FIELDS) plus the authoritative
-#: remaining-tick column.  Nothing else may be seeded administratively.
+#: fields (consumable_scenarios._AFFECT_FIELDS).  Nothing else may be seeded
+#: administratively.  Mapped onto the exact player.affect columns
+#: (dwPID, bType, bApplyOn, lApplyValue, dwFlag, lDuration, lSPCost).
 AFFECT_SEED_FIELDS = (
     "type",
     "apply_on",
@@ -96,8 +97,15 @@ AFFECT_SEED_FIELDS = (
     "flag",
     "duration",
     "sp_cost",
-    "remainder",
 )
+_AFFECT_COLUMNS = {
+    "type": "bType",
+    "apply_on": "bApplyOn",
+    "apply_value": "lApplyValue",
+    "flag": "dwFlag",
+    "duration": "lDuration",
+    "sp_cost": "lSPCost",
+}
 
 #: Bounded in-memory provenance history per scenario run; doctrine requires
 #: bounded state, so the oldest entry is evicted once the cap is reached.
@@ -706,7 +714,7 @@ WHERE id={ref};
 
         Each row carries the six client-visible GC-126 wire fields
         (``type``, ``apply_on``, ``apply_value``, ``flag``, ``duration``,
-        ``sp_cost``) plus an optional remaining-tick remainder.  Only these
+        ``sp_cost``).  Only these
         fields are accepted; anything else is a typed rejection.  This is
         administrative/verifier-provenance fixture preparation for the
         naturally attainable affect lifecycle cases -- never a player path.
@@ -744,9 +752,9 @@ WHERE id={ref};
             seen.add(key)
             normalized.append(values)
         ref = self._player_ref(login, character)
-        columns = ", ".join(AFFECT_SEED_FIELDS)
+        columns = ", ".join(_AFFECT_COLUMNS[field] for field in AFFECT_SEED_FIELDS)
         values_sql = ",\n    ".join(
-            "(" + ref + ", " + ", ".join(str(value) for value in row) + ")"
+            "(" + ref + ", " + ", ".join(str(row[index]) for index in range(len(AFFECT_SEED_FIELDS))) + ")"
             for row in normalized
         )
         sql = (

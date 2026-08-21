@@ -178,11 +178,11 @@ def make_backend(tmp: Path, scenario="hp_delayed_use", **overrides) -> lcr.LiveC
             "clear_affect": 71019,
             "bad_affect": {
                 "type": 2, "apply_on": 1, "apply_value": 20, "flag": 0,
-                "duration": 6, "sp_cost": 0, "remainder": 0,
+                "duration": 6, "sp_cost": 0,
             },
             "persistent_affect": {
                 "type": 510, "apply_on": 1, "apply_value": 0, "flag": 0,
-                "duration": 600, "sp_cost": 0, "remainder": 0,
+                "duration": 600, "sp_cost": 0,
             },
         },
         portals={
@@ -505,11 +505,11 @@ class AffectSeedTests(KnowledgeGenerationTests):
                 "clear_affect": 71019,
                 "bad_affect": {
                     "type": 2, "apply_on": 1, "apply_value": 20, "flag": 0,
-                    "duration": 6, "sp_cost": 0, "remainder": 0,
+                    "duration": 6, "sp_cost": 0,
                 },
                 "persistent_affect": {
                     "type": 2, "apply_on": 1, "apply_value": 0, "flag": 0,
-                    "duration": 600, "sp_cost": 0, "remainder": 0,
+                    "duration": 600, "sp_cost": 0,
                 },
             },
         )
@@ -526,11 +526,11 @@ class AffectSeedTests(KnowledgeGenerationTests):
                 "clear_affect": 71019,
                 "bad_affect": {
                     "type": 2, "apply_on": 1, "apply_value": 20, "flag": 0,
-                    "duration": 600, "sp_cost": 0, "remainder": 0,
+                    "duration": 600, "sp_cost": 0,
                 },
                 "persistent_affect": {
                     "type": 510, "apply_on": 1, "apply_value": 0, "flag": 0,
-                    "duration": 600, "sp_cost": 0, "remainder": 0,
+                    "duration": 600, "sp_cost": 0,
                 },
             },
         )
@@ -548,11 +548,11 @@ class AffectSeedTests(KnowledgeGenerationTests):
                 "clear_affect": 27001,
                 "bad_affect": {
                     "type": 2, "apply_on": 1, "apply_value": 20, "flag": 0,
-                    "duration": 6, "sp_cost": 0, "remainder": 0,
+                    "duration": 6, "sp_cost": 0,
                 },
                 "persistent_affect": {
                     "type": 510, "apply_on": 1, "apply_value": 0, "flag": 0,
-                    "duration": 600, "sp_cost": 0, "remainder": 0,
+                    "duration": 600, "sp_cost": 0,
                 },
             },
         )
@@ -707,11 +707,16 @@ class TraceFreshnessTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def _runner_accepting_truncate(self):
+        return RecordingRunner(outputs={"0": "0"})
+
     def test_allocate_traces_creates_two_fresh_lanes_under_one_run(self):
         traces = []
         self.backend._trace_factory = lambda **kwargs: (
             traces.append(FakeTrace(kwargs["runs_dir"])) or traces[0]
         )
+        self.backend._runner = self._runner_accepting_truncate()
+        self.backend._server_trace_size = lambda: 0
         record = self.backend.allocate_traces()
         self.assertEqual(record["status"], "ready")
         self.assertTrue(record["fresh"])
@@ -724,10 +729,14 @@ class TraceFreshnessTests(unittest.TestCase):
         self.backend._trace_factory = lambda **kwargs: (
             traces.append(FakeTrace(kwargs["runs_dir"])) or traces[0]
         )
+        self.backend._runner = self._runner_accepting_truncate()
+        # allocate consumes one real size read (fresh == 0); afterwards the
+        # scripted runner answers stat with the advanced size for export.
+        self.backend._server_trace_size = lambda: 0
         self.backend.allocate_traces()
+        del self.backend._server_trace_size  # restore the real stat path
         client_payload = b'{"event":"intent"}\n'
-        server_full = b"header-bytes" + b'{"packet":1}\n'
-        self.backend.server_start_bytes = len(b"header-bytes")
+        server_full = b'{"packet":1}\n'
 
         def runner(command, **_kwargs):
             if command[:2] == ["docker", "cp"]:
@@ -737,6 +746,7 @@ class TraceFreshnessTests(unittest.TestCase):
                 return SimpleNamespace(
                     returncode=0, stdout=str(len(server_full)), stderr=""
                 )
+
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         def fake_export(name, destination):
@@ -751,11 +761,52 @@ class TraceFreshnessTests(unittest.TestCase):
         server_bytes = lane_server.read_bytes()
         self.assertIn(b'{"packet":1}\n', server_bytes)
         self.assertTrue(server_bytes.startswith(b'{"kind":"trace_lane_header"}\n'))
+    def test_allocate_traces_rotates_global_server_lane_and_requires_fresh(self):
+        """The real game writer lane is truncated during administrative_setup
+        and must verify empty before play; a non-empty lane is a typed
+        freshness defect, never accepted as a baseline."""
+        traces = []
+        self.backend._trace_factory = lambda **kwargs: (
+            traces.append(FakeTrace(kwargs["runs_dir"])) or traces[0]
+        )
+        runner = RecordingRunner()
+        self.backend._runner = runner
+        # Production reads the global lane size once, after rotation: it
+        # must be empty.  The truncate command itself is asserted below.
+        sizes = iter((0,))
+        self.backend._server_trace_size = lambda: next(sizes)
+        record = self.backend.allocate_traces()
+        self.assertEqual(record["status"], "ready")
+        # The rotation issued exactly one truncate against the global lane.
+        truncates = [
+            command
+            for command in runner.commands
+            if "trace-stop" in command and lcr.SERVER_TRACE_BASE in command
+        ]
+        self.assertEqual(len(truncates), 1)
+        self.assertIn("exec", truncates[0])
+
+    def test_allocate_traces_rejects_nonempty_lane_after_rotation(self):
+        traces = []
+        self.backend._trace_factory = lambda **kwargs: (
+            traces.append(FakeTrace(kwargs["runs_dir"])) or traces[0]
+        )
+        self.backend._runner = self._runner_accepting_truncate()
+        # Rotation truncates, but the post-rotation freshness read still sees
+        # bytes: simulate a writer that kept producing.
+        self.backend._server_trace_size = lambda: 4096
+        with self.assertRaises(ConsumableScenarioError) as caught:
+            self.backend.allocate_traces()
+        self.assertEqual(caught.exception.code, "lane_not_fresh")
+        self.assertEqual(caught.exception.failure_kind, "trace_defect")
+
     def test_close_session_fails_closed_when_server_lane_never_advances(self):
         traces = []
         self.backend._trace_factory = lambda **kwargs: (
             traces.append(FakeTrace(kwargs["runs_dir"])) or traces[0]
         )
+        self.backend._runner = self._runner_accepting_truncate()
+        self.backend._server_trace_size = lambda: 0
         self.backend.allocate_traces()
         # The lane file holds only its header; the run slice stays empty and
         # the server trace never advanced, which must fail closed.
