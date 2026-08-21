@@ -446,6 +446,18 @@ class KnowledgeStore:
         return value
 
     @staticmethod
+    def _require_kind(value: Any) -> str:
+        kind = _require_text(value, "artifact.kind", 64)
+        if kind != ARTIFACT_KIND:
+            raise KnowledgeSchemaError(
+                "unsupported_artifact_kind",
+                "knowledge artifact kind is not supported",
+                expected=ARTIFACT_KIND,
+                found=kind,
+            )
+        return kind
+
+    @staticmethod
     def _validate_artifact(artifact: Mapping[str, Any]) -> dict[str, Any]:
         _require_mapping(artifact, "artifact")
         _reject_forbidden(artifact)
@@ -453,7 +465,7 @@ class KnowledgeStore:
         if unknown:
             raise KnowledgeSchemaError("malformed_artifact", "unknown artifact fields", fields=unknown)
         validated: dict[str, Any] = {
-            "kind": _require_text(artifact.get("kind"), "artifact.kind", 64),
+            "kind": KnowledgeStore._require_kind(artifact.get("kind")),
             "digest": _require_hex64(artifact.get("digest"), "artifact.digest"),
         }
         for optional in ("generator_version", "created_at"):

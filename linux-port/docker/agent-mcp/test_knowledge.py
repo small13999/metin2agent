@@ -255,6 +255,23 @@ class KnowledgeSchemaRejectionTests(KnowledgeFixtureMixin, unittest.TestCase):
         with self.assertRaises(KnowledgeSchemaError):
             KnowledgeStore(document)
 
+    def test_unsupported_artifact_kind_rejected(self):
+        for kind, code in (
+            ("other_kind", "unsupported_artifact_kind"),
+            ("", "malformed_record"),
+            (None, "malformed_record"),
+            (7, "malformed_record"),
+        ):
+            document = artifact_document()
+            document["artifact"]["kind"] = kind
+            with self.assertRaises(KnowledgeSchemaError) as caught:
+                KnowledgeStore(document)
+            self.assertEqual(caught.exception.code, code)
+
+    def test_exact_artifact_kind_accepted(self):
+        store = self.make_store()
+        self.assertEqual(store.metadata()["artifact"]["kind"], "metin2_static_knowledge")
+
     def test_malformed_records_rejected(self):
         with self.assertRaises(KnowledgeSchemaError):
             self.make_store(items={"abc": item_record(1)})
