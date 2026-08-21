@@ -1067,6 +1067,7 @@ struct PlayerView
     bool points_received = false;
     std::map<uint32_t, ClientActor> actors;
     std::map<uint32_t, ClientInventoryItem> items;
+    std::map<uint32_t, ClientGroundItem> ground_items;
     // Client-visible affects keyed by the only identity the GC protocol
     // expresses: the (type, apply_on) pair.  An add inserts or replaces that
     // key; a remove deletes it.  Duplicate server-side affects that collapse
