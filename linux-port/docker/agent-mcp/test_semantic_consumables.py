@@ -38,20 +38,132 @@ def raw_item(window, cell, vnum=1000, count=1):
     }
 
 
-def delayed_hp_facts(values=(300, 0, 0, 0, 0, 0)):
-    """Mapping-shaped facts mirroring the normalized artifact record."""
-    return {"item_type": {"value": 1}, "subtype": {"value": 0}, "values": list(values)}
+def delayed_hp_facts(usage_class="hp_recovery_delayed"):
+    """Runtime-style item record mirroring the generated artifact shape."""
+    return {
+        "vnum": 1000,
+        "locale_name": "Red Potion(S)",
+        "item_type": {"symbol": "ITEM_USE", "value": 10},
+        "subtype": {"symbol": "USE_POTION", "value": 0},
+        "values": [300, 0, 0, 0, 0, 0],
+        "usage_class": usage_class,
+    }
 
 
-def nodelay_hp_facts(values=(300, 0, 0, 100, 0, 0)):
-    return {"item_type": 1, "subtype": 3, "values": list(values)}
+def nodelay_hp_facts():
+    return {
+        "vnum": 1000,
+        "locale_name": "Instant Potion",
+        "item_type": {"symbol": "ITEM_USE", "value": 10},
+        "subtype": {"symbol": "USE_POTION_NODELAY", "value": 3},
+        "values": [300, 0, 0, 100, 0, 0],
+        "usage_class": "hp_instant",
+    }
 
 
 def default_points():
+    """KnowledgeStore enum-entry point records keyed by symbol and value."""
     return {
-        35: {"id": 35, "symbol": "POINT_HP_RECOVERY"},
-        36: {"id": 36, "symbol": "POINT_SP_RECOVERY"},
+        35: {"symbol": "POINT_HP_RECOVERY", "value": 35},
+        36: {"symbol": "POINT_SP_RECOVERY", "value": 36},
     }
+
+
+def runtime_item_record(vnum=1000, usage_class="hp_recovery_delayed",
+                        subtype_symbol="USE_POTION", subtype_value=0,
+                        values=(300, 0, 0, 0, 0, 0), name="Red Potion(S)"):
+    """Full normalized record exactly as the knowledge generator emits it."""
+    mechanism = "delayed" if "delayed" in usage_class else (
+        "continue" if usage_class == "recovery_continue" else "nodelay"
+    )
+    hp = {"absolute": values[0], "percent": values[3]}
+    sp = {"absolute": values[1], "percent": values[4]}
+    if mechanism == "delayed":
+        hp["percent"] = 0
+        sp["percent"] = 0
+    if mechanism == "continue":
+        hp = sp = None
+    return {
+        "vnum": vnum,
+        "vnum_range": None,
+        "source_name": name,
+        "locale_name": name,
+        "item_type": {"symbol": "ITEM_USE", "value": 10},
+        "subtype": {"symbol": subtype_symbol, "value": subtype_value},
+        "size": 1,
+        "anti_flags": {"raw_tokens": [], "decoded_bits": 0},
+        "flags": {"raw_tokens": ["ITEM_STACKABLE", "STACKABLE", "SLOW_QUERY"], "decoded_bits": 0},
+        "wear_flags": {"raw_tokens": [], "decoded_bits": 0},
+        "immune_flags": {"raw_tokens": [], "decoded_bits": 0},
+        "gold": 0,
+        "shop_buy_price": 50,
+        "refined_vnum": 0,
+        "refine_set": 0,
+        "magic_pct": 0,
+        "limits": [{"slot": 0, "type_symbol": "LIMIT_NONE", "type_value": 0, "value": 0}],
+        "applies": [],
+        "values": list(values),
+        "sockets": [0, 0, 0],
+        "specular": 0,
+        "gain_socket_pct": 0,
+        "addon_type": 0,
+        "stackable": True,
+        "stack_ceiling": 200,
+        "usage_class": usage_class,
+    }
+
+
+def knowledge_store_document(items, points):
+    """A complete artifact document accepted by the real KnowledgeStore."""
+    import hashlib
+    import json
+
+    def catalog_digest(catalog):
+        canonical = json.dumps(catalog, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+    document = {
+        "schema_version": 1,
+        "artifact": {
+            "kind": "metin2_static_knowledge",
+            "generator_version": "test-gen-1",
+            "created_at": "2026-01-01T00:00:00Z",
+            "digest": "0" * 64,
+            "catalog_digest": "0" * 64,
+        },
+        "provenance": {
+            "source_category": "exact r40250 server archive",
+            "locale": "test_locale",
+            "abi": "i686",
+            "input_manifest": [
+                {"path": "share/conf/item_proto.txt", "size": 10, "sha256": "a" * 64},
+            ],
+            "features": {"ENABLE_FLOOD_PRETECTION": 1},
+            "fingerprints": {"build_fingerprint": "b" * 64},
+        },
+        "items": items,
+        "points": points,
+        "affect_types": [],
+        "affect_bits": [],
+        "extensions": {},
+    }
+    manifest = [(entry["path"], entry["size"], entry["sha256"])
+                for entry in document["provenance"]["input_manifest"]]
+    features = document["provenance"]["features"]
+    blob = b"".join(
+        f"{path}\0{size}\0{digest}\n".encode("utf-8")
+        for path, size, digest in sorted(manifest)
+    )
+    blob += b"".join(
+        f"{name}={features[name]}\n".encode("utf-8") for name in sorted(features)
+    )
+    document["artifact"]["digest"] = hashlib.sha256(blob).hexdigest()
+    document["artifact"]["catalog_digest"] = catalog_digest({
+        "items": document["items"], "points": document["points"],
+        "affect_types": document["affect_types"], "affect_bits": document["affect_bits"],
+        "extensions": document["extensions"],
+    })
+    return document
 
 
 class FakeKnowledge:
@@ -188,7 +300,7 @@ class SemanticConsumableTests(unittest.TestCase):
         result = actions.use(1)
         self.assertTrue(result["ok"])
         self.assertEqual(result["terminal_reason"], "completed")
-        self.assertEqual(result["usage_class"], "hp_nodelay")
+        self.assertEqual(result["usage_class"], "hp_instant")
         self.assertTrue(result["accepted_intent"])
         self.assertTrue(result["consumed"])
         self.assertTrue(result["resource"]["progress"])
@@ -201,14 +313,26 @@ class SemanticConsumableTests(unittest.TestCase):
         self.assertEqual(driver.records[("inventory", 1)]["count"], 4)
 
     def test_sp_nodelay_pairs_inventory_with_sp_point(self):
-        knowledge = FakeKnowledge({1000: {"item_type": 1, "subtype": 3, "values": [0, 250, 0, 0, 50, 0]}})
+        knowledge = FakeKnowledge({1000: {
+            "vnum": 1000,
+            "locale_name": "Blue Potion(S)",
+            "item_type": {"symbol": "ITEM_USE", "value": 10},
+            "subtype": {"symbol": "USE_POTION_NODELAY", "value": 3},
+            "values": [0, 250, 0, 0, 50, 0],
+            "usage_class": "sp_instant",
+            "usage_facts": {
+                "mechanism": "nodelay",
+                "hp": {"absolute": 0, "percent": 0},
+                "sp": {"absolute": 250, "percent": 50},
+            },
+        }})
         driver, obs, actions, snap = self.layer(
             [raw_item("inventory", 2, 1000, 3)], knowledge, sp=10, max_sp=50
         )
         driver.point_delta = {"sp": 40}
         result = actions.use(self.handle(snap, "inventory", 2))
         self.assertTrue(result["ok"])
-        self.assertEqual(result["usage_class"], "sp_nodelay")
+        self.assertEqual(result["usage_class"], "sp_instant")
         self.assertEqual(result["resource"]["point"], "sp")
 
     def test_delayed_success_pairs_inventory_with_recovery_accumulator(self):
@@ -217,7 +341,7 @@ class SemanticConsumableTests(unittest.TestCase):
         result = actions.use(1, settle_timeout_ms=0)
         self.assertTrue(result["ok"])
         self.assertEqual(result["terminal_reason"], "completed")
-        self.assertEqual(result["usage_class"], "hp_delayed")
+        self.assertEqual(result["usage_class"], "hp_recovery_delayed")
         self.assertTrue(result["recovery"]["progress"])
         self.assertEqual(result["recovery"]["field"], "hp_recovery")
         self.assertEqual(result["recovery"]["after"], 300)
@@ -297,7 +421,7 @@ class SemanticConsumableTests(unittest.TestCase):
         self.assertEqual(driver.calls, [])
 
     def test_non_consumable_item_is_unsupported_before_send(self):
-        facts = {"item_type": 2, "subtype": 0, "values": [0, 0, 0, 0, 0, 0]}
+        facts = {"usage_class": None, "values": [0, 0, 0, 0, 0, 0]}
         driver, obs, actions, snap = self.layer(
             [raw_item("inventory", 1, 1000)], FakeKnowledge({1000: facts})
         )
@@ -306,7 +430,7 @@ class SemanticConsumableTests(unittest.TestCase):
         self.assertEqual(driver.calls, [])
 
     def test_multi_resource_delayed_row_is_unsupported(self):
-        facts = delayed_hp_facts((300, 200, 0, 0, 0, 0))
+        facts = delayed_hp_facts(usage_class="hp_sp_recovery_delayed")
         driver, obs, actions, snap = self.layer(
             [raw_item("inventory", 1, 1000)], FakeKnowledge({1000: facts})
         )
@@ -315,7 +439,12 @@ class SemanticConsumableTests(unittest.TestCase):
         self.assertEqual(driver.calls, [])
 
     def test_dual_resource_nodelay_row_is_unsupported(self):
-        facts = nodelay_hp_facts((300, 200, 0, 100, 50, 0))
+        facts = {
+            "usage_class": "hp_sp_instant",
+            "item_type": {"symbol": "ITEM_USE", "value": 10},
+            "subtype": {"symbol": "USE_POTION_NODELAY", "value": 3},
+            "values": [300, 200, 0, 100, 50, 0],
+        }
         driver, obs, actions, snap = self.layer(
             [raw_item("inventory", 1, 1000)], FakeKnowledge({1000: facts})
         )
@@ -323,21 +452,28 @@ class SemanticConsumableTests(unittest.TestCase):
         self.assertEqual(result["terminal_reason"], "unsupported_consumable")
         self.assertEqual(driver.calls, [])
 
-    def test_malformed_values_are_unsupported(self):
-        facts = {"item_type": 1, "subtype": 0, "values": [300, 0, 0, 0]}
+    def test_continue_variant_is_known_but_not_executable(self):
+        facts = {
+            "usage_class": "recovery_continue",
+            "item_type": {"symbol": "ITEM_USE", "value": 10},
+            "subtype": {"symbol": "USE_POTION_CONTINUE", "value": 4},
+            "values": [0, 0, 0, 0, 0, 0],
+        }
         driver, obs, actions, snap = self.layer(
             [raw_item("inventory", 1, 1000)], FakeKnowledge({1000: facts})
         )
         result = actions.use(1)
         self.assertEqual(result["terminal_reason"], "unsupported_consumable")
-        negative = {"item_type": 1, "subtype": 0, "values": [-5, 0, 0, 0, 0, 0]}
-        driver2, obs2, actions2, snap2 = self.layer(
-            [raw_item("inventory", 1, 1000)], FakeKnowledge({1000: negative})
-        )
-        result2 = actions2.use(1)
-        self.assertEqual(result2["terminal_reason"], "unsupported_consumable")
         self.assertEqual(driver.calls, [])
-        self.assertEqual(driver2.calls, [])
+
+    def test_unknown_usage_class_is_unsupported(self):
+        facts = {"usage_class": "potion_hp_delayed", "values": [300, 0, 0, 0, 0, 0]}
+        driver, obs, actions, snap = self.layer(
+            [raw_item("inventory", 1, 1000)], FakeKnowledge({1000: facts})
+        )
+        result = actions.use(1)
+        self.assertEqual(result["terminal_reason"], "unsupported_consumable")
+        self.assertEqual(driver.calls, [])
 
     def test_stale_generation_and_signature_fail_closed(self):
         driver, obs, actions, snap = self.layer([raw_item("inventory", 1, 1000, 5)])
@@ -355,15 +491,14 @@ class SemanticConsumableTests(unittest.TestCase):
         self.assertEqual(driver2.calls, [])
 
     def test_declared_usage_class_is_honored_over_derivation(self):
-        facts = {"usage_class": "sp_delayed", "item_type": 1, "subtype": 0,
-                 "values": [0, 0, 0, 0, 0, 0]}
+        facts = {"usage_class": "sp_recovery_delayed", "values": [0, 0, 0, 0, 0, 0]}
         driver, obs, actions, snap = self.layer(
             [raw_item("inventory", 1, 1000, 2)], FakeKnowledge({1000: facts}), sp=10, max_sp=50
         )
         driver.recovery_delta = {"sp_recovery": 250}
         result = actions.use(1, settle_timeout_ms=0)
         self.assertTrue(result["ok"])
-        self.assertEqual(result["usage_class"], "sp_delayed")
+        self.assertEqual(result["usage_class"], "sp_recovery_delayed")
         self.assertEqual(result["recovery"]["field"], "sp_recovery")
 
     def test_delayed_row_requires_known_recovery_point(self):
@@ -504,14 +639,100 @@ class SemanticConsumableTests(unittest.TestCase):
             self.assertNotIn(vnum, source)
 
     def test_declared_classification_beats_missing_values_shape(self):
-        facts = {"usage_class": "hp_nodelay"}
+        facts = {"usage_class": "hp_instant"}
         driver, obs, actions, snap = self.layer(
             [raw_item("inventory", 1, 1000, 2)], FakeKnowledge({1000: facts}), hp=50, max_hp=100
         )
         driver.point_delta = {"hp": 25}
         result = actions.use(1)
         self.assertTrue(result["ok"])
-        self.assertEqual(result["usage_class"], "hp_nodelay")
+        self.assertEqual(result["usage_class"], "hp_instant")
+
+
+class RuntimeKnowledgeCrossLoadTests(unittest.TestCase):
+    """End-to-end classification through the real KnowledgeStore record shape."""
+
+    def layer(self, item_record, points=None):
+        try:
+            from knowledge import KnowledgeStore
+        except ImportError:
+            self.skipTest("knowledge runtime not present")
+        document = knowledge_store_document(
+            {str(item_record["vnum"]): item_record},
+            points if points is not None else [
+                {"symbol": "POINT_HP_RECOVERY", "value": 35},
+                {"symbol": "POINT_SP_RECOVERY", "value": 36},
+            ],
+        )
+        store = KnowledgeStore(document)
+        driver = FakeDriver([raw_item("inventory", 1, item_record["vnum"], 5)])
+        observatory = Observatory("client-a", 1)
+        actions = SemanticConsumables(driver, observatory, store, poll_ms=1)
+        snapshot = observatory.capture(driver.observe_raw())
+        return driver, actions, snapshot
+
+    def test_generated_delayed_record_classifies_and_completes(self):
+        driver, actions, snap = self.layer(runtime_item_record(1000, "hp_recovery_delayed"))
+        driver.recovery_delta = {"hp_recovery": 300}
+        result = actions.use(1, settle_timeout_ms=0)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["usage_class"], "hp_recovery_delayed")
+        self.assertEqual(result["recovery"]["field"], "hp_recovery")
+
+    def test_generated_instant_record_classifies_and_completes(self):
+        driver, actions, snap = self.layer(
+            runtime_item_record(
+                1000, "hp_instant", subtype_symbol="USE_POTION_NODELAY",
+                subtype_value=3, values=(300, 0, 0, 100, 0, 0),
+            )
+        )
+        driver.point_delta = {"hp": 30}
+        result = actions.use(1)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["usage_class"], "hp_instant")
+        self.assertNotIn("recovery", result)
+
+    def test_recovery_points_resolve_by_id_and_symbol(self):
+        try:
+            from knowledge import KnowledgeStore
+        except ImportError:
+            self.skipTest("knowledge runtime not present")
+        document = knowledge_store_document(
+            {"1000": runtime_item_record()},
+            [
+                {"symbol": "POINT_HP_RECOVERY", "value": 35},
+                {"symbol": "POINT_SP_RECOVERY", "value": 36},
+            ],
+        )
+        store = KnowledgeStore(document)
+        self.assertEqual(store.point(35)["symbol"], "POINT_HP_RECOVERY")
+        self.assertEqual(store.point("POINT_SP_RECOVERY")["value"], 36)
+
+    def test_missing_recovery_point_fails_closed_with_rejection_evidence(self):
+        driver, actions, snap = self.layer(
+            runtime_item_record(), points=[{"symbol": "POINT_HP", "value": 5}]
+        )
+        result = actions.use(1)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["terminal_reason"], "knowledge_unavailable")
+        self.assertFalse(result["accepted_intent"])
+        self.assertFalse(result["consumed"])
+        self.assertEqual(result["after_revision"], result["before_revision"])
+        self.assertEqual(result["deltas"], [])
+        self.assertEqual(driver.calls, [])
+
+    def test_unsupported_continue_record_is_rejected_before_send(self):
+        driver, actions, snap = self.layer(
+            runtime_item_record(
+                1000, "recovery_continue", subtype_symbol="USE_POTION_CONTINUE",
+                subtype_value=4,
+            )
+        )
+        result = actions.use(1)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["terminal_reason"], "unsupported_consumable")
+        self.assertFalse(result["accepted_intent"])
+        self.assertEqual(driver.calls, [])
 
 
 if __name__ == "__main__":

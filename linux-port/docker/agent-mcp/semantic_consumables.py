@@ -35,14 +35,24 @@ MAX_SETTLE_TIMEOUT_MS = 15000
 DEFAULT_POLL_MS = 50
 MAX_TRANSITION_EVENTS = 1000
 
-USAGE_CLASSES = frozenset({"hp_nodelay", "sp_nodelay", "hp_delayed", "sp_delayed"})
-ITEM_TYPE_USE = 1
-ITEM_SUBTYPE_POTION = 0
-ITEM_SUBTYPE_POTION_NODELAY = 3
+# Usage-class vocabulary frozen by agent-harness/static_knowledge.schema.json
+# and produced by the knowledge generator from item-type/subtype symbols plus
+# the six value columns -- never from vnum sets.
+SUPPORTED_USAGE_CLASSES = frozenset(
+    {"hp_instant", "sp_instant", "hp_recovery_delayed", "sp_recovery_delayed"}
+)
+# Artifact-known classes this action layer deliberately does not execute.
+UNSUPPORTED_USAGE_CLASSES = frozenset(
+    {"hp_sp_instant", "hp_sp_recovery_delayed", "recovery_continue"}
+)
+USAGE_CLASSES = SUPPORTED_USAGE_CLASSES | UNSUPPORTED_USAGE_CLASSES
 HP_RECOVERY_POINT_ID = 35
 SP_RECOVERY_POINT_ID = 36
 RECOVERY_FIELDS = {HP_RECOVERY_POINT_ID: "hp_recovery", SP_RECOVERY_POINT_ID: "sp_recovery"}
-
+RECOVERY_POINT_SYMBOLS = {
+    HP_RECOVERY_POINT_ID: "POINT_HP_RECOVERY",
+    SP_RECOVERY_POINT_ID: "POINT_SP_RECOVERY",
+}
 TERMINAL_REASONS = frozenset(
     {
         "completed",
@@ -103,10 +113,14 @@ class Classification:
 
 
 CLASSIFICATIONS = {
-    "hp_nodelay": Classification("hp_nodelay", "hp", "max_hp", None),
-    "sp_nodelay": Classification("sp_nodelay", "sp", "max_sp", None),
-    "hp_delayed": Classification("hp_delayed", "hp", "max_hp", RECOVERY_FIELDS[HP_RECOVERY_POINT_ID]),
-    "sp_delayed": Classification("sp_delayed", "sp", "max_sp", RECOVERY_FIELDS[SP_RECOVERY_POINT_ID]),
+    "hp_instant": Classification("hp_instant", "hp", "max_hp", None),
+    "sp_instant": Classification("sp_instant", "sp", "max_sp", None),
+    "hp_recovery_delayed": Classification(
+        "hp_recovery_delayed", "hp", "max_hp", RECOVERY_FIELDS[HP_RECOVERY_POINT_ID]
+    ),
+    "sp_recovery_delayed": Classification(
+        "sp_recovery_delayed", "sp", "max_sp", RECOVERY_FIELDS[SP_RECOVERY_POINT_ID]
+    ),
 }
 
 
@@ -188,7 +202,6 @@ class SemanticConsumables:
                 raise ConsumableError("cancelled", "consumable use was cancelled before send")
             cursor = self.observatory.cursor()
             transitions.append({"state": "validated", "view_revision": before_revision})
-            accepted = True
             holder = self.lease.hold(action_id) if self.lease is not None else contextlib.nullcontext()
             with holder:
                 try:
@@ -199,6 +212,7 @@ class SemanticConsumables:
                     ) from error
                 if not isinstance(reply, Mapping) or reply.get("ok") is not True:
                     raise ConsumableError("server_rejected", "native client rejected the use intention")
+                accepted = True
                 summary = reply.get("packet_summary")
                 if isinstance(summary, Mapping):
                     packet_summaries.append(dict(summary))
@@ -281,7 +295,18 @@ class SemanticConsumables:
             ) from error
         if not isinstance(facts, Mapping):
             raise ConsumableError("knowledge_unavailable", "static knowledge returned no item facts")
-        usage_class = self._declared_usage_class(facts) or self._derived_usage_class(facts)
+        usage_class = self._declared_usage_class(facts)
+        if usage_class is None:
+            raise ConsumableError(
+                "unsupported_consumable",
+                "item carries no consumable usage class in static knowledge",
+            )
+        if usage_class in UNSUPPORTED_USAGE_CLASSES:
+            raise ConsumableError(
+                "unsupported_consumable",
+                "usage class is known to the artifact but not executable by this action",
+                usage_class=usage_class,
+            )
         classification = CLASSIFICATIONS[usage_class]
         if classification.recovery_field is not None:
             self._verify_recovery_point(classification)
@@ -289,64 +314,47 @@ class SemanticConsumables:
 
     @staticmethod
     def _declared_usage_class(facts: Mapping[str, Any]) -> str | None:
-        for key in ("usage_class", "consumable_usage_class"):
-            declared = facts.get(key)
-            if isinstance(declared, str) and declared in USAGE_CLASSES:
-                return declared
+        """Read the artifact's normalized usage classification, never a vnum set."""
+        declared = facts.get("usage_class")
+        if isinstance(declared, str) and declared in USAGE_CLASSES:
+            return declared
         return None
 
-    @staticmethod
-    def _derived_usage_class(facts: Mapping[str, Any]) -> str:
-        values = facts.get("values")
-        if not isinstance(values, (list, tuple)) or len(values) != 6:
-            raise ConsumableError("unsupported_consumable", "item values are not a six-value record")
-        if not all(_plain_int(value) and value >= 0 for value in values):
-            raise ConsumableError("unsupported_consumable", "item values are outside the exact domain")
-
-        def fact_int(key: str) -> int | None:
-            value = facts.get(key)
-            if _plain_int(value):
-                return value
-            if isinstance(value, Mapping) and _plain_int(value.get("value")):
-                return value["value"]
-            return None
-
-        item_type = fact_int("item_type")
-        subtype = fact_int("subtype")
-        if item_type != ITEM_TYPE_USE:
-            raise ConsumableError("unsupported_consumable", "item is not a use-type item")
-        if subtype == ITEM_SUBTYPE_POTION:
-            hp, sp = values[0], values[1]
-            if hp > 0 and sp == 0:
-                return "hp_delayed"
-            if sp > 0 and hp == 0:
-                return "sp_delayed"
-            raise ConsumableError("unsupported_consumable", "delayed rows must serve exactly one resource")
-        if subtype == ITEM_SUBTYPE_POTION_NODELAY:
-            hp = values[0] > 0 or values[3] > 0
-            sp = values[1] > 0 or values[4] > 0
-            if hp and not sp:
-                return "hp_nodelay"
-            if sp and not hp:
-                return "sp_nodelay"
-            raise ConsumableError("unsupported_consumable", "nodelay rows must serve exactly one resource")
-        raise ConsumableError("unsupported_consumable", "item subtype is not a supported consumable")
-
     def _verify_recovery_point(self, classification: Classification) -> None:
+        """Confirm the artifact defines the exact recovery point (IDs 35/36).
+
+        KnowledgeStore point records are enum entries keyed by ``symbol`` and
+        ``value``; both spellings are accepted and must agree.
+        """
         point_id = (
             HP_RECOVERY_POINT_ID
             if classification.recovery_field == RECOVERY_FIELDS[HP_RECOVERY_POINT_ID]
             else SP_RECOVERY_POINT_ID
         )
+        expected_symbol = RECOVERY_POINT_SYMBOLS[point_id]
         try:
             definition = self.knowledge.point(point_id)
         except Exception as error:
             raise ConsumableError(
                 "knowledge_unavailable", "static knowledge rejected the recovery point lookup"
             ) from error
-        if not isinstance(definition, Mapping) or definition.get("id") != point_id:
+        if not isinstance(definition, Mapping):
             raise ConsumableError(
                 "knowledge_unavailable", "static knowledge does not define the recovery point"
+            )
+        value = definition.get("value")
+        symbol = definition.get("symbol")
+        if not _plain_int(value) or value != point_id:
+            raise ConsumableError(
+                "knowledge_unavailable",
+                "static knowledge recovery point has an unexpected value",
+                expected=point_id,
+            )
+        if symbol is not None and symbol != expected_symbol:
+            raise ConsumableError(
+                "knowledge_unavailable",
+                "static knowledge recovery point has an unexpected symbol",
+                expected=expected_symbol,
             )
 
     def _precheck(
@@ -621,8 +629,8 @@ class SemanticConsumables:
 __all__ = [
     "CLASSIFICATIONS", "Classification", "ConsumableDriver", "ConsumableError",
     "ConsumableKnowledge", "DEFAULT_POLL_MS", "DEFAULT_SETTLE_TIMEOUT_MS",
-    "DEFAULT_TIMEOUT_MS", "HP_RECOVERY_POINT_ID", "ITEM_SUBTYPE_POTION",
-    "ITEM_SUBTYPE_POTION_NODELAY", "ITEM_TYPE_USE", "MAX_SETTLE_TIMEOUT_MS",
-    "MAX_TIMEOUT_MS", "RECOVERY_FIELDS", "SP_RECOVERY_POINT_ID",
-    "SemanticConsumables", "TERMINAL_REASONS", "USAGE_CLASSES",
+    "DEFAULT_TIMEOUT_MS", "HP_RECOVERY_POINT_ID", "MAX_SETTLE_TIMEOUT_MS",
+    "MAX_TIMEOUT_MS", "RECOVERY_FIELDS", "RECOVERY_POINT_SYMBOLS",
+    "SP_RECOVERY_POINT_ID", "SUPPORTED_USAGE_CLASSES", "SemanticConsumables",
+    "TERMINAL_REASONS", "UNSUPPORTED_USAGE_CLASSES", "USAGE_CLASSES",
 ]
