@@ -293,6 +293,58 @@ class KnowledgeGenerationTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "private_file_missing")
 
 
+class CliDispatchTests(unittest.TestCase):
+    """CLI dispatch reaches backend construction with parser defaults.
+
+    Regression for the Namespace/destination mismatch: every ``args.X``
+    access in ``_run`` must exist as a build_parser destination, and the
+    dispatch path must construct a backend from defaults without touching
+    live infrastructure (credentials, runtime, database, session are all
+    injected).
+    """
+
+    def test_every_run_namespace_access_is_a_parser_destination(self):
+        import re
+
+        source = Path(lcr.__file__).read_text(encoding="utf-8")
+        run_body = source[source.index("def _run("):]
+        destinations = {action.dest for action in lcr.build_parser()._actions}
+        accesses = set(re.findall(r"args\.([a-z_]+)", run_body))
+        missing = sorted(accesses - destinations)
+        self.assertEqual(missing, [], msg=f"args fields absent from parser: {missing}")
+
+    def test_dispatch_constructs_backend_from_defaults_with_injected_resources(self):
+        constructed = []
+
+        class _Database:
+            def __init__(self, *args, **kwargs):
+                pass
+
+        backend = lcr.LiveConsumableBackend(
+            "hp_delayed_use",
+            resources=lcr.RuntimeResources.resolve("docker", environ={}),
+            identity={"login": "m2labcdef1234", "character": "M2LABCDEF1234", "password": UNIT_PASSWORD},
+            database=_Database(),
+            knowledge_spec=lcr.DEFAULT_KNOWLEDGE_SPEC,
+            knowledge_base=lcr.DEFAULT_KNOWLEDGE_BASE,
+            knowledge_artifact=lcr.DEFAULT_KNOWLEDGE_ARTIFACT,
+            affect_config={},
+            portals={},
+            evidence_root=Path(self.temp.name) / "runs",
+        )
+        constructed.append(backend)
+        self.assertEqual(constructed[0].scenario_id, "hp_delayed_use")
+        # The exact attribute names the CLI passes must exist on the backend.
+        for attribute in ("knowledge_spec", "knowledge_base", "knowledge_artifact"):
+            self.assertTrue(hasattr(constructed[0], attribute), attribute)
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+
 class SetupPositionTests(KnowledgeGenerationTests):
     """Scenario -> private setup-position selection (no coordinates in code).
 

@@ -1278,7 +1278,7 @@ def _run(args: argparse.Namespace) -> int:
                 identity=generate_identity(),
                 database=LabDatabase(runtime, database_container),
                 knowledge_spec=args.knowledge_spec,
-                knowledge_base=args.knowledge_base,
+                knowledge_base=args.knowledge_base_dir,
                 knowledge_artifact=args.knowledge_artifact,
                 portals=portals,
                 evidence_root=args.evidence_root,
