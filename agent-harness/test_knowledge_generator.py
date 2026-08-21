@@ -441,6 +441,96 @@ class RejectionTests(GenerationTestCase):
         with self.assertRaises(kg.ParseError):
             self._with_fixture("enum_names.txt", enums)
 
+    def test_symbolic_use_fields_and_non_use_subtype_normalize(self):
+        lines = (FIXTURES / "item_proto.txt").read_text().splitlines()
+        potion = lines[1].split("\t")
+        potion[2], potion[3] = "ITEM_USE", "USE_POTION"
+        potion[18], potion[20], potion[22] = "APPLY_NONE", "APPLY_NONE", "APPLY_NONE"
+        sword = lines[-1].split("\t")
+        sword[3] = "WEAPON_SWORD"
+        artifact = self._with_fixture(
+            "item_proto.txt", "\n".join([lines[0], "\t".join(potion), *lines[2:-1], "\t".join(sword)]) + "\n"
+        )
+        self.assertEqual(artifact["items"]["27001"]["subtype"]["symbol"], "USE_POTION")
+        self.assertEqual(artifact["items"]["27001"]["applies"][0]["apply_symbol"], "APPLY_NONE")
+        self.assertNotIn("subtype", artifact["items"]["10"])
+
+    def test_signed_enum_numeric_is_range_checked_and_wrong_domain_fails(self):
+        enums = {("item_type", 18): "ITEM_USE"}
+        with self.assertRaises(kg.ParseError) as negative:
+            kg._parse_int("-1", "item type", minimum=0, enum_names=enums, domain="item_type")
+        self.assertEqual(negative.exception.code, "out_of_range")
+        with self.assertRaises(kg.ParseError) as wrong_domain:
+            kg._parse_int(
+                "USE_POTION", "item type", minimum=0, enum_names=enums, domain="item_type"
+            )
+        self.assertEqual(wrong_domain.exception.code, "unknown_symbol")
+
+    def test_flag_sentinels_and_separators_fail_closed(self):
+        self.assertEqual(kg.decode_token_field("NONE", "flag"), ([], 0))
+        tokens, bits = kg.decode_token_field("ITEM_STACKABLE | LOG", "flag")
+        self.assertEqual(tokens, ["ITEM_STACKABLE", "LOG"])
+        self.assertGreater(bits, 0)
+        cases = {
+            "ITEM_STACKABLE+LOG | ITEM_SAVE": "mixed_flag_separators",
+            "ITEM_STACKABLE||LOG": "empty_flag_token",
+            "NONE | LOG": "combined_none_sentinel",
+            "NOT_A_TOKEN": "unknown_token",
+        }
+        for raw, code in cases.items():
+            with self.subTest(raw=raw), self.assertRaises(kg.ParseError) as caught:
+                kg.decode_token_field(raw, "flag")
+            self.assertEqual(caught.exception.code, code)
+
+    def test_exact_addon_type_signed_range(self):
+        proto = (FIXTURES / "item_proto.txt").read_text()
+        row = proto.splitlines()[1].split("\t")
+        row[32] = "-1"
+        lines = proto.splitlines()
+        lines[1] = "\t".join(row)
+        artifact = self._with_fixture("item_proto.txt", "\n".join(lines) + "\n")
+        self.assertEqual(artifact["items"]["27001"]["addon_type"], -1)
+        for invalid in ("-2", "1"):
+            row[32] = invalid
+            lines[1] = "\t".join(row)
+            with self.subTest(invalid=invalid), self.assertRaises(kg.ParseError) as caught:
+                self._with_fixture("item_proto.txt", "\n".join(lines) + "\n")
+            self.assertEqual(caught.exception.code, "out_of_range")
+
+    def test_zero_size_is_reserved_for_item_none(self):
+        proto = (FIXTURES / "item_proto.txt").read_text()
+        lines = proto.splitlines()
+        sword = lines[-1].split("\t")
+        sword[2], sword[4] = "ITEM_NONE", "0"
+        lines[-1] = "\t".join(sword)
+        artifact = self._with_fixture("item_proto.txt", "\n".join(lines) + "\n")
+        self.assertEqual(artifact["items"]["10"]["size"], 0)
+        sword[2] = "ITEM_WEAPON"
+        lines[-1] = "\t".join(sword)
+        with self.assertRaises(kg.ParseError) as caught:
+            self._with_fixture("item_proto.txt", "\n".join(lines) + "\n")
+        self.assertEqual(caught.exception.code, "out_of_range")
+
+    def test_ranged_item_ds_uses_exact_source_name_when_locale_is_absent(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for source in FIXTURES.iterdir():
+                (root / source.name).write_bytes(source.read_bytes())
+            enums = (root / "enum_names.txt").read_text() + "item_type 29 ITEM_DS\n"
+            (root / "enum_names.txt").write_text(enums)
+            proto_lines = (root / "item_proto.txt").read_text().splitlines()
+            row = proto_lines[-1].split("\t")
+            row[2] = "ITEM_DS"
+            proto_lines[-1] = "\t".join(row)
+            (root / "item_proto.txt").write_text("\n".join(proto_lines) + "\n")
+            names = [
+                line for line in (root / "item_names.txt").read_text().splitlines()
+                if not line.startswith(("10\t", "11\t", "12\t"))
+            ]
+            (root / "item_names.txt").write_text("\n".join(names) + "\n")
+            artifact = kg.generate(copy.deepcopy(BASE_SPEC), root)
+        self.assertEqual(artifact["items"]["10"]["locale_name"], "Sword")
+
 
     def test_overlapping_vnum_ranges_are_rejected_as_ambiguous(self):
         proto_lines = (FIXTURES / "item_proto.txt").read_text().splitlines()
