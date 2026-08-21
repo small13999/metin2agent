@@ -756,14 +756,11 @@ class TraceFreshnessTests(unittest.TestCase):
         self.assertEqual(len({lane["lane_id"] for lane in record["lanes"]}), 2)
         self.assertIs(self.backend.trace, trace)
 
-    def test_allocate_traces_restarts_container_then_healthcheck_ready(self):
-        """The writer lifecycle is a real bounded stop/reset/start: the
-        rotation restarts the whole game container through the container
-        runtime (m2-supervise owns every core, so nothing is launched
-        behind its back), removes the stale global lane only while the
-        writers are stopped, then waits for m2-healthcheck and the
-        current-state writer preflight.  A truncate-only command never
-        appears."""
+    def test_allocate_traces_runs_exact_stop_reset_start_sequence(self):
+        """The writer lifecycle is the exact bounded sequence:
+        ``runtime stop`` -> one-shot volume helper ``rm`` of the lane ->
+        ``runtime start``, then m2-healthcheck and the current-state
+        preflight.  No restart-before-reset, no exec rm, no truncate."""
         traces = []
         self._factory(traces)
         runner = RecordingRunner(
@@ -776,15 +773,32 @@ class TraceFreshnessTests(unittest.TestCase):
         sizes = iter((0,))
         self.backend._server_trace_size = lambda: next(sizes)
         self.backend.allocate_traces()
-        restarts = [c for c in runner.commands if c[:2] == ["docker", "restart"]]
-        self.assertIn(self.backend.resources.game_container, restarts[0])
-        rms = [
-            c for c in runner.commands
-            if "rm" in c and lcr.SERVER_TRACE_BASE in c
+
+        def phase(command):
+            if command[:1] == ["docker"] and command[1] in ("stop", "start", "restart"):
+                return f"runtime-{command[1]}"
+            if command[:1] == ["docker"] and command[1] == "run":
+                return "helper-rm"
+            if lcr._GAME_HEALTHCHECK in command or "trace-writer" in " ".join(map(str, command)):
+                return "probe"
+            return "other"
+
+        lifecycle = [
+            phase(c)
+            for c in runner.commands
+            if phase(c) in ("runtime-stop", "helper-rm", "runtime-start")
         ]
-        # The lane reset happens after the stop (post-restart exec) and
-        # never as a truncate against a live writer.
-        self.assertEqual(len(rms), 1)
+        self.assertEqual(lifecycle, ["runtime-stop", "helper-rm", "runtime-start"])
+        restarts = [c for c in runner.commands if c[:2] == ["docker", "restart"]]
+        self.assertEqual(restarts, [])
+        exec_rm = [
+            c for c in runner.commands
+            if c[:2] == ["docker", "exec"] and "rm" in c
+        ]
+        self.assertEqual(exec_rm, [])
+        helper = [c for c in runner.commands if phase(c) == "helper-rm"][0]
+        self.assertIn(f"{self.backend.resources.volume}:/spool", helper)
+        self.assertIn(f"/spool/{Path(lcr.SERVER_TRACE_BASE).name}", helper)
         healthchecks = [c for c in runner.commands if lcr._GAME_HEALTHCHECK in c]
         self.assertGreaterEqual(len(healthchecks), 1)
         truncates = [
@@ -844,7 +858,7 @@ class TraceFreshnessTests(unittest.TestCase):
         self._factory(traces)
 
         def failing(command, **_kwargs):
-            if command[:2] == ["docker", "restart"]:
+            if command[:2] == ["docker", "stop"]:
                 return SimpleNamespace(returncode=1, stdout="", stderr="busy")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -861,7 +875,7 @@ class TraceFreshnessTests(unittest.TestCase):
         self._factory(traces)
 
         def runner(command, **_kwargs):
-            if command[:2] == ["docker", "restart"]:
+            if command[:2] in (["docker", "stop"], ["docker", "start"]):
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
             if lcr._GAME_HEALTHCHECK in command:
                 return SimpleNamespace(returncode=1, stdout="not listening", stderr="")
