@@ -24,12 +24,30 @@ from semantic_actions import (
     ground_item_ownership_allows_pickup,
 )
 
+try:
+    from .recovery import (
+        INVENTORY_WINDOW,
+        RecoveryConfig,
+        RecoveryError,
+        RecoveryExecutor,
+        evaluate_triggers,
+    )
+except ImportError:
+    from recovery import (
+        INVENTORY_WINDOW,
+        RecoveryConfig,
+        RecoveryError,
+        RecoveryExecutor,
+        evaluate_triggers,
+    )
+
 PACK_CLUSTER_RADIUS = 800
 PACK_REACQUIRE_SECONDS = 3.0
 DROP_PUBLICATION_SECONDS = 2.0
 MAX_JOB_TRANSITIONS = 256
 MAX_JOB_ACTION_TRACE = 512
 MAX_RETAINED_JOBS = 16
+MAX_JOB_RECOVERY_HISTORY = 32
 
 
 
@@ -44,6 +62,27 @@ class AutoHuntState(str, Enum):
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+# Stable AutoHunt stop codes for failed recovery decisions.  Successful
+# terminals resume the hunt and never appear here; details remain in the
+# bounded recovery history while this mapping fixes the job-level taxonomy.
+_RECOVERY_STOP_CODES = {
+    "cancelled": "cancelled",
+    "player_dead": "player_dead",
+    "revive_failed": "revive_failed",
+    "session_changed": "recovery_session_changed",
+    "map_changed": "map_changed",
+    "no_suitable_item": "recovery_item_unavailable",
+    "knowledge_unavailable": "recovery_item_unavailable",
+    "reserve_floor": "recovery_item_unavailable",
+    "no_progress": "recovery_no_progress",
+    "max_uses_reached": "recovery_exhausted",
+    "action_failed": "recovery_exhausted",
+    "time_budget_exhausted": "recovery_timeout",
+    "observation_invalid": "session_invalid",
+    "observation_failed": "session_invalid",
+}
 
 
 @dataclass(frozen=True)
@@ -153,6 +192,7 @@ class AutoHuntConfig:
     poll_seconds: float = 0.25
     finish_send_stop: bool = True
     finish_return_to_anchor: bool = False
+    recovery: RecoveryConfig | None = None
 
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any]) -> "AutoHuntConfig":
@@ -160,7 +200,7 @@ class AutoHuntConfig:
             raise ActionError("invalid_config", "autohunt config must be an object")
         _reject_extra(
             value,
-            {"area", "target", "loot", "duration_seconds", "max_kills", "max_target_failures", "max_consecutive_action_errors", "no_target_seconds", "hp_below_percent", "sp_below_percent", "poll_seconds", "stop_conditions", "finish"},
+            {"area", "target", "loot", "duration_seconds", "max_kills", "max_target_failures", "max_consecutive_action_errors", "no_target_seconds", "hp_below_percent", "sp_below_percent", "poll_seconds", "stop_conditions", "finish", "recovery"},
             "config",
         )
         area_raw = value.get("area")
@@ -236,6 +276,16 @@ class AutoHuntConfig:
         if not isinstance(finish_raw, Mapping):
             raise ActionError("invalid_config", "finish must be an object")
         _reject_extra(finish_raw, {"send_stop", "return_to_anchor"}, "finish")
+        recovery_raw = value.get("recovery")
+        recovery: RecoveryConfig | None = None
+        if recovery_raw is not None:
+            if not isinstance(recovery_raw, Mapping):
+                raise ActionError("invalid_config", "recovery must be an object")
+            try:
+                recovery = RecoveryConfig.from_mapping(recovery_raw)
+            except RecoveryError as error:
+                code = getattr(error, "code", None)
+                raise ActionError(code if isinstance(code, str) and code else "invalid_config", f"recovery config rejected: {error}") from error
         return cls(
             area=area,
             target=target,
@@ -250,6 +300,7 @@ class AutoHuntConfig:
             poll_seconds=float(poll),
             finish_send_stop=_bool_field(finish_raw.get("send_stop", True), "finish.send_stop"),
             finish_return_to_anchor=_bool_field(finish_raw.get("return_to_anchor", False), "finish.return_to_anchor"),
+            recovery=recovery,
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -283,7 +334,132 @@ class AutoHuntConfig:
                 "poll_seconds": self.poll_seconds,
             },
             "finish": {"send_stop": self.finish_send_stop, "return_to_anchor": self.finish_return_to_anchor},
+            "recovery": self.recovery.as_dict() if self.recovery is not None else None,
         }
+
+
+_RECOVERY_PROVENANCE = "client_packets"
+
+
+class _SemanticRecoveryObservation:
+    """Projects the authenticated raw PlayerView onto the recovery
+    ObservationSource protocol.
+
+    The projection copies only client-visible fields the executor reads
+    (identity generations, player points, inventory stacks).  Inventory
+    handles are rebuilt from the visible slot/vnum/count on every
+    observation, so recovery always addresses the latest visible stack and
+    can never act on a stale handle.  Recovery-accumulator points are not
+    exposed by raw views today, so delayed-consumable progress is evidenced
+    by the direct HP/SP rise; no accumulator value is invented here.
+    """
+
+    def __init__(self, layer: SemanticActionLayer) -> None:
+        self._layer = layer
+
+    def observe(self) -> dict[str, Any]:
+        view = self._layer.observe()
+        session = view.get("session_generation")
+        if isinstance(session, bool) or not isinstance(session, int) or session < 0:
+            session = 0
+        map_generation = view.get("map_generation")
+        if isinstance(map_generation, bool) or not isinstance(map_generation, int) or map_generation < 0:
+            map_generation = 0
+        revision = view.get("sequence")
+        if isinstance(revision, bool) or not isinstance(revision, int) or revision < 0:
+            revision = 0
+        inventory: list[dict[str, Any]] = []
+        raw_inventory = view.get("inventory")
+        if isinstance(raw_inventory, list):
+            for record in raw_inventory:
+                projected = _project_inventory_record(record, session, revision)
+                if projected is not None:
+                    inventory.append(projected)
+        player = view.get("player")
+        return {
+            "session_generation": session,
+            "map_generation": map_generation,
+            "view_revision": revision,
+            "source": "semantic_action_layer",
+            "player": dict(player) if isinstance(player, Mapping) else {},
+            "inventory": inventory,
+            "equipment": [],
+        }
+
+
+def _project_inventory_record(record: Any, session: int, revision: int) -> dict[str, Any] | None:
+    if not isinstance(record, Mapping):
+        return None
+    slot = record.get("slot")
+    vnum = record.get("vnum")
+    count = record.get("count")
+    if (
+        isinstance(slot, bool) or not isinstance(slot, int) or slot < 0
+        or isinstance(vnum, bool) or not isinstance(vnum, int) or vnum < 0
+        or isinstance(count, bool) or not isinstance(count, int) or count < 1
+    ):
+        return None
+    return {
+        "handle": {
+            "window": INVENTORY_WINDOW,
+            "cell": slot,
+            "generation": 1,
+            "first_seen_revision": 0,
+            "view_revision": revision,
+            "session_generation": session,
+            "signature": f"{INVENTORY_WINDOW}/{slot}/{vnum}/{count}",
+        },
+        "vnum": vnum,
+        "count": count,
+        "sockets": [],
+        "attributes": [],
+        "flags": {},
+        "equipped": False,
+        "provenance": _RECOVERY_PROVENANCE,
+    }
+
+
+class _SemanticRecoveryConsumables:
+    """ConsumableActions adapter: one exact visible slot under the shared lease."""
+
+    def __init__(self, layer: SemanticActionLayer) -> None:
+        self._layer = layer
+
+    def use_item(self, slot: int, *, owner: str, timeout: float) -> Mapping[str, Any]:
+        return self._layer.use_item(slot, timeout=timeout, owner=owner)
+
+
+class _SemanticRecoveryRevive:
+    """ReviveActions adapter: the normal client revive under the shared lease."""
+
+    def __init__(self, layer: SemanticActionLayer) -> None:
+        self._layer = layer
+
+    def revive(self, *, owner: str, timeout: float) -> Mapping[str, Any]:
+        return self._layer.revive(timeout=timeout, owner=owner)
+
+
+def build_recovery_executor(
+    layer: SemanticActionLayer,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    allow_revive: bool = False,
+    knowledge: Any = None,
+) -> RecoveryExecutor:
+    """Assemble the default in-process recovery executor over one layer.
+
+    Adapters run through the layer's control lease, so a recovery nested in
+    an AutoHunt job shares the job's owner.  ``knowledge`` must be injected
+    by the integrator; without it the executor fails closed with
+    ``knowledge_unavailable`` instead of guessing consumable identities.
+    """
+    return RecoveryExecutor(
+        _SemanticRecoveryObservation(layer),
+        _SemanticRecoveryConsumables(layer),
+        revive=_SemanticRecoveryRevive(layer) if allow_revive else None,
+        knowledge=knowledge,
+        clock=clock,
+    )
 
 
 @dataclass
@@ -328,10 +504,33 @@ class AutoHuntJob:
     anchor: Position | None = None
     start_map_generation: Any = None
     result: dict[str, Any] | None = None
+    recovery_executor: Any = field(default=None, repr=False)
+    recovery_attempts: int = 0
+    recovery_successes: int = 0
+    recovery_failures: int = 0
+    recovery_item_uses: int = 0
+    recovery_revive_attempts: int = 0
+    recovery_observations: int = 0
+    recovery_elapsed_seconds: float = 0.0
+    recovery_history: deque[dict[str, Any]] = field(
+        default_factory=lambda: deque(maxlen=MAX_JOB_RECOVERY_HISTORY)
+    )
+    recovery_history_truncated: bool = False
+    last_recovery: dict[str, Any] | None = None
     _cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     _pack_vids: set[int] = field(default_factory=set, repr=False)
     _pack_missing_since: float | None = field(default=None, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.config.recovery is None:
+            self.recovery_executor = None
+        elif self.recovery_executor is None:
+            self.recovery_executor = build_recovery_executor(
+                self.layer,
+                clock=self.clock,
+                allow_revive=self.config.recovery.allow_revive,
+            )
 
     def cancel(self) -> bool:
         with self._lock:
@@ -370,6 +569,7 @@ class AutoHuntJob:
                 "last_combo_motion_index": self.last_combo_motion_index,
                 "last_victims_hit": list(self.last_victims_hit),
                 "pack_targets_remaining": len(self._pack_vids),
+                **({"recovery": self._recovery_summary()} if self.config.recovery is not None else {}),
                 **result,
             }
 
@@ -394,7 +594,13 @@ class AutoHuntJob:
                     self._require_area(view)
                     player = view["player"]
                     if bool(player.get("dead")):
+                        if self._recovery_decision(view, deadline, "loop_observation"):
+                            continue
                         raise ActionError("player_dead", "player died during AutoHunt")
+                    if self._recovery_decision(view, deadline, "pre_attack"):
+                        # Resources were restored client-visibly; rescan before
+                        # locking a target instead of trusting the stale scan.
+                        continue
                     if (
                         self.config.max_kills is not None
                         and self.kills >= self.config.max_kills
@@ -430,7 +636,14 @@ class AutoHuntJob:
                             continue
                         if reason == "crc_unavailable":
                             raise ActionError("crc_unavailable", "attack CRC is not runtime-verified")
-                        if reason in {"hp_threshold", "sp_threshold", "player_dead", "map_changed", "outside_area"}:
+                        if reason in {"hp_threshold", "sp_threshold", "player_dead"}:
+                            if self.recovery_executor is not None:
+                                crossed = self.layer.observe()
+                                self._require_area(crossed)
+                                if self._recovery_decision(crossed, deadline, f"attack_{reason}"):
+                                    continue
+                            raise ActionError(reason, "AutoHunt stop condition reached")
+                        if reason in {"map_changed", "outside_area"}:
                             raise ActionError(reason, "AutoHunt stop condition reached")
                         if consecutive_errors >= self.config.max_consecutive_action_errors:
                             raise ActionError("action_errors", "too many consecutive client action errors")
@@ -449,7 +662,15 @@ class AutoHuntJob:
                     view = self.layer.observe()
                     self._require_area(view)
                     if bool(view["player"].get("dead")):
+                        if self._recovery_decision(view, deadline, "post_combat_death"):
+                            self._pack_vids.discard(target.vid)
+                            continue
                         raise ActionError("player_dead", "player died during AutoHunt")
+                    if self._recovery_decision(view, deadline, "post_combat"):
+                        # A threshold crossed during the final swing; the
+                        # client-visible target death stands and loot proceeds
+                        # only on fresh observations.
+                        pass
                     self._pack_vids.discard(target.vid)
                     self._pack_missing_since = None
                     self.kills += 1
@@ -494,6 +715,7 @@ class AutoHuntJob:
                 "config": self.config.as_dict(),
                 "transitions": list(self.transitions),
                 "action_trace": list(self.action_trace),
+                **({"recovery": self._recovery_summary()} if self.config.recovery is not None else {}),
             }
             return self.status()
 
@@ -626,6 +848,10 @@ class AutoHuntJob:
             self.sleeper(min(0.1, max(0.0, publication_deadline - self.clock())))
             current_view = self.layer.observe()
             self._require_area(current_view)
+            if self._recovery_decision(current_view, deadline, "loot_observation"):
+                current_view = self.layer.observe()
+                self._require_area(current_view)
+                break
         items = [
             item
             for item in self.layer.visible_ground_items(current_view)
@@ -693,6 +919,101 @@ class AutoHuntJob:
                 self.skipped_unreachable_items += 1
                 continue
             raise ActionError(reason, "pickup failed")
+
+    def _recovery_decision(self, view: Mapping[str, Any], deadline: float, trigger: str) -> bool:
+        """One bounded recovery decision at a hunt boundary.
+
+        Returns ``False`` when recovery is disabled or the player is alive
+        with no configured resource at its trigger, so the hunt proceeds
+        exactly as before.  Returns ``True`` when a bounded recovery run
+        succeeded; the caller must rescan client-visible state before any
+        further attack or loot.  Raises :class:`ActionError` with a stable
+        stop code when recovery is enabled and the decision is terminal.  A
+        recovery result never claims a game action succeeded.
+        """
+        if self.recovery_executor is None:
+            return False
+        player = view.get("player")
+        if not isinstance(player, Mapping):
+            raise ActionError("session_invalid", "player state is unavailable")
+        dead = bool(player.get("dead"))
+        triggered: tuple[str, ...] = ()
+        if not dead:
+            try:
+                triggered = evaluate_triggers(self.config.recovery, player)
+            except RecoveryError:
+                raise ActionError("session_invalid", "recovery trigger data is unavailable")
+        if not dead and not triggered:
+            return False
+        self._execute_recovery(trigger, deadline)
+        return True
+
+    def _execute_recovery(self, trigger: str, deadline: float) -> None:
+        """Run the injected executor once under the job owner and fold the
+        bounded result into job metrics.  Raises :class:`ActionError` mapped
+        from the recovery terminal reason; success returns normally."""
+        self.recovery_attempts += 1
+        try:
+            result = self.recovery_executor.run(
+                self.config.recovery,
+                self.job_id,
+                cancel=self._cancel_event.is_set,
+                deadline=float(deadline),
+            )
+        except RecoveryError as error:
+            code = getattr(error, "code", None)
+            raise ActionError(
+                code if isinstance(code, str) and code else "invalid_config",
+                f"recovery executor rejected the run: {error}",
+            ) from error
+        self.recovery_item_uses += int(result.get("uses", 0))
+        self.recovery_revive_attempts += int(result.get("revive_attempts", 0))
+        self.recovery_observations += int(result.get("observations", 0))
+        self.recovery_elapsed_seconds = round(
+            self.recovery_elapsed_seconds + float(result.get("elapsed_seconds", 0.0)), 3
+        )
+        reason = str(result.get("terminal_reason", "action_failed"))
+        row = {
+            "timestamp": self.clock(),
+            "trigger": trigger,
+            "terminal_reason": reason,
+            "ok": bool(result.get("ok")),
+            "uses": int(result.get("uses", 0)),
+            "revive_attempts": int(result.get("revive_attempts", 0)),
+            "elapsed_seconds": result.get("elapsed_seconds"),
+            "resources_targeted": list(result.get("resources_targeted") or ()),
+            "transitions_truncated": bool(result.get("transitions_truncated")),
+            "evidence_truncated": bool(result.get("evidence_truncated")),
+        }
+        self._record_action_result("recovery", result)
+        if len(self.recovery_history) >= self.recovery_history.maxlen:
+            self.recovery_history_truncated = True
+        self.recovery_history.append(row)
+        self.last_recovery = dict(row)
+        if result.get("ok"):
+            self.recovery_successes += 1
+            return
+        self.recovery_failures += 1
+        raise ActionError(
+            _RECOVERY_STOP_CODES.get(reason, "internal_error"),
+            f"recovery ended with terminal reason {reason}",
+        )
+
+    def _recovery_summary(self) -> dict[str, Any]:
+        """Bounded recovery metrics; histories carry explicit truncation flags."""
+        return {
+            "attempts": self.recovery_attempts,
+            "successes": self.recovery_successes,
+            "failures": self.recovery_failures,
+            "item_uses": self.recovery_item_uses,
+            "revive_attempts": self.recovery_revive_attempts,
+            "observations": self.recovery_observations,
+            "elapsed_seconds": round(self.recovery_elapsed_seconds, 3),
+            "history_truncated": self.recovery_history_truncated,
+            "last_terminal_reason": self.last_recovery["terminal_reason"] if self.last_recovery else None,
+            "history": list(self.recovery_history),
+        }
+
 
     def _finish_actions(self, deadline: float, *, force_stop: bool = False) -> None:
         if self.config.finish_return_to_anchor and not force_stop and self.anchor is not None:
@@ -769,7 +1090,7 @@ class AutoHuntController:
         self._threads: dict[str, threading.Thread] = {}
         self._active: str | None = None
 
-    def start(self, config: Mapping[str, Any] | AutoHuntConfig) -> dict[str, Any]:
+    def start(self, config: Mapping[str, Any] | AutoHuntConfig, *, recovery_executor: Any = None) -> dict[str, Any]:
         parsed = config if isinstance(config, AutoHuntConfig) else AutoHuntConfig.from_mapping(config)
         with self._lock:
             if self._active is not None:
@@ -797,7 +1118,10 @@ class AutoHuntController:
                     )
                 self._jobs.pop(evicted, None)
                 self._threads.pop(evicted, None)
-            job = AutoHuntJob(self.layer, parsed)
+            if recovery_executor is not None:
+                job = AutoHuntJob(self.layer, parsed, recovery_executor=recovery_executor)
+            else:
+                job = AutoHuntJob(self.layer, parsed)
             if job.job_id in self._jobs:
                 job.job_id = f"autohunt-{uuid.uuid4().hex}"
             self._jobs[job.job_id] = job
@@ -899,4 +1223,5 @@ __all__ = [
     "CircleArea",
     "LootPolicy",
     "TargetSelector",
+    "build_recovery_executor",
 ]
