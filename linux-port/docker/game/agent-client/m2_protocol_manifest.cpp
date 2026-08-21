@@ -236,6 +236,15 @@ const Field GC_OWNERSHIP_FIELDS[] = {
     FIELD(TPacketGCItemOwnership, dwVID),
     FIELD(TPacketGCItemOwnership, szName),
 };
+const Field GC_AFFECT_ADD_FIELDS[] = {
+    FIELD(TPacketGCAffectAdd, bHeader),
+    FIELD(TPacketGCAffectAdd, elem),
+};
+const Field GC_AFFECT_REMOVE_FIELDS[] = {
+    FIELD(TPacketGCAffectRemove, bHeader),
+    FIELD(TPacketGCAffectRemove, dwType),
+    FIELD(TPacketGCAffectRemove, bApplyOn),
+};
 
 // These are the layouts for packets emitted by the native client.  Every
 // serializer remains handwritten in m2_headless_client.cpp; this table only
@@ -409,6 +418,8 @@ const Layout TYPED_LAYOUTS[] = {
     GC_LAYOUT(HEADER_GC_MAIN_CHARACTER, TPacketGCMainCharacter, GC_MAIN_CHARACTER_FIELDS, true),
     GC_LAYOUT(HEADER_GC_MAIN_CHARACTER_OLD, TPacketGCMainCharacter, GC_MAIN_CHARACTER_FIELDS, true),
     GC_LAYOUT(HEADER_GC_CHARACTER_POINTS, TPacketGCPoints, GC_POINTS_FIELDS, true),
+    GC_LAYOUT(HEADER_GC_AFFECT_ADD, TPacketGCAffectAdd, GC_AFFECT_ADD_FIELDS, true),
+    GC_LAYOUT(HEADER_GC_AFFECT_REMOVE, TPacketGCAffectRemove, GC_AFFECT_REMOVE_FIELDS, true),
     GC_LAYOUT(HEADER_GC_CHARACTER_POINT_CHANGE, TPacketGCPointChange, GC_POINT_CHANGE_FIELDS, true),
     GC_LAYOUT(HEADER_GC_MOVE, TPacketGCMove, GC_MOVE_FIELDS, true),
     GC_LAYOUT(HEADER_GC_DEAD, TPacketGCDead, GC_DEAD_FIELDS, true),

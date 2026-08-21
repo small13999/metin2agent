@@ -39,6 +39,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <array>
 #include <map>
 #include <vector>
@@ -1032,6 +1033,19 @@ struct ClientGroundItem
     std::string owner;
 };
 
+// Exact TPacketGCAffectAdd payload (packet.h): six fields, no client-side
+// identity beyond the wire key.  duration is the server-provided remaining
+// tick count at emission, never a wall-clock expiry.
+struct ClientAffect
+{
+    uint32_t type = 0;
+    uint8_t apply_on = 0;
+    int32_t apply_value = 0;
+    uint32_t flag = 0;
+    int32_t duration = 0;
+    int32_t sp_cost = 0;
+};
+
 struct PlayerView
 {
     uint8_t phase = PHASE_CLOSE;
@@ -1053,7 +1067,12 @@ struct PlayerView
     bool points_received = false;
     std::map<uint32_t, ClientActor> actors;
     std::map<uint32_t, ClientInventoryItem> items;
-    std::map<uint32_t, ClientGroundItem> ground_items;
+    // Client-visible affects keyed by the only identity the GC protocol
+    // expresses: the (type, apply_on) pair.  An add inserts or replaces that
+    // key; a remove deletes it.  Duplicate server-side affects that collapse
+    // onto one wire key are not distinguishable client-side, so no occurrence
+    // identity is manufactured here.
+    std::map<std::pair<uint32_t, uint8_t>, ClientAffect> affects;
 
     void clear()
     {
@@ -1984,6 +2003,30 @@ private:
             return;
         }
 
+        if (header == HEADER_GC_AFFECT_ADD && fixed_frame(frame, sizeof(TPacketGCAffectAdd)))
+        {
+            TPacketGCAffectAdd packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            ClientAffect &affect = view_.affects[{packet.elem.dwType, packet.elem.bApplyOn}];
+            affect.type = packet.elem.dwType;
+            affect.apply_on = packet.elem.bApplyOn;
+            affect.apply_value = static_cast<int32_t>(packet.elem.lApplyValue);
+            affect.flag = packet.elem.dwFlag;
+            affect.duration = static_cast<int32_t>(packet.elem.lDuration);
+            affect.sp_cost = static_cast<int32_t>(packet.elem.lSPCost);
+            return;
+        }
+
+        if (header == HEADER_GC_AFFECT_REMOVE && fixed_frame(frame, sizeof(TPacketGCAffectRemove)))
+        {
+            TPacketGCAffectRemove packet{};
+            std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
+            // Unknown or stale removes are no-ops: only observed transitions
+            // change the collection.
+            view_.affects.erase({packet.dwType, packet.bApplyOn});
+            return;
+        }
+
         if (
             header == HEADER_GC_ITEM_OWNERSHIP &&
             fixed_frame(frame, sizeof(TPacketGCItemOwnership))
@@ -2034,6 +2077,8 @@ private:
                 << ",\"attack_speed\":" << point(POINT_ATT_SPEED)
                 << ",\"gold\":" << point(POINT_GOLD)
                 << ",\"mount_vnum\":" << view_.player_mount_vnum
+                << ",\"hp_recovery\":" << point(POINT_HP_RECOVERY)
+                << ",\"sp_recovery\":" << point(POINT_SP_RECOVERY)
                 << ",\"dead\":" << (point(POINT_HP) <= 0 ? "true" : "false")
                 << '}';
         }
@@ -2122,6 +2167,22 @@ private:
                 out << ',';
             first = false;
             emit_item_record(out, item, location);
+        }
+        out << "],\"affects\":[";
+        first = true;
+        for (const auto &entry : view_.affects)
+        {
+            const ClientAffect &affect = entry.second;
+            if (!first)
+                out << ',';
+            first = false;
+            out << "{\"type\":" << affect.type
+                << ",\"apply_on\":" << static_cast<unsigned>(affect.apply_on)
+                << ",\"apply_value\":" << affect.apply_value
+                << ",\"flag\":" << affect.flag
+                << ",\"duration\":" << affect.duration
+                << ",\"sp_cost\":" << affect.sp_cost
+                << '}';
         }
         out << "]}";
         return out.str();
