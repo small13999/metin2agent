@@ -19,16 +19,58 @@ try:
     from .autohunt import AutoHuntController
     from .map_identity import MapIdentityResolver
     from .navigation import ArtifactNavigationProvider
+    from .observatory import (
+        CONDITION_KINDS,
+        DEFAULT_CHANGE_LIMIT,
+        DEFAULT_POLL_INTERVAL_MS,
+        ITEM_WINDOWS,
+        MAX_CHANGE_LIMIT,
+        MAX_ID_LENGTH,
+        MAX_POLL_INTERVAL_MS,
+        MAX_QUIET_MS,
+        MAX_WAIT_TIMEOUT_MS,
+        MIN_POLL_INTERVAL_MS,
+        ObservationError,
+        Observatory,
+        SCHEMA_VERSION,
+        SIGNATURE_LENGTH,
+        SNAPSHOT_DOMAINS,
+        STACK_MAX,
+        THRESHOLD_POINTS,
+        WINDOW_CELL_BOUNDS,
+    )
     from .semantic_actions import ActionError, SemanticActionLayer
+    from .semantic_items import MAX_TIMEOUT_MS, OPERATIONS, SemanticItemActions
 except ImportError:
     # The server is also launched as a standalone script from this directory.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from autohunt import AutoHuntController
     from map_identity import MapIdentityResolver
     from navigation import ArtifactNavigationProvider
+    from observatory import (
+        CONDITION_KINDS,
+        DEFAULT_CHANGE_LIMIT,
+        DEFAULT_POLL_INTERVAL_MS,
+        ITEM_WINDOWS,
+        MAX_CHANGE_LIMIT,
+        MAX_ID_LENGTH,
+        MAX_POLL_INTERVAL_MS,
+        MAX_QUIET_MS,
+        MAX_WAIT_TIMEOUT_MS,
+        MIN_POLL_INTERVAL_MS,
+        ObservationError,
+        Observatory,
+        SCHEMA_VERSION,
+        SIGNATURE_LENGTH,
+        SNAPSHOT_DOMAINS,
+        STACK_MAX,
+        THRESHOLD_POINTS,
+        WINDOW_CELL_BOUNDS,
+    )
     from semantic_actions import ActionError, SemanticActionLayer
+    from semantic_items import MAX_TIMEOUT_MS, OPERATIONS, SemanticItemActions
 
-SERVER_VERSION = "0.6.0"
+SERVER_VERSION = "0.7.0"
 MODERN_PROTOCOL = "2026-07-28"
 LEGACY_PROTOCOL = "2025-11-25"
 LEGACY_PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18", LEGACY_PROTOCOL}
@@ -173,6 +215,267 @@ PASSWORD_SCHEMA = {
     "description": "Metin2 account password. It is not persisted.",
 }
 
+PUBLIC_STATE_DOMAINS = (
+    "player",
+    "world_actors",
+    "ground_items",
+    "inventory",
+    "equipment",
+    "recent_changes",
+)
+CHANGE_DOMAINS = PUBLIC_STATE_DOMAINS[:-1]
+DOMAINS_SCHEMA = {
+    "type": "array",
+    "items": {"enum": list(PUBLIC_STATE_DOMAINS)},
+    "minItems": 1,
+    "maxItems": len(PUBLIC_STATE_DOMAINS),
+    "uniqueItems": True,
+}
+
+CURSOR_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "schema_version": {"const": SCHEMA_VERSION},
+        "client_instance_id": {"type": "string", "minLength": 1, "maxLength": MAX_ID_LENGTH},
+        "session_generation": {"type": "integer", "minimum": 0},
+        "map_generation": {"type": "integer", "minimum": 0},
+        "last_event_id": {"type": "integer", "minimum": 0},
+    },
+    "required": [
+        "schema_version",
+        "client_instance_id",
+        "session_generation",
+        "map_generation",
+        "last_event_id",
+    ],
+    "additionalProperties": False,
+}
+
+STATE_SCHEMA = {
+    "type": "object",
+    "properties": {"character": CHARACTER_SCHEMA, "domains": DOMAINS_SCHEMA},
+    "required": ["character"],
+    "additionalProperties": False,
+}
+
+CHANGES_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "character": CHARACTER_SCHEMA,
+        "cursor": CURSOR_SCHEMA,
+        "domains": {**DOMAINS_SCHEMA, "items": {"enum": list(CHANGE_DOMAINS)}},
+        "limit": {"type": "integer", "minimum": 1, "maximum": MAX_CHANGE_LIMIT},
+        "require_map_generation": {"type": "boolean"},
+    },
+    "required": ["character"],
+    "additionalProperties": False,
+}
+
+_WINDOW_ENUM = sorted(ITEM_WINDOWS)
+_MAX_WINDOW_CELL = max(high for _low, high in WINDOW_CELL_BOUNDS.values())
+_WINDOW_FIELD = {"enum": _WINDOW_ENUM}
+_CELL_FIELD = {"type": "integer", "minimum": 0, "maximum": _MAX_WINDOW_CELL}
+_SIGNATURE_FIELD = {"type": "string", "minLength": 1, "maxLength": SIGNATURE_LENGTH * 4}
+
+
+def _condition_branch(
+    kind: str,
+    fields: dict[str, Any],
+    required: tuple[str, ...],
+    any_of: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    properties: dict[str, Any] = {"kind": {"const": kind}}
+    properties.update(fields)
+    branch: dict[str, Any] = {
+        "type": "object",
+        "properties": properties,
+        "required": ["kind", *required],
+        "additionalProperties": False,
+    }
+    if any_of is not None:
+        branch["anyOf"] = any_of
+    return branch
+
+
+WAIT_CONDITION_SCHEMA = {
+    "oneOf": [
+        _condition_branch(
+            "item_exists",
+            {
+                "window": _WINDOW_FIELD,
+                "cell": _CELL_FIELD,
+                "generation": {"type": "integer", "minimum": 1},
+                "signature": _SIGNATURE_FIELD,
+                "vnum": {"type": "integer", "minimum": 0},
+                "count_min": {"type": "integer", "minimum": 1, "maximum": STACK_MAX},
+            },
+            ("window", "cell", "generation", "signature"),
+        ),
+        _condition_branch(
+            "item_count_changed",
+            {
+                "window": _WINDOW_FIELD,
+                "cell": _CELL_FIELD,
+                "from_count": {"type": "integer", "minimum": 0, "maximum": STACK_MAX},
+                "to_count": {"type": "integer", "minimum": 0, "maximum": STACK_MAX},
+            },
+            ("window", "cell"),
+            any_of=[{"required": ["from_count"]}, {"required": ["to_count"]}],
+        ),
+        _condition_branch(
+            "item_moved",
+            {
+                "window": _WINDOW_FIELD,
+                "cell": _CELL_FIELD,
+                "generation": {"type": "integer", "minimum": 1},
+                "signature": _SIGNATURE_FIELD,
+                "to_window": _WINDOW_FIELD,
+                "to_cell": _CELL_FIELD,
+            },
+            ("window", "cell"),
+        ),
+        _condition_branch(
+            "equipment_slot_changed",
+            {"slot": {"type": "integer", "minimum": 0, "maximum": 31}},
+            (),
+        ),
+        _condition_branch(
+            "ground_item_disappeared",
+            {
+                "vid": {"type": "integer", "minimum": 1},
+                "vnum": {"type": "integer", "minimum": 0},
+            },
+            (),
+            any_of=[{"required": ["vid"]}, {"required": ["vnum"]}],
+        ),
+        _condition_branch(
+            "yang_changed",
+            {
+                "from_gold": {"type": "integer", "minimum": 0},
+                "to_gold": {"type": "integer", "minimum": 0},
+            },
+            (),
+        ),
+        _condition_branch(
+            "actor_disappeared_or_dead",
+            {"vid": {"type": "integer", "minimum": 1}},
+            ("vid",),
+        ),
+        _condition_branch(
+            "player_point_threshold",
+            {
+                "point": {"enum": list(THRESHOLD_POINTS)},
+                "threshold_percent": {"type": "number", "minimum": 0, "maximum": 100},
+                "at_most": {"type": "integer", "minimum": 0},
+                "at_least": {"type": "integer", "minimum": 0},
+            },
+            ("point",),
+            any_of=[
+                {"required": ["threshold_percent"]},
+                {"required": ["at_most"]},
+                {"required": ["at_least"]},
+            ],
+        ),
+        _condition_branch(
+            "map_generation_changed",
+            {"from_map_generation": {"type": "integer", "minimum": 0}},
+            (),
+        ),
+        _condition_branch(
+            "no_relevant_state_changed",
+            {
+                "quiet_ms": {"type": "integer", "minimum": 1, "maximum": MAX_QUIET_MS},
+                "domains": DOMAINS_SCHEMA,
+            },
+            ("quiet_ms",),
+        ),
+    ],
+}
+
+WAIT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "character": CHARACTER_SCHEMA,
+        "condition": WAIT_CONDITION_SCHEMA,
+        "timeout_ms": {"type": "integer", "minimum": 1, "maximum": MAX_WAIT_TIMEOUT_MS},
+        "poll_interval_ms": {
+            "type": "integer",
+            "minimum": MIN_POLL_INTERVAL_MS,
+            "maximum": MAX_POLL_INTERVAL_MS,
+        },
+    },
+    "required": ["character", "condition", "timeout_ms"],
+    "additionalProperties": False,
+}
+
+ITEM_HANDLE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "window": {"enum": ["inventory", "equipment"]},
+        "cell": {"type": "integer", "minimum": 0},
+        "generation": {"type": "integer", "minimum": 1},
+        "first_seen_revision": {"type": "integer", "minimum": 0},
+        "view_revision": {"type": "integer", "minimum": 0},
+        "session_generation": {"type": "integer", "minimum": 0},
+        "signature": {"type": "string", "minLength": 1, "maxLength": 128},
+    },
+    "required": [
+        "window",
+        "cell",
+        "generation",
+        "first_seen_revision",
+        "view_revision",
+        "session_generation",
+        "signature",
+    ],
+    "additionalProperties": False,
+}
+
+ITEM_DESTINATION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "window": {"enum": ["inventory", "equipment"]},
+        "cell": {"type": "integer", "minimum": 0},
+    },
+    "required": ["window", "cell"],
+    "additionalProperties": False,
+}
+
+ITEM_ACTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "character": CHARACTER_SCHEMA,
+        "operation": {"enum": sorted(OPERATIONS)},
+        "handle": ITEM_HANDLE_SCHEMA,
+        "destination": ITEM_DESTINATION_SCHEMA,
+        "slot": {"type": "integer", "minimum": 0, "maximum": 31},
+        "quantity": {"type": "integer", "minimum": 1, "maximum": STACK_MAX},
+        "destination_cell": {"type": "integer", "minimum": 0, "maximum": 89},
+        "timeout_ms": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MS},
+    },
+    "required": ["character", "operation", "handle"],
+    "additionalProperties": False,
+    "allOf": [
+        {
+            "if": {"properties": {"operation": {"const": "move"}}, "required": ["operation"]},
+            "then": {"required": ["destination"]},
+        },
+        {
+            "if": {"properties": {"operation": {"const": "equip"}}, "required": ["operation"]},
+            "then": {"required": ["slot"]},
+        },
+        {
+            "if": {"properties": {"operation": {"const": "split"}}, "required": ["operation"]},
+            "then": {"required": ["quantity", "destination"]},
+        },
+        {
+            "if": {"properties": {"operation": {"const": "merge"}}, "required": ["operation"]},
+            "then": {"required": ["destination"]},
+        },
+    ],
+}
+
+
 TOOLS = [
     {
         "name": "metin_client_create",
@@ -210,14 +513,27 @@ TOOLS = [
     },
     {
         "name": "metin_state",
-        "description": "Return the selected character's client-visible packet-derived PlayerView.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"character": CHARACTER_SCHEMA},
-            "required": ["character"],
-            "additionalProperties": False,
-        },
+        "description": "Return the selected character's canonical packet-derived Observatory snapshot, optionally filtered to domains.",
+        "inputSchema": STATE_SCHEMA,
         "annotations": {"readOnlyHint": True, "openWorldHint": True},
+    },
+    {
+        "name": "metin_changes",
+        "description": "Return bounded typed state changes since a structured cursor plus the next cursor.",
+        "inputSchema": CHANGES_SCHEMA,
+        "annotations": {"readOnlyHint": True, "openWorldHint": True},
+    },
+    {
+        "name": "metin_wait_for",
+        "description": "Poll the authenticated client view until a whitelisted condition holds or a bound hits.",
+        "inputSchema": WAIT_SCHEMA,
+        "annotations": {"readOnlyHint": True, "openWorldHint": True},
+    },
+    {
+        "name": "metin_item_action",
+        "description": "Perform one generation-safe inventory or equipment action (move, equip, unequip, split, merge) through the native move_item intention.",
+        "inputSchema": ITEM_ACTION_SCHEMA,
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
     },
     {
         "name": "metin_move_to",
@@ -368,7 +684,6 @@ TOOLS = [
     },
 ]
 TOOL_COMMANDS = {
-    "metin_state": ("state", ()),
     "metin_move_to": ("move_to", ("x", "y")),
     "metin_attack": ("attack", ("target_vid",)),
     "metin_pickup": ("pickup", ("item_vid",)),
@@ -388,6 +703,18 @@ CLIENT_TOOL_NAMES = {
 
 AUTOMATION_TOOL_NAMES = {"metin_autohunt_start", "metin_autohunt_status", "metin_autohunt_cancel", "metin_control_status"}
 
+OBSERVATION_TOOL_NAMES = {"metin_state", "metin_changes", "metin_wait_for"}
+ITEM_ACTION_TOOL_NAME = "metin_item_action"
+
+# operation -> (required argument fields, rejected argument fields)
+_ITEM_OPERATION_FIELDS = {
+    "move": ({"destination"}, {"slot", "destination_cell"}),
+    "equip": ({"slot"}, {"destination", "quantity", "destination_cell"}),
+    "unequip": (set(), {"destination", "slot", "quantity"}),
+    "split": ({"quantity", "destination"}, {"slot", "destination_cell"}),
+    "merge": ({"destination"}, {"slot", "destination_cell"}),
+}
+
 def tools_for_mode(mode: str) -> list[dict[str, Any]]:
     if mode == OPERATOR_MODE:
         return TOOLS
@@ -398,13 +725,44 @@ def tools_for_mode(mode: str) -> list[dict[str, Any]]:
 INSTRUCTIONS = (
     "Control only the selected online character. Gameplay mutations are emitted as normal "
     "client-protocol packets; observation comes only from the authenticated client's "
-    "packet-derived PlayerView. Bounded AutoHunt is only a composition of these actions "
+    "packet-derived PlayerView, published as the canonical Observatory snapshot. "
+    "metin_changes and metin_wait_for expose typed deltas and bounded waits over "
+    "structured cursors. Bounded AutoHunt is only a composition of these actions "
     "and stops on client-visible map changes. The transport and packet equivalence remain experimental."
 )
 
 
 class BridgeError(RuntimeError):
     pass
+
+
+def observation_failure(error: ObservationError) -> BridgeError:
+    """Convert a structured observation failure into a BridgeError whose text leads with the stable code."""
+    details = " ".join(f"{key}={value}" for key, value in error.details.items())
+    message = f"{error.code}: {error}"
+    if details:
+        message = f"{message} ({details})"
+    return BridgeError(message)
+
+
+def _validate_domains(domains: Any) -> Any:
+    if domains is None:
+        return None
+    if not isinstance(domains, list) or not domains or any(
+        not isinstance(domain, str) for domain in domains
+    ):
+        raise BridgeError("domains must be a non-empty array of domain names")
+    return domains
+
+def _state_domains(domains: Any) -> tuple[list[str] | None, bool]:
+    domains = _validate_domains(domains)
+    if domains is None:
+        return None, True
+    unknown = sorted(set(domains) - set(PUBLIC_STATE_DOMAINS))
+    if unknown:
+        raise BridgeError(f"unknown state domains: {', '.join(unknown)}")
+    return [domain for domain in domains if domain != "recent_changes"], "recent_changes" in domains
+
 
 
 class SpoolClient:
@@ -483,6 +841,9 @@ class M2Client:
         self._command_lock = threading.RLock()
         self.semantic: SemanticActionLayer | None = None
         self.autohunt: AutoHuntController | None = None
+        self._session_generation = 0
+        self.observatory: Observatory | None = None
+        self.item_actions: SemanticItemActions | None = None
         self.startup_status: dict[str, Any] = {"configured": False, "state": "disabled"}
 
     def _fixture_identity(self) -> tuple[str, str]:
@@ -560,6 +921,7 @@ class M2Client:
         self._assert_fixture(login=login)
         self._validate_field("login", login, 30)
         self._validate_field("password", password, 16)
+        self._client_instance_id = f"m2c-{secrets.token_hex(12)}"
         binary = os.environ.get("M2_HEADLESS_CLIENT", "/usr/local/bin/m2-headless-client")
         try:
             self.process = subprocess.Popen(
@@ -620,7 +982,8 @@ class M2Client:
             "mode": self.mode,
         }
 
-    def player_view(self, character: str) -> dict[str, Any]:
+    def raw_view(self, character: str) -> dict[str, Any]:
+        """Private packet-derived view annotated with map identity and session generation."""
         self._validate_field("character", character, 24)
         self._assert_fixture(character=character)
         if self._selected != character:
@@ -630,25 +993,147 @@ class M2Client:
         if not isinstance(player, dict) or player.get("name") != character:
             raise BridgeError("native client returned an incomplete client PlayerView")
         result["map_identity"] = self._map_resolver.resolve(player.get("x"), player.get("y"))
-        sequence = result.get("sequence")
-        generation = result.get("map_generation")
-        result["observation"] = {
-            "source": "client_packets",
-            "client_instance_id": self._client_instance_id,
-            "view_revision": sequence,
-            "map_generation": generation,
-            "captured_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-            "monotonic_ms": time.monotonic_ns() // 1_000_000,
-            "protocol_build_fingerprint": os.environ.get("M2_PROTOCOL_BUILD_FINGERPRINT") or None,
-        }
+        result["session_generation"] = self._session_generation
         return result
-    def observe(self) -> dict[str, Any]:
+
+    def observe_raw(self) -> dict[str, Any]:
+        """Driver contract for the observation and semantic item layers."""
         if self._selected is None:
             return {"ok": False, "error": "headless client is not in the world"}
         try:
-            return self.player_view(self._selected)
+            return self.raw_view(self._selected)
         except BridgeError as error:
             return {"ok": False, "error": str(error)}
+
+    # The semantic action driver protocol consumes the same private raw view.
+    observe = observe_raw
+
+    def send_item_move(
+        self,
+        source_window: str,
+        source_cell: int,
+        destination_window: str,
+        destination_cell: int,
+        quantity: int,
+    ) -> dict[str, Any]:
+        """Emit one native move_item intention for the semantic item layer."""
+        if self._selected is None:
+            raise BridgeError("headless client is not in the world")
+        return self._command(
+            "move_item",
+            str(source_window),
+            str(source_cell),
+            str(destination_window),
+            str(destination_cell),
+            str(quantity),
+        )
+
+    def observatory_for(self, character: str) -> Observatory:
+        self._validate_field("character", character, 24)
+        if self._selected != character or self.observatory is None:
+            raise BridgeError(f"headless client is not in the world as {character!r}")
+        return self.observatory
+
+    def item_actions_for(self, character: str) -> SemanticItemActions:
+        self._validate_field("character", character, 24)
+        if self._selected != character or self.item_actions is None:
+            raise BridgeError(f"headless client is not in the world as {character!r}")
+        return self.item_actions
+
+    def state(self, character: str, domains: Any = None) -> dict[str, Any]:
+        """Capture one raw view and return the canonical public snapshot."""
+        observatory = self.observatory_for(character)
+        selected_domains, include_changes = _state_domains(domains)
+        before_cursor = observatory.cursor()
+        try:
+            public = observatory.capture(self.raw_view(character))
+            if selected_domains is not None:
+                public = observatory.snapshot(selected_domains)
+            if include_changes:
+                public["recent_changes"] = observatory.changes(
+                    before_cursor,
+                    limit=DEFAULT_CHANGE_LIMIT,
+                )["events"]
+            public["cursor"] = observatory.cursor()
+        except ObservationError as error:
+            raise observation_failure(error) from None
+        public["sequence"] = public["view_revision"]
+        public["ok"] = True
+        return public
+
+    def changes(
+        self,
+        character: str,
+        cursor: Any = None,
+        domains: Any = None,
+        limit: int | None = None,
+        require_map_generation: bool = False,
+    ) -> dict[str, Any]:
+        """Ordered typed events after ``cursor`` plus the next structured cursor."""
+        observatory = self.observatory_for(character)
+        try:
+            observatory.capture(self.raw_view(character))
+        except ObservationError as error:
+            raise observation_failure(error) from None
+        options: dict[str, Any] = {"require_map_generation": require_map_generation}
+        if limit is not None:
+            options["limit"] = limit
+        try:
+            result = observatory.changes(
+                cursor=cursor,
+                domains=_validate_domains(domains),
+                **options,
+            )
+        except ObservationError as error:
+            raise observation_failure(error) from None
+        result["ok"] = True
+        return result
+
+    def wait_for(
+        self,
+        character: str,
+        condition: Any,
+        timeout_ms: int,
+        poll_interval_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Bounded poll of the private raw view until a whitelisted condition holds."""
+        observatory = self.observatory_for(character)
+        options: dict[str, Any] = {}
+        if poll_interval_ms is not None:
+            options["poll_interval_ms"] = poll_interval_ms
+        try:
+            return observatory.wait_for(condition, self.observe_raw, timeout_ms, **options)
+        except ObservationError as error:
+            raise observation_failure(error) from None
+
+    def item_action(
+        self,
+        character: str,
+        operation: str,
+        handle: Any,
+        *,
+        destination: Any = None,
+        slot: int | None = None,
+        quantity: int | None = None,
+        destination_cell: int | None = None,
+        timeout_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Run one generation-safe semantic item action over the live session."""
+        actions = self.item_actions_for(character)
+        options: dict[str, Any] = {}
+        if timeout_ms is not None:
+            options["timeout_ms"] = timeout_ms
+        if operation == "move":
+            return actions.move(handle, destination, quantity=quantity, **options)
+        if operation == "equip":
+            return actions.equip(handle, slot, **options)
+        if operation == "unequip":
+            return actions.unequip(handle, destination_cell, **options)
+        if operation == "split":
+            return actions.split(handle, quantity, destination, **options)
+        if operation == "merge":
+            return actions.merge(handle, destination, quantity=quantity, **options)
+        raise BridgeError(f"unsupported item operation: {operation}")
 
     def send_action(self, command: str, arguments: list[int]) -> dict[str, Any]:
         if self._selected is None:
@@ -705,7 +1190,10 @@ class M2Client:
             if not isinstance(selected_name, str) or not selected_name:
                 raise BridgeError("native client did not confirm character selection")
             self._selected = selected_name
-            state = self.player_view(selected_name)
+            self._session_generation += 1
+            self.observatory = Observatory(self._client_instance_id, self._session_generation)
+            self.item_actions = SemanticItemActions(self, self.observatory)
+            state = self.observatory.capture(self.raw_view(selected_name))
             self.semantic = SemanticActionLayer(
                 self,
                 session_id=selected_name,
@@ -750,7 +1238,7 @@ class M2Client:
         except KeyError as error:
             raise BridgeError(f"unsupported native client action: {command}") from error
         if state is None:
-            state = self.player_view(character)
+            state = self.raw_view(character)
         player = state.get("player") if isinstance(state, dict) else None
         if not isinstance(player, dict) or player.get("name") != character:
             raise BridgeError("client PlayerView is unavailable")
@@ -806,6 +1294,9 @@ class M2Client:
             self.autohunt = None
         with self._command_lock:
             self.semantic = None
+            self.observatory = None
+            self.item_actions = None
+            self._session_generation = 0
             process = self.process
             if process is None:
                 self._characters = []
@@ -832,6 +1323,9 @@ class M2Client:
                 self._characters = []
                 self._selected = None
                 self.semantic = None
+                self.observatory = None
+                self.item_actions = None
+                self._session_generation = 0
                 self.autohunt = None
         self._release_session_lock()
         return {"ok": True, "closed": True}
@@ -1047,7 +1541,7 @@ def tool_call(
         if m2_client is None:
             raise BridgeError("native client actions are unavailable in this runtime")
         layer = m2_client.semantic_for(character)
-        view = m2_client.player_view(character)
+        view = m2_client.raw_view(character)
         if name == "metin_attack":
             handle = arguments.get("target")
             if handle is None:
@@ -1068,14 +1562,117 @@ def tool_call(
             return {"ok": False, "reason": "item_disappeared", "evidence": "client_visible_ground_item_absent"}
         return layer.pickup(handle)
 
+    if name == "metin_state":
+        if not isinstance(arguments, dict):
+            raise BridgeError("tool arguments must be an object")
+        character = arguments.get("character")
+        if not isinstance(character, str):
+            raise BridgeError("character is required")
+        unexpected = set(arguments) - {"character", "domains"}
+        if unexpected:
+            raise BridgeError(f"unexpected arguments: {', '.join(sorted(unexpected))}")
+        if m2_client is None:
+            raise BridgeError("observation tools are unavailable in this runtime")
+        _state_domains(arguments.get("domains"))
+        return m2_client.state(character, arguments.get("domains"))
+
+    if name == "metin_changes":
+        if not isinstance(arguments, dict):
+            raise BridgeError("tool arguments must be an object")
+        character = arguments.get("character")
+        if not isinstance(character, str):
+            raise BridgeError("character is required")
+        unexpected = set(arguments) - {"character", "cursor", "domains", "limit", "require_map_generation"}
+        if unexpected:
+            raise BridgeError(f"unexpected arguments: {', '.join(sorted(unexpected))}")
+        cursor = arguments.get("cursor")
+        if cursor is not None and not isinstance(cursor, dict):
+            raise BridgeError("cursor must be a structured cursor object")
+        limit = arguments.get("limit")
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int)):
+            raise BridgeError("limit must be an integer")
+        require_map_generation = arguments.get("require_map_generation", False)
+        if not isinstance(require_map_generation, bool):
+            raise BridgeError("require_map_generation must be a boolean")
+        if m2_client is None:
+            raise BridgeError("observation tools are unavailable in this runtime")
+        return m2_client.changes(
+            character,
+            cursor=cursor,
+            domains=arguments.get("domains"),
+            limit=limit,
+            require_map_generation=require_map_generation,
+        )
+
+    if name == "metin_wait_for":
+        if not isinstance(arguments, dict):
+            raise BridgeError("tool arguments must be an object")
+        character = arguments.get("character")
+        if not isinstance(character, str):
+            raise BridgeError("character is required")
+        unexpected = set(arguments) - {"character", "condition", "timeout_ms", "poll_interval_ms"}
+        if unexpected:
+            raise BridgeError(f"unexpected arguments: {', '.join(sorted(unexpected))}")
+        condition = arguments.get("condition")
+        if not isinstance(condition, dict) or not isinstance(condition.get("kind"), str):
+            raise BridgeError("condition must be an object with a whitelisted kind")
+        timeout_ms = arguments.get("timeout_ms")
+        if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int):
+            raise BridgeError("timeout_ms must be an integer")
+        poll_interval_ms = arguments.get("poll_interval_ms")
+        if poll_interval_ms is not None and (
+            isinstance(poll_interval_ms, bool) or not isinstance(poll_interval_ms, int)
+        ):
+            raise BridgeError("poll_interval_ms must be an integer")
+        if m2_client is None:
+            raise BridgeError("observation tools are unavailable in this runtime")
+        return m2_client.wait_for(character, condition, timeout_ms, poll_interval_ms=poll_interval_ms)
+
+    if name == ITEM_ACTION_TOOL_NAME:
+        if not isinstance(arguments, dict):
+            raise BridgeError("tool arguments must be an object")
+        character = arguments.get("character")
+        if not isinstance(character, str):
+            raise BridgeError("character is required")
+        operation = arguments.get("operation")
+        if operation not in OPERATIONS:
+            raise BridgeError("operation must be one of move, equip, unequip, split, merge")
+        unexpected = set(arguments) - {
+            "character", "operation", "handle", "destination",
+            "slot", "quantity", "destination_cell", "timeout_ms",
+        }
+        if unexpected:
+            raise BridgeError(f"unexpected arguments: {', '.join(sorted(unexpected))}")
+        if not isinstance(arguments.get("handle"), dict):
+            raise BridgeError("handle must be a generation-safe item handle object")
+        required, rejected = _ITEM_OPERATION_FIELDS[operation]
+        present = set(arguments) - {"character", "operation", "handle", "timeout_ms"}
+        missing = required - present
+        if missing:
+            raise BridgeError(f"{operation} item action requires: {', '.join(sorted(missing))}")
+        disallowed = present & rejected
+        if disallowed:
+            raise BridgeError(f"{operation} item action rejects: {', '.join(sorted(disallowed))}")
+        timeout_ms = arguments.get("timeout_ms")
+        if timeout_ms is not None and (isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int)):
+            raise BridgeError("timeout_ms must be an integer")
+        if m2_client is None:
+            raise BridgeError("native client actions are unavailable in this runtime")
+        return m2_client.item_action(
+            character,
+            operation,
+            arguments["handle"],
+            destination=arguments.get("destination"),
+            slot=arguments.get("slot"),
+            quantity=arguments.get("quantity"),
+            destination_cell=arguments.get("destination_cell"),
+            timeout_ms=timeout_ms,
+        )
+
     if name not in TOOL_COMMANDS:
         raise BridgeError(f"unknown tool: {name}")
     command, names = TOOL_COMMANDS[name]
     character, values = require_arguments(arguments, names)
-    if command == "state":
-        if m2_client is None:
-            raise BridgeError("client PlayerView is unavailable in this runtime")
-        return m2_client.player_view(character)
     if m2_client is None:
         raise BridgeError("native client actions are unavailable in this runtime")
     layer = m2_client.semantic_for(character)
@@ -1208,6 +1805,17 @@ def dispatch(
                 result["resultType"] = "complete"
             return {"jsonrpc": "2.0", "id": request_id, "result": result}
         return jsonrpc_error(request_id, -32602, str(error), {"code": error.code, **error.details})
+    except ObservationError as error:
+        if method == "tools/call":
+            result = {
+                "ok": False,
+                "error": {"code": error.code, "message": str(error), **error.details},
+            }
+            result = tool_result(result)
+            if modern:
+                result["resultType"] = "complete"
+            return {"jsonrpc": "2.0", "id": request_id, "result": result}
+        return jsonrpc_error(request_id, -32602, str(error), {"code": error.code, **error.details})
     except BridgeError as error:
         if method == "tools/call":
             result = {"ok": False, "error": {"code": "bridge_error", "message": str(error)}}
@@ -1243,7 +1851,16 @@ def parser() -> argparse.ArgumentParser:
     root.add_argument("--spool", type=Path, default=Path(os.environ.get("M2_AGENT_SPOOL", "/opt/m2agent")))
     root.add_argument("--timeout", type=float, default=3.0)
     root.add_argument("--mode", choices=SERVER_MODES, default=os.environ.get("M2_AGENT_MODE", OPERATOR_MODE))
-    root.add_argument("--call", choices=sorted((*TOOL_COMMANDS, *CLIENT_TOOL_NAMES, *AUTOMATION_TOOL_NAMES)))
+    root.add_argument(
+        "--call",
+        choices=sorted((
+            *TOOL_COMMANDS,
+            *CLIENT_TOOL_NAMES,
+            *AUTOMATION_TOOL_NAMES,
+            *OBSERVATION_TOOL_NAMES,
+            ITEM_ACTION_TOOL_NAME,
+        )),
+    )
     root.add_argument("--arguments", default="{}", help="JSON object for --call")
     return root
 
@@ -1258,7 +1875,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.call:
         try:
             result = tool_call(client, args.call, json.loads(args.arguments), m2_client)
-        except (ActionError, BridgeError, json.JSONDecodeError) as error:
+        except (ActionError, BridgeError, ObservationError, json.JSONDecodeError) as error:
             print(f"metin2-agent: {error}", file=sys.stderr)
             return 1
         finally:

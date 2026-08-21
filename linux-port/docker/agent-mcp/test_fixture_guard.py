@@ -347,5 +347,20 @@ class FixtureGuardSqlTests(unittest.TestCase):
         self.assertNotIn(TEST_BOT_PASSWORD, str(raised.exception))
 
 
+class FixtureGuardEquipmentSlotTests(unittest.TestCase):
+    """DB item rows carry normalized wear cells; only TItemPos wire bytes are absolute."""
+
+    def test_weapon_fixture_seeds_normalized_db_slot_four(self):
+        _, player_sql = fixture_guard.build_fixture_sql(CREDENTIALS)
+        self.assertIn("'EQUIPMENT', 4, 1, 10", player_sql)
+        self.assertNotIn("'EQUIPMENT', 94", player_sql)
+
+    def test_pickup_bonus_seeds_normalized_db_slot_seven(self):
+        _, player_sql = fixture_guard.build_fixture_sql(CREDENTIALS, profile="pickup")
+        bot_sql, _observer_sql = player_sql.split("-- fixture character ComboObserver")
+        self.assertIn("'EQUIPMENT', 7, 1, 70043", bot_sql)
+        self.assertNotIn("'EQUIPMENT', 97", bot_sql)
+
+
 if __name__ == "__main__":
     unittest.main()

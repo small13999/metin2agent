@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
-  "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
-  "generated_at": "2026-08-20T17:25:00Z",
+  "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+  "generated_at": "2026-08-21T09:20:00Z",
   "claim_policy": "Each scenario and evidence outcome is independent. passed, failed, blocked, not_exercised, not_run, and historical_observation are distinct; prerequisites, absent items, or missed observer actions cannot imply another outcome. Strict eligibility requires implementation, passing unit tests, current live server dispatch, current successful graphical observation, and exact r40250 reference-client comparison.",
   "domains": {
     "authentication_world_entry": {
@@ -237,7 +237,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -249,7 +249,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -417,7 +417,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -537,7 +537,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -549,7 +549,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "failed"
@@ -590,35 +590,6 @@
         "No public end-to-end implementation or conformance evidence is claimed."
       ],
       "scenario_id": "metin_stones"
-    },
-    "inventory_equipment": {
-      "implementation": {
-        "status": "not_implemented"
-      },
-      "unit_tests": {
-        "status": "not_run"
-      },
-      "live_server_dispatch": {
-        "status": "not_run"
-      },
-      "graphical_observer": {
-        "status": "not_run"
-      },
-      "exact_reference_client_comparison": {
-        "status": "not_run"
-      },
-      "strict_benchmark": {
-        "eligible": false,
-        "blockers": [
-          "public implementation is not complete",
-          "exact r40250 reference-client comparison is not complete"
-        ]
-      },
-      "evidence": [],
-      "known_limitations": [
-        "No public end-to-end implementation or conformance evidence is claimed."
-      ],
-      "scenario_id": "inventory_equipment"
     },
     "active_toggle_passive_skills": {
       "implementation": {
@@ -1030,7 +1001,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1042,7 +1013,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1054,7 +1025,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1066,7 +1037,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1157,7 +1128,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1169,7 +1140,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1211,7 +1182,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1223,7 +1194,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1235,7 +1206,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1277,7 +1248,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1289,7 +1260,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1301,7 +1272,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1391,7 +1362,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1482,7 +1453,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1494,7 +1465,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1536,7 +1507,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1548,7 +1519,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1560,7 +1531,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1602,7 +1573,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1614,7 +1585,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1626,7 +1597,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1638,7 +1609,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1694,7 +1665,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1706,7 +1677,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1718,7 +1689,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "479da47bf079b7176f9be5bcf1c52384208ab433",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1731,6 +1702,633 @@
         "Exact r40250 reference-client comparison was not run."
       ],
       "scenario_id": "autohunt_looting"
+    },
+    "inventory_snapshot_completeness": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "not_exercised"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "current live server dispatch is not yet exercised",
+          "graphical observer validation was not run",
+          "exact r40250 reference-client comparison was not run"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_items.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_items.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Current live server dispatch is pending.",
+        "Graphical observer validation was not run.",
+        "Exact r40250 reference-client comparison was not run."
+      ],
+      "scenario_id": "inventory_snapshot_completeness"
+    },
+    "inventory_move": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "not_exercised"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "current live server dispatch is not yet exercised",
+          "graphical observer validation was not run",
+          "exact r40250 reference-client comparison was not run"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_items.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_items.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Current live server dispatch is pending.",
+        "Graphical observer validation was not run.",
+        "Exact r40250 reference-client comparison was not run."
+      ],
+      "scenario_id": "inventory_move"
+    },
+    "inventory_equip": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "not_exercised"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "current live server dispatch is not yet exercised",
+          "graphical observer validation was not run",
+          "exact r40250 reference-client comparison was not run"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_items.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_items.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Current live server dispatch is pending.",
+        "Graphical observer validation was not run.",
+        "Exact r40250 reference-client comparison was not run."
+      ],
+      "scenario_id": "inventory_equip"
+    },
+    "inventory_unequip": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "not_exercised"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "current live server dispatch is not yet exercised",
+          "graphical observer validation was not run",
+          "exact r40250 reference-client comparison was not run"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_items.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_items.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Current live server dispatch is pending.",
+        "Graphical observer validation was not run.",
+        "Exact r40250 reference-client comparison was not run."
+      ],
+      "scenario_id": "inventory_unequip"
+    },
+    "inventory_split_stack": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "not_exercised"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "current live server dispatch is not yet exercised",
+          "graphical observer validation was not run",
+          "exact r40250 reference-client comparison was not run"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_items.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_items.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Current live server dispatch is pending.",
+        "Graphical observer validation was not run.",
+        "Exact r40250 reference-client comparison was not run."
+      ],
+      "scenario_id": "inventory_split_stack"
+    },
+    "inventory_merge_stack": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "not_exercised"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "current live server dispatch is not yet exercised",
+          "graphical observer validation was not run",
+          "exact r40250 reference-client comparison was not run"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_items.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_items.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Current live server dispatch is pending.",
+        "Graphical observer validation was not run.",
+        "Exact r40250 reference-client comparison was not run."
+      ],
+      "scenario_id": "inventory_merge_stack"
+    },
+    "inventory_reject_incompatible_merge": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "not_exercised"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "current live server dispatch is not yet exercised",
+          "graphical observer validation was not run",
+          "exact r40250 reference-client comparison was not run"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_items.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_items.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Current live server dispatch is pending.",
+        "Graphical observer validation was not run.",
+        "Exact r40250 reference-client comparison was not run."
+      ],
+      "scenario_id": "inventory_reject_incompatible_merge"
+    },
+    "inventory_full": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "not_exercised"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "current live server dispatch is not yet exercised",
+          "graphical observer validation was not run",
+          "exact r40250 reference-client comparison was not run"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_items.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_items.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Current live server dispatch is pending.",
+        "Graphical observer validation was not run.",
+        "Exact r40250 reference-client comparison was not run."
+      ],
+      "scenario_id": "inventory_full"
+    },
+    "inventory_stale_handle": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "not_exercised"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "current live server dispatch is not yet exercised",
+          "graphical observer validation was not run",
+          "exact r40250 reference-client comparison was not run"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_items.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_items.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Current live server dispatch is pending.",
+        "Graphical observer validation was not run.",
+        "Exact r40250 reference-client comparison was not run."
+      ],
+      "scenario_id": "inventory_stale_handle"
+    },
+    "inventory_identical_ambiguity": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "not_exercised"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "current live server dispatch is not yet exercised",
+          "graphical observer validation was not run",
+          "exact r40250 reference-client comparison was not run"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_items.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_items.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Current live server dispatch is pending.",
+        "Graphical observer validation was not run.",
+        "Exact r40250 reference-client comparison was not run."
+      ],
+      "scenario_id": "inventory_identical_ambiguity"
+    },
+    "inventory_session_persistence": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "not_exercised"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "current live server dispatch is not yet exercised",
+          "graphical observer validation was not run",
+          "exact r40250 reference-client comparison was not run"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_items.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_items.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-21",
+          "source_commit": "f76a21f05bfc09ade669d1bba561e54c755bce06",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Current live server dispatch is pending.",
+        "Graphical observer validation was not run.",
+        "Exact r40250 reference-client comparison was not run."
+      ],
+      "scenario_id": "inventory_session_persistence"
     }
   }
 }

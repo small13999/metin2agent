@@ -27,6 +27,8 @@ jobs:
         run: |
           python3 agent-harness/public_tree_secret_check.py
           python3 agent-harness/validate_capabilities.py
+      - name: Check README agent status block
+        run: python3 agent-harness/render_agent_status.py --check
 
       - name: Run public Python contracts
         run: |
@@ -40,6 +42,8 @@ jobs:
           /tmp/m2-attack-crc-test
           g++ -std=c++23 -O2 linux-port/docker/game/agent-client/m2_packet_stream_test.cpp -o /tmp/m2-packet-stream-test
           /tmp/m2-packet-stream-test
+          g++ -std=c++23 -O2 linux-port/docker/game/agent-client/m2_item_protocol_test.cpp -o /tmp/m2-item-protocol-test
+          /tmp/m2-item-protocol-test
 
       - name: Validate Compose model
         env:

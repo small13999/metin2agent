@@ -20,8 +20,11 @@ It is now four things that grew out of each other:
 4. **An experimental player-protocol agent platform.** An MCP semantic control
    plane drives an authenticated native headless client over the encrypted game
    protocol. Movement, source-modeled foot and mounted combat, item use, pickup,
-   revival and bounded AutoHunt are implemented; shops, quests, skills, chat and
-   trading are not. The current evidence boundary is recorded in
+   revival, a bounded inventory/equipment foundation — packet-derived item
+   observation with typed deltas, bounded waits, and one generation-checked
+   move/equip/unequip/split/merge action — and bounded AutoHunt are implemented;
+   shops, quests, skills, chat and trading are not. The current evidence
+   boundary is recorded in
    **[AGENT-ROADMAP.md](AGENT-ROADMAP.md)** and
    **[`agent-harness/capabilities.json`](agent-harness/capabilities.json)**.
 
@@ -40,15 +43,17 @@ have no database credentials. This proves the server-input path; it does not by
 itself prove identical behavior to the exact Windows r40250 client.
 
 Packet framing, semantic modeling, live server dispatch, graphical observation,
-and exact reference-client comparison are separate claims. The machine-readable
-ledger records them per scenario so unarmed melee cannot imply sword combos,
+and exact reference-client comparison are separate claims recorded per scenario
+in the machine-validated ledger, so unarmed melee cannot imply sword combos,
 sword combos cannot imply mounted combat, and primitive combat cannot imply
-AutoHunt. Current live evidence covers foot/mounted combos and AutoHunt,
-multi-victim resolution, push synchronization, packet-derived revival, and a
-five-minute soak. The observer confirmed sword and mounted attacks, but also
-found collision-bypassing movement and a visible-revival failure; pickup was not
-demonstrated. Exact reference-client comparison remains not run, so no scenario
-is strict-benchmark eligible.
+AutoHunt. The delimited block below is generated from
+[`agent-harness/capabilities.json`](agent-harness/capabilities.json) and is the
+current claim boundary. It corrects two impressions older prose left behind:
+primitive pickup now has current live-server dispatch evidence while its
+graphical checkpoint stays not exercised, and collision-safe movement passed
+both current live and graphical checks. Revival still carries a current
+graphical failure — packet-derived success does not overrule an observed
+visible failure.
 
 Graphical validation is interactive and must be run one scenario at a time.
 The operator starts one bounded scenario, stops, asks the observer for structured
@@ -58,14 +63,108 @@ have enough time to follow the character and take notes. Treat observer-reported
 clipping, collision bypass, disappearance, death, or failed revival as failed
 graphical evidence even when packet-derived automation reports success.
 
+The inventory/equipment foundation is documented under the same honesty rules.
+The public player surface is `metin_state` domain filters, `metin_changes`
+typed deltas over structured cursors, `metin_wait_for` bounded conditions, and
+one `metin_item_action` that moves, equips, unequips, splits, or merges
+through a generation-checked item handle. All eleven inventory scenarios are
+implemented and unit-tested. Current live server dispatch passed ten; the
+deliberately indistinguishable-item ambiguity case remains `not_exercised`
+live rather than using a privileged mid-player mutation. One bounded
+graphical checkpoint passed sword equip, unequip, and re-equip presentation.
+Exact reference-client comparison has not run. The privileged Development Lab
+and its verifier snapshots stay host-side and out of the public MCP. Trace
+sessions stop the game writer, reset or rotate each bounded lane, and verify
+readiness before any player action; raw JSONL lanes stay ignored, and only
+redacted summaries are promoted into evidence. See
+[`linux-port/LIVE-FINDINGS-20260821.md`](linux-port/LIVE-FINDINGS-20260821.md).
+
+Doctrine for the agent work is normative in **[AGENTS.md](AGENTS.md)**, and the
+frozen Observatory, Development Lab, verifier, and graphical-lane contracts are
+in **[`agent-harness/DEVELOPMENT-TOOLKIT.md`](agent-harness/DEVELOPMENT-TOOLKIT.md)**.
+
 This is not yet a generally playable interface. The next architecture review
-must cover production loot policy, Metin stones, skills and potions, static game
-knowledge, inventory/equipment management, NPC and menu interaction, shops and
-refining, quests, chat, trading, an offline marketplace, navigation, multi-agent
-operation, and reference-client conformance.
+must cover production loot policy, Metin stones, skills and potions, static
+game knowledge, inventory/equipment policy beyond the bounded item-action
+foundation, NPC and menu interaction, shops and refining, quests, chat,
+trading, an offline marketplace, navigation, multi-agent operation, and
+reference-client conformance.
 
 Start with **[AGENT-ROADMAP.md](AGENT-ROADMAP.md)** and
 **[METIN2-AGENT-PLATFORM-RECOMMENDATION.md](METIN2-AGENT-PLATFORM-RECOMMENDATION.md)**.
+
+<!-- agent-status:start -->
+### Agent capability status
+
+Machine-generated from [`agent-harness/capabilities.json`](agent-harness/capabilities.json)
+(ledger schema 3, source commit `f76a21f05bfc09ade669d1bba561e54c755bce06`,
+generated 2026-08-21T09:20:00Z) by `python3 agent-harness/render_agent_status.py`.
+Hand edits between the markers are overwritten and CI rejects stale bytes. Evidence and
+strict-benchmark blockers stay in the ledger; this block copies stored statuses verbatim
+and never derives or upgrades a claim.
+
+Stored verdicts: 39 scenarios, 0 strict-benchmark eligible.
+
+Dimension status counts (raw ledger statuses):
+
+| status | implementation | unit_tests | live_server_dispatch | graphical_observer | exact_reference_client_comparison |
+| ---  | ---: | ---: | ---: | ---: | ---: |
+| implemented | 28 | 0 | 0 | 0 | 0 |
+| not_implemented | 11 | 0 | 0 | 0 | 0 |
+| passed | 0 | 28 | 12 | 5 | 0 |
+| failed | 0 | 0 | 0 | 1 | 0 |
+| blocked | 0 | 0 | 0 | 0 | 0 |
+| not_exercised | 0 | 0 | 11 | 2 | 0 |
+| not_run | 0 | 11 | 12 | 27 | 39 |
+| historical_observation | 0 | 0 | 4 | 4 | 0 |
+
+Per-scenario raw statuses. Codes: `impl` implemented, `not-impl` not_implemented,
+`pass` passed, `FAIL` failed, `blocked` blocked, `not-ex` not_exercised,
+`not-run` not_run, `hist` historical_observation; a trailing `*` marks stored
+strict-benchmark eligibility.
+
+| scenario | implementation | unit_tests | live_server_dispatch | graphical_observer | exact_reference_client_comparison |
+| ---  | --- | --- | --- | --- | --- |
+| active_toggle_passive_skills | not-impl | not-run | not-run | not-run | not-run |
+| authentication_world_entry | impl | pass | hist | hist | not-run |
+| autohunt_looting | impl | pass | pass | not-ex | not-run |
+| chat_whisper | not-impl | not-run | not-run | not-run | not-run |
+| collision_safe_movement | impl | pass | pass | pass | not-run |
+| direct_exchange | not-impl | not-run | not-run | not-run | not-run |
+| foot_autohunt | impl | pass | pass | hist | not-run |
+| inventory_equip | impl | pass | not-ex | not-run | not-run |
+| inventory_full | impl | pass | not-ex | not-run | not-run |
+| inventory_identical_ambiguity | impl | pass | not-ex | not-run | not-run |
+| inventory_merge_stack | impl | pass | not-ex | not-run | not-run |
+| inventory_move | impl | pass | not-ex | not-run | not-run |
+| inventory_reject_incompatible_merge | impl | pass | not-ex | not-run | not-run |
+| inventory_session_persistence | impl | pass | not-ex | not-run | not-run |
+| inventory_snapshot_completeness | impl | pass | not-ex | not-run | not-run |
+| inventory_split_stack | impl | pass | not-ex | not-run | not-run |
+| inventory_stale_handle | impl | pass | not-ex | not-run | not-run |
+| inventory_unequip | impl | pass | not-ex | not-run | not-run |
+| item_use | impl | pass | not-run | not-run | not-run |
+| metin_stones | not-impl | not-run | not-run | not-run | not-run |
+| mounted_autohunt | impl | pass | pass | pass | not-run |
+| mounted_warrior_one_hand_melee | impl | pass | pass | pass | not-run |
+| movement_stop | impl | pass | pass | pass | not-run |
+| multi_session_orchestration | not-impl | not-run | not-run | not-run | not-run |
+| multi_victim_resolution | impl | pass | pass | not-run | not-run |
+| normal_private_shops | not-impl | not-run | not-run | not-run | not-run |
+| npc_dialogs | not-impl | not-run | not-run | not-run | not-run |
+| npc_shops | not-impl | not-run | not-run | not-run | not-run |
+| offline_marketplace | not-impl | not-run | not-run | not-run | not-run |
+| packet_derived_player_state | impl | pass | hist | not-run | not-run |
+| pickup | impl | pass | pass | not-ex | not-run |
+| push_synchronization | impl | pass | pass | not-run | not-run |
+| quests | not-impl | not-run | not-run | not-run | not-run |
+| reconnect | not-impl | not-run | not-run | not-run | not-run |
+| revival | impl | pass | pass | FAIL | not-run |
+| session_soak | impl | pass | pass | not-run | not-run |
+| target_selection | impl | pass | hist | hist | not-run |
+| unarmed_normal_melee | impl | pass | hist | hist | not-run |
+| warrior_one_hand_sword_combo | impl | pass | pass | pass | not-run |
+<!-- agent-status:end -->
 
 Public, source-independent checks:
 
@@ -73,6 +172,7 @@ Public, source-independent checks:
 python3 agent-harness/public_tree_secret_check.py
 python3 agent-harness/check_shell_syntax.py
 python3 agent-harness/validate_capabilities.py
+python3 agent-harness/render_agent_status.py --check
 python3 -m unittest discover -s agent-harness -p 'test_*.py'
 python3 -m unittest discover -s linux-port -p 'test_*.py'
 python3 -m unittest discover -s linux-port/docker/agent-mcp -p 'test_*.py'

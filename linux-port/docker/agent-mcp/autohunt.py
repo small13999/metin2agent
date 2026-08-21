@@ -10,6 +10,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Mapping
@@ -26,6 +27,10 @@ from semantic_actions import (
 PACK_CLUSTER_RADIUS = 800
 PACK_REACQUIRE_SECONDS = 3.0
 DROP_PUBLICATION_SECONDS = 2.0
+MAX_JOB_TRANSITIONS = 256
+MAX_JOB_ACTION_TRACE = 512
+MAX_RETAINED_JOBS = 16
+
 
 
 class AutoHuntState(str, Enum):
@@ -290,8 +295,12 @@ class AutoHuntJob:
     sleeper: Callable[[float], None] = time.sleep
     state: AutoHuntState = AutoHuntState.CREATED
     state_reason: str = "created"
-    transitions: list[dict[str, Any]] = field(default_factory=list)
-    action_trace: list[dict[str, Any]] = field(default_factory=list)
+    transitions: deque[dict[str, Any]] = field(
+        default_factory=lambda: deque(maxlen=MAX_JOB_TRANSITIONS)
+    )
+    action_trace: deque[dict[str, Any]] = field(
+        default_factory=lambda: deque(maxlen=MAX_JOB_ACTION_TRACE)
+    )
     kills: int = 0
     attacks: int = 0
     target_failures: int = 0
@@ -767,7 +776,30 @@ class AutoHuntController:
                 current = self._jobs.get(self._active)
                 if current is not None and current.state not in {AutoHuntState.COMPLETED, AutoHuntState.FAILED, AutoHuntState.CANCELLED}:
                     raise ActionError("session_busy", "an AutoHunt job is already active", job_id=self._active)
+            terminal_states = {
+                AutoHuntState.COMPLETED,
+                AutoHuntState.FAILED,
+                AutoHuntState.CANCELLED,
+            }
+            while len(self._jobs) >= MAX_RETAINED_JOBS:
+                evicted = next(
+                    (
+                        job_id
+                        for job_id, retained in self._jobs.items()
+                        if job_id != self._active and retained.state in terminal_states
+                    ),
+                    None,
+                )
+                if evicted is None:
+                    raise ActionError(
+                        "session_busy",
+                        "retained AutoHunt job history is full",
+                    )
+                self._jobs.pop(evicted, None)
+                self._threads.pop(evicted, None)
             job = AutoHuntJob(self.layer, parsed)
+            if job.job_id in self._jobs:
+                job.job_id = f"autohunt-{uuid.uuid4().hex}"
             self._jobs[job.job_id] = job
             self._active = job.job_id
             thread = threading.Thread(target=self._run_job, args=(job,), name=job.job_id, daemon=True)

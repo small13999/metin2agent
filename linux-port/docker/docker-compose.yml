@@ -222,13 +222,17 @@ services:
       M2_BRAND: "${M2_BRAND:-}"
       M2_CLIENT_NAME: "${M2_CLIENT_NAME:-}"
       M2_CLIENT_URL: "${M2_CLIENT_URL:-}"
-      # 180, not 45: r40250 gives a character four inventory pages. At 45 the
-      # panel only looks at the first page and refuses to give an item to
-      # anyone whose first page is full.
-      M2_INVENTORY_SLOTS: "${M2_INVENTORY_SLOTS:-180}"
-      # player.item.count is TINYINT UNSIGNED. Without this the panel allows
-      # 65535 and MySQL truncates in silence -- 1000 potions become 255.
-      M2_MAX_ITEM_COUNT: "${M2_MAX_ITEM_COUNT:-255}"
+      # 90, not 45: r40250 gives a character two inventory pages of 45
+      # (INVENTORY_MAX_NUM=90). At 45 the panel only looks at the first page
+      # and refuses to give an item to anyone whose first page is full; past
+      # 90 it would count the shared equipment cells (wire cells 90-121) as
+      # inventory.
+      M2_INVENTORY_SLOTS: "${M2_INVENTORY_SLOTS:-90}"
+      # The game stacks at most ITEM_MAX_COUNT=200. player.item.count is
+      # TINYINT UNSIGNED and would hold 255, but the column is wider than the
+      # gameplay limit -- without this cap the panel allows 65535 and MySQL
+      # truncates in silence.
+      M2_MAX_ITEM_COUNT: "${M2_MAX_ITEM_COUNT:-200}"
       # The same MAX_LEVEL the game core is given, so the panel offers what the
       # server will actually accept. It matters because the server does not say
       # no: a level above gPlayerMaxLevel makes PointChange return without a

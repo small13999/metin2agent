@@ -266,6 +266,10 @@ The MCP surface uses one shared primitive implementation plus a bounded policy:
 - `metin_autohunt_start`, `metin_autohunt_status`, and
   `metin_autohunt_cancel` compose those same primitives under one session
   lease.
+- `metin_changes` returns typed deltas since a structured cursor and
+  `metin_wait_for` polls whitelisted conditions under a bounded timeout;
+- `metin_item_action` performs one generation-safe inventory/equipment move,
+  equip, unequip, split, or merge through the same packet path.
 
 AutoHunt accepts a client-visible circle, race and level filters, a duration,
 optional kill and failure bounds, HP/SP stop thresholds, and a bounded pickup

@@ -116,17 +116,38 @@ class FakeM2Client:
             "startup": dict(self.startup_status),
         }
 
-    def player_view(self, character):
-        self.calls.append(("view", character))
+    def state(self, character, domains=None):
+        self.calls.append(("state", character, domains))
         return {
             "ok": True,
-            "view_source": "client_packets",
-            "phase": 5,
+            "schema_version": 1,
+            "view_revision": 3,
+            "sequence": 3,
             "player": {"name": character, "x": 0, "y": 0, "level": 1},
             "entities": [],
             "inventory": [],
+            "equipment": [],
             "ground_items": [],
+            "cursor": {
+                "schema_version": 1,
+                "client_instance_id": "fake-client",
+                "session_generation": 1,
+                "map_generation": 1,
+                "last_event_id": 0,
+            },
         }
+
+    def changes(self, character, **options):
+        self.calls.append(("changes", character, options))
+        return {"ok": True, "events": [], "next_cursor": options.get("cursor")}
+
+    def wait_for(self, character, condition, timeout_ms, poll_interval_ms=None):
+        self.calls.append(("wait_for", character, condition, timeout_ms, poll_interval_ms))
+        return {"ok": True, "terminal_reason": "completed"}
+
+    def item_action(self, character, operation, handle, **options):
+        self.calls.append(("item_action", character, operation, handle, options))
+        return {"ok": True, "terminal_reason": "completed"}
 
     def action(self, character, command, arguments, state=None):
         self.calls.append(("action", character, command, arguments))
@@ -266,7 +287,7 @@ class ToolTests(unittest.TestCase):
         )
         self.assertEqual(result["player"]["level"], 1)
         self.assertEqual(bridge.calls, [])
-        self.assertEqual(native.calls, [("view", "M2B1234ABCD")])
+        self.assertEqual(native.calls, [("state", "M2B1234ABCD", None)])
 
     def test_rejects_boolean_as_integer(self):
         with self.assertRaisesRegex(server.BridgeError, "target_vid must be an integer"):
@@ -338,9 +359,12 @@ character = {"index": 0, "id": 7, "name": "M2B1234ABCD", "port": 13000}
 view = {
     "ok": True,
     "view_source": "client_packets",
+    "sequence": 1,
+    "map_generation": 1,
     "player": {"name": character["name"], "x": 10, "y": 20, "level": 1},
     "entities": [],
     "inventory": [],
+    "equipment": [],
     "ground_items": [],
 }
 for line in sys.stdin:
@@ -429,6 +453,9 @@ for line in sys.stdin:
                 "metin_login_with_character",
                 "metin_client_close",
                 "metin_state",
+                "metin_changes",
+                "metin_wait_for",
+                "metin_item_action",
                 "metin_move_to",
                 "metin_attack",
                 "metin_attack_status",
@@ -454,7 +481,7 @@ for line in sys.stdin:
         )
         listed = server.dispatch(client, modern_request(2, "tools/list"))
         self.assertEqual(listed["result"]["resultType"], "complete")
-        self.assertEqual(len(listed["result"]["tools"]), 17)
+        self.assertEqual(len(listed["result"]["tools"]), 20)
 
     def test_modern_request_rejects_unsupported_protocol(self):
         response = server.dispatch(
@@ -540,6 +567,373 @@ class SpoolTests(unittest.TestCase):
             with self.assertRaisesRegex(server.BridgeError, "timed out"):
                 server.SpoolClient(spool, timeout=0.03).call("M2B1234ABCD", "state", [])
             self.assertEqual(list((spool / "requests").iterdir()), [])
+
+
+HANDLE = {
+    "window": "inventory",
+    "cell": 1,
+    "generation": 1,
+    "first_seen_revision": 1,
+    "view_revision": 1,
+    "session_generation": 1,
+    "signature": "a" * 16,
+}
+
+CURSOR = {
+    "schema_version": 1,
+    "client_instance_id": "fake-client",
+    "session_generation": 1,
+    "map_generation": 1,
+    "last_event_id": 4,
+}
+
+
+class ItemActionSchemaTests(unittest.TestCase):
+    def call(self, arguments, native=None):
+        native = native or FakeM2Client()
+        result = server.tool_call(
+            FakeClient({"ok": True}),
+            "metin_item_action",
+            {"character": "M2B1234ABCD", **arguments},
+            native,
+        )
+        return native, result
+
+    def test_each_operation_enforces_its_own_argument_contract(self):
+        cases = [
+            ({"operation": "move", "handle": HANDLE},
+             "requires: destination"),
+            ({"operation": "move", "handle": HANDLE, "destination": {"window": "inventory", "cell": 2}, "slot": 3},
+             "rejects: slot"),
+            ({"operation": "move", "handle": HANDLE, "destination": {"window": "inventory", "cell": 2}, "destination_cell": 3},
+             "rejects: destination_cell"),
+            ({"operation": "equip", "handle": HANDLE},
+             "requires: slot"),
+            ({"operation": "equip", "handle": HANDLE, "slot": 4, "quantity": 1},
+             "rejects: quantity"),
+            ({"operation": "equip", "handle": HANDLE, "slot": 4, "destination": {"window": "inventory", "cell": 2}},
+             "rejects: destination"),
+            ({"operation": "equip", "handle": HANDLE, "slot": 4, "destination_cell": 2},
+             "rejects: destination_cell"),
+            ({"operation": "unequip", "handle": HANDLE, "slot": 4},
+             "rejects: slot"),
+            ({"operation": "unequip", "handle": HANDLE, "quantity": 1},
+             "rejects: quantity"),
+            ({"operation": "unequip", "handle": HANDLE, "destination": {"window": "inventory", "cell": 2}},
+             "rejects: destination"),
+            ({"operation": "split", "handle": HANDLE, "destination": {"window": "inventory", "cell": 2}},
+             "requires: quantity"),
+            ({"operation": "split", "handle": HANDLE, "quantity": 5},
+             "requires: destination"),
+            ({"operation": "split", "handle": HANDLE, "quantity": 5, "destination": {"window": "inventory", "cell": 2}, "slot": 1},
+             "rejects: slot"),
+            ({"operation": "merge", "handle": HANDLE},
+             "requires: destination"),
+            ({"operation": "merge", "handle": HANDLE, "destination": {"window": "inventory", "cell": 2}, "destination_cell": 9},
+             "rejects: destination_cell"),
+        ]
+        for arguments, message in cases:
+            with self.subTest(arguments=arguments):
+                native = FakeM2Client()
+                with self.assertRaisesRegex(server.BridgeError, message):
+                    self.call(arguments, native)
+                self.assertEqual(native.calls, [])
+
+    def test_operation_must_be_one_of_the_five_supported(self):
+        with self.assertRaisesRegex(server.BridgeError, "operation must be one of move, equip, unequip, split, merge"):
+            self.call({"operation": "drop", "handle": HANDLE})
+
+    def test_handle_must_be_a_structured_object(self):
+        with self.assertRaisesRegex(server.BridgeError, "handle must be a generation-safe item handle object"):
+            self.call({"operation": "move", "handle": "inventory:1", "destination": {"window": "inventory", "cell": 2}})
+
+    def test_unexpected_arguments_are_rejected(self):
+        with self.assertRaisesRegex(server.BridgeError, "unexpected arguments: vnum"):
+            self.call({"operation": "move", "handle": HANDLE, "vnum": 19,
+                       "destination": {"window": "inventory", "cell": 2}})
+
+    def test_move_dispatch_forwards_the_exact_operation_contract(self):
+        native, result = self.call({
+            "operation": "move",
+            "handle": HANDLE,
+            "destination": {"window": "inventory", "cell": 5},
+            "quantity": 3,
+            "timeout_ms": 1500,
+        })
+        self.assertEqual(result["terminal_reason"], "completed")
+        self.assertEqual(
+            native.calls,
+            [(
+                "item_action",
+                "M2B1234ABCD",
+                "move",
+                HANDLE,
+                {
+                    "destination": {"window": "inventory", "cell": 5},
+                    "slot": None,
+                    "quantity": 3,
+                    "destination_cell": None,
+                    "timeout_ms": 1500,
+                },
+            )],
+        )
+
+    def test_unequip_dispatch_passes_optional_destination_cell(self):
+        native, _ = self.call({
+            "operation": "unequip",
+            "handle": dict(HANDLE, window="equipment"),
+            "destination_cell": 8,
+        })
+        self.assertEqual(
+            native.calls,
+            [(
+                "item_action",
+                "M2B1234ABCD",
+                "unequip",
+                dict(HANDLE, window="equipment"),
+                {
+                    "destination": None,
+                    "slot": None,
+                    "quantity": None,
+                    "destination_cell": 8,
+                    "timeout_ms": None,
+                },
+            )],
+        )
+
+
+class ObservationDispatchTests(unittest.TestCase):
+    def test_changes_validates_cursor_limit_and_map_flag(self):
+        native = FakeM2Client()
+        with self.assertRaisesRegex(server.BridgeError, "cursor must be a structured cursor object"):
+            server.tool_call(FakeClient({"ok": True}), "metin_changes",
+                             {"character": "M2B1234ABCD", "cursor": "0"}, native)
+        with self.assertRaisesRegex(server.BridgeError, "limit must be an integer"):
+            server.tool_call(FakeClient({"ok": True}), "metin_changes",
+                             {"character": "M2B1234ABCD", "limit": True}, native)
+        with self.assertRaisesRegex(server.BridgeError, "require_map_generation must be a boolean"):
+            server.tool_call(FakeClient({"ok": True}), "metin_changes",
+                             {"character": "M2B1234ABCD", "require_map_generation": "yes"}, native)
+        with self.assertRaisesRegex(server.BridgeError, "unexpected arguments: since"):
+            server.tool_call(FakeClient({"ok": True}), "metin_changes",
+                             {"character": "M2B1234ABCD", "since": 4}, native)
+        self.assertEqual(native.calls, [])
+
+    def test_changes_forwards_the_full_option_set(self):
+        native = FakeM2Client()
+        result = server.tool_call(
+            FakeClient({"ok": True}),
+            "metin_changes",
+            {
+                "character": "M2B1234ABCD",
+                "cursor": dict(CURSOR),
+                "domains": ["player"],
+                "limit": 5,
+                "require_map_generation": True,
+            },
+            native,
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(
+            native.calls,
+            [(
+                "changes",
+                "M2B1234ABCD",
+                {
+                    "cursor": CURSOR,
+                    "domains": ["player"],
+                    "limit": 5,
+                    "require_map_generation": True,
+                },
+            )],
+        )
+
+    def test_state_domain_selection_is_validated(self):
+        native = FakeM2Client()
+        with self.assertRaisesRegex(server.BridgeError, "unknown state domains: underworld"):
+            server.tool_call(FakeClient({"ok": True}), "metin_state",
+                             {"character": "M2B1234ABCD", "domains": ["underworld"]}, native)
+        with self.assertRaisesRegex(server.BridgeError, "non-empty array"):
+            server.tool_call(FakeClient({"ok": True}), "metin_state",
+                             {"character": "M2B1234ABCD", "domains": []}, native)
+        with self.assertRaisesRegex(server.BridgeError, "non-empty array"):
+            server.tool_call(FakeClient({"ok": True}), "metin_state",
+                             {"character": "M2B1234ABCD", "domains": "player"}, native)
+        self.assertEqual(native.calls, [])
+        server.tool_call(FakeClient({"ok": True}), "metin_state",
+                         {"character": "M2B1234ABCD", "domains": ["player", "recent_changes"]}, native)
+        self.assertEqual(native.calls, [("state", "M2B1234ABCD", ["player", "recent_changes"])])
+
+
+class PublicSurfaceTests(unittest.TestCase):
+    def test_benchmark_mode_exposes_exactly_the_non_lifecycle_surface(self):
+        operator_names = [tool["name"] for tool in server.TOOLS]
+        benchmark_names = {tool["name"] for tool in server.tools_for_mode(server.BENCHMARK_MODE)}
+        self.assertEqual(len(operator_names), 20)
+        self.assertEqual(len(set(operator_names)), 20)
+        self.assertEqual(
+            benchmark_names,
+            set(operator_names) - server.CLIENT_TOOL_NAMES,
+        )
+        self.assertEqual(len(benchmark_names), 15)
+        for lifecycle in ("metin_client_create", "metin_list_characters",
+                          "metin_login_with_character", "metin_client_close",
+                          "metin_attack_status"):
+            self.assertNotIn(lifecycle, benchmark_names)
+
+    def test_public_registry_has_no_lab_or_verifier_tools(self):
+        names = {tool["name"] for tool in server.TOOLS}
+        for name in names:
+            self.assertTrue(name.startswith("metin_"), name)
+            self.assertNotIn("lab", name)
+            self.assertNotIn("verif", name)
+        for group in (server.TOOL_COMMANDS, server.AUTOMATION_TOOL_NAMES,
+                      server.OBSERVATION_TOOL_NAMES, server.CLIENT_TOOL_NAMES):
+            self.assertLessEqual(set(group), names)
+        self.assertIn(server.ITEM_ACTION_TOOL_NAME, names)
+        serialized = json.dumps(server.TOOLS).lower()
+        self.assertNotIn('"metin_lab_', serialized)
+        self.assertNotIn('"metin_verifier_', serialized)
+
+
+class SessionResetTests(unittest.TestCase):
+    def test_close_cancels_autohunt_and_resets_all_session_state(self):
+        class Process:
+            terminated = False
+
+            def poll(self):
+                return 0 if self.terminated else None
+
+            def terminate(self):
+                self.terminated = True
+
+            def wait(self, timeout=None):
+                pass
+
+        autohunt_calls = []
+
+        class FakeController:
+            def cancel(self):
+                autohunt_calls.append("cancel")
+                return {"ok": True, "cancelled": True}
+
+            def wait(self, timeout=None):
+                autohunt_calls.append(("wait", timeout))
+
+        client = server.M2Client(FakeClient({"ok": True}))
+        client.process = Process()
+        client._characters = [{"name": "M2B1234ABCD"}]
+        client._selected = "M2B1234ABCD"
+        client._session_generation = 2
+        client.observatory = object()
+        client.item_actions = object()
+        client.semantic = object()
+        client.autohunt = FakeController()
+
+        def close_command(command, *fields, **kwargs):
+            return {"ok": True, "closed": True}
+
+        with mock.patch.object(client, "_command", side_effect=close_command):
+            result = client.close()
+
+        self.assertEqual(result, {"ok": True, "closed": True})
+        self.assertEqual(autohunt_calls[0], "cancel")
+        self.assertEqual(autohunt_calls[1], ("wait", 3.0))
+        self.assertIsNone(client.process)
+        self.assertEqual(client._characters, [])
+        self.assertIsNone(client._selected)
+        self.assertEqual(client._session_generation, 0)
+        self.assertIsNone(client.observatory)
+        self.assertIsNone(client.item_actions)
+        self.assertIsNone(client.semantic)
+        self.assertIsNone(client.autohunt)
+
+    def test_reset_session_rejects_character_scoped_access(self):
+        client = server.M2Client(FakeClient({"ok": True}))
+        client._selected = None
+        client.observatory = None
+        client.item_actions = None
+        client.semantic = None
+        for accessor in (client.observatory_for, client.item_actions_for, client.semantic_for):
+            with self.assertRaisesRegex(server.BridgeError, "not in the world"):
+                accessor("M2B1234ABCD")
+        self.assertEqual(client.close(), {"ok": True, "closed": True})
+
+
+class ObservationRefreshTests(unittest.TestCase):
+    def test_state_and_changes_capture_a_fresh_view_before_reporting(self):
+        script = """#!/usr/bin/env python3
+import json
+import sys
+
+state = {"sequence": 0, "gold": 100}
+character = {"index": 0, "id": 7, "name": "M2B1234ABCD", "port": 13000}
+
+
+def view():
+    state["sequence"] += 1
+    if state["sequence"] > 1:
+        state["gold"] = 250
+    return {
+        "ok": True,
+        "view_source": "client_packets",
+        "sequence": state["sequence"],
+        "map_generation": 1,
+        "player": {"name": character["name"], "x": 10, "y": 20, "level": 1,
+                   "gold": state["gold"], "hp": 100, "max_hp": 100},
+        "entities": [],
+        "inventory": [],
+        "equipment": [],
+        "ground_items": [],
+    }
+
+
+for line in sys.stdin:
+    command = line.rstrip("\\n").split("\\t")[0]
+    if command in ("create", "list"):
+        response = {"ok": True, "characters": [character]}
+    elif command == "select":
+        response = {"ok": True, "ready": True, "character": character["name"]}
+    elif command == "view":
+        response = view()
+    elif command == "close":
+        response = {"ok": True, "closed": True}
+    else:
+        response = {"ok": True}
+    print(json.dumps(response), flush=True)
+    if command == "close":
+        break
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "fake-headless-client"
+            executable.write_text(script, encoding="utf-8")
+            executable.chmod(0o755)
+            client = server.M2Client(FakeClient({"ok": True}))
+            with mock.patch.dict(os.environ, {"M2_HEADLESS_CLIENT": str(executable)}):
+                client.create("account", "secret")
+                client.login_with_character("M2B1234ABCD")
+                try:
+                    baseline = client.state("M2B1234ABCD")
+                    self.assertTrue(
+                        any(event["type"] == "yang_changed" for event in baseline["recent_changes"])
+                    )
+                    cursor = baseline["cursor"]
+                    self.assertEqual(set(cursor), set(CURSOR))
+                    self.assertGreaterEqual(cursor["last_event_id"], 1)
+
+                    filtered = client.state("M2B1234ABCD", domains=["recent_changes"])
+                    self.assertNotIn("player", filtered)
+                    self.assertIn("recent_changes", filtered)
+                    self.assertIn("cursor", filtered)
+
+                    page = client.changes("M2B1234ABCD")
+                    self.assertTrue(page["ok"])
+                    self.assertTrue(
+                        any(event["type"] == "yang_changed" for event in page["events"])
+                    )
+                    self.assertEqual(set(page["next_cursor"]), set(CURSOR))
+                finally:
+                    client.close()
 
 
 if __name__ == "__main__":

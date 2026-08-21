@@ -71,9 +71,10 @@ loopback only) do all of that for you, including installing Docker.
   database if it does not. Detail in
   [docker/README.md → What the panel can and cannot do here](docker/README.md#what-the-panel-can-and-cannot-do-here)
   and [files/ADD_SQL_BINDING.md](../files/ADD_SQL_BINDING.md).
-- **`M2_INVENTORY_SLOTS` defaults to 45**, which is one inventory page; r40250
-  has four. Set it to `180` in `.env` or the panel will decide a character's
-  inventory is full when it is not.
+- **`M2_INVENTORY_SLOTS` defaults to 90** — exactly what r40250 gives:
+  `INVENTORY_MAX_NUM` is two 45-slot pages. Below 90 the panel decides a
+  character's inventory is full when it is not; above 90 it would treat the
+  shared equipment cells (wire cells 90–121) as free inventory space.
 - **32-bit only.** Moving to 64-bit would change the size of packed structs that
   are simultaneously wire format and database layout, so it is not a flag change
   and is not planned.

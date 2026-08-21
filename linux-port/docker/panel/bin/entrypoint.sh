@@ -31,14 +31,13 @@ M2_PANEL_THREADS="${M2_PANEL_THREADS:-8}"
 M2_BRAND="${M2_BRAND:-}"
 M2_CLIENT_NAME="${M2_CLIENT_NAME:-}"
 M2_CLIENT_URL="${M2_CLIENT_URL:-}"
-# r40250 gives a character FOUR inventory pages of 45, not one. At 45 the panel
-# searches only the first page for a free slot and refuses to hand an item to
-# anyone whose first page happens to be full.
-M2_INVENTORY_SLOTS="${M2_INVENTORY_SLOTS:-180}"
-# player.item.count is TINYINT UNSIGNED, so 255 is the real ceiling. The panel
-# falls back to 65535 when this is not in its config, and MySQL then truncates
-# without complaining -- "give 1000 potions" silently becomes 255.
-M2_MAX_ITEM_COUNT="${M2_MAX_ITEM_COUNT:-255}"
+# r40250 has two inventory pages of 45. Cells 90..121 are the shared wear
+# namespace, so treating them as inventory would make the panel overwrite
+# equipped items.
+M2_INVENTORY_SLOTS="${M2_INVENTORY_SLOTS:-90}"
+# ITEM_MAX_COUNT=200 is the gameplay stack cap. The TINYINT UNSIGNED database
+# column is wider (255), but column width is not the protocol/game limit.
+M2_MAX_ITEM_COUNT="${M2_MAX_ITEM_COUNT:-200}"
 # Whether this server is reachable only from the machine it runs on. The panel
 # cannot work this out for itself -- a public Linux server behind nginx also
 # binds the panel to 127.0.0.1 -- so the installer says so, and the panel then

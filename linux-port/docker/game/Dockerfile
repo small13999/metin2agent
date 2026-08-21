@@ -188,6 +188,7 @@ RUN set -eux; \
  COPY agent-client/m2_attack_crc.h /build/agent-client/m2_attack_crc.h
  COPY agent-client/m2_attack_crc_test.cpp /build/agent-client/m2_attack_crc_test.cpp
  COPY agent-client/m2_headless_client.cpp /build/agent-client/m2_headless_client.cpp
+ COPY agent-client/m2_item_protocol_test.cpp /build/agent-client/m2_item_protocol_test.cpp
  COPY agent-client/m2_protocol_manifest.cpp /build/agent-client/m2_protocol_manifest.cpp
 COPY agent-client/m2_observer_packets.h /build/agent-client/m2_observer_packets.h
  COPY agent-client/m2_packet_stream.h /build/agent-client/m2_packet_stream.h
@@ -200,6 +201,10 @@ RUN g++ -std=c++23 -O2 \
       /build/agent-client/m2_packet_stream_test.cpp \
       -o /tmp/m2-packet-stream-test \
  && /tmp/m2-packet-stream-test
+RUN g++ -m32 -std=c++23 -O2 \
+      /build/agent-client/m2_item_protocol_test.cpp \
+      -o /tmp/m2-item-protocol-test \
+ && /tmp/m2-item-protocol-test
 RUN g++ -m32 -std=c++23 -O2 -ffunction-sections -fdata-sections \
       -include /tmp/m2-provenance.h \
       -I/src/server/game/src -I/src/server/common -I"${M2_EXTERN}/include" \

@@ -52,9 +52,23 @@ REQUIRED_SCENARIOS = {
     "session_soak",
     "collision_safe_movement",
     "autohunt_looting",
+    "inventory_snapshot_completeness",
+    "inventory_move",
+    "inventory_equip",
+    "inventory_unequip",
+    "inventory_split_stack",
+    "inventory_merge_stack",
+    "inventory_reject_incompatible_merge",
+    "inventory_full",
+    "inventory_stale_handle",
+    "inventory_identical_ambiguity",
+    "inventory_session_persistence",
 }
 RETIRED_BROAD_SCENARIOS = {
-    "unmounted_normal_melee", "mounted_normal_melee", "autohunt",
+    "unmounted_normal_melee",
+    "mounted_normal_melee",
+    "autohunt",
+    "inventory_equipment",
 }
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 

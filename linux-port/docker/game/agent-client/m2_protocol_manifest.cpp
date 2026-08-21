@@ -107,6 +107,12 @@ const Field CG_ITEM_USE_FIELDS[] = {
     FIELD(TPacketCGItemUse, header),
     FIELD(TPacketCGItemUse, Cell),
 };
+const Field CG_ITEM_MOVE_FIELDS[] = {
+    FIELD(TPacketCGItemMove, header),
+    FIELD(TPacketCGItemMove, Cell),
+    FIELD(TPacketCGItemMove, CellTo),
+    FIELD(TPacketCGItemMove, count),
+};
 const Field CG_CHAT_FIELDS[] = {
     FIELD(TPacketCGChat, header),
     FIELD(TPacketCGChat, size),
@@ -192,15 +198,26 @@ const Field GC_ITEM_SET_FIELDS[] = {
     FIELD(TPacketGCItemSet, Cell),
     FIELD(TPacketGCItemSet, vnum),
     FIELD(TPacketGCItemSet, count),
+    FIELD(TPacketGCItemSet, flags),
+    FIELD(TPacketGCItemSet, anti_flags),
+    FIELD(TPacketGCItemSet, highlight),
+    FIELD(TPacketGCItemSet, alSockets),
+    FIELD(TPacketGCItemSet, aAttr),
 };
 const Field GC_ITEM_DEL_FIELDS[] = {
-    FIELD(TPacketGCItemDel, header),
-    FIELD(TPacketGCItemDel, pos),
+    FIELD(TPacketGCItemDelDeprecated, header),
+    FIELD(TPacketGCItemDelDeprecated, Cell),
+    FIELD(TPacketGCItemDelDeprecated, vnum),
+    FIELD(TPacketGCItemDelDeprecated, count),
+    FIELD(TPacketGCItemDelDeprecated, alSockets),
+    FIELD(TPacketGCItemDelDeprecated, aAttr),
 };
 const Field GC_ITEM_UPDATE_FIELDS[] = {
     FIELD(TPacketGCItemUpdate, header),
     FIELD(TPacketGCItemUpdate, Cell),
     FIELD(TPacketGCItemUpdate, count),
+    FIELD(TPacketGCItemUpdate, alSockets),
+    FIELD(TPacketGCItemUpdate, aAttr),
 };
 const Field GC_GROUND_ADD_FIELDS[] = {
     FIELD(TPacketGCItemGroundAdd, bHeader),
@@ -368,6 +385,7 @@ const Layout TYPED_LAYOUTS[] = {
     CG_LAYOUT(HEADER_CG_ATTACK, TPacketCGAttack, CG_ATTACK_FIELDS, true),
     CG_LAYOUT(HEADER_CG_ITEM_PICKUP, TPacketCGItemPickup, CG_ITEM_PICKUP_FIELDS, true),
     CG_LAYOUT(HEADER_CG_ITEM_USE, TPacketCGItemUse, CG_ITEM_USE_FIELDS, true),
+    CG_LAYOUT(HEADER_CG_ITEM_MOVE, TPacketCGItemMove, CG_ITEM_MOVE_FIELDS, true),
     CG_CHAT_LAYOUT,
 
     GC_LAYOUT(HEADER_GC_HANDSHAKE, TPacketGCHandshake, GC_HANDSHAKE_FIELDS, true),
@@ -395,7 +413,7 @@ const Layout TYPED_LAYOUTS[] = {
     GC_LAYOUT(HEADER_GC_MOVE, TPacketGCMove, GC_MOVE_FIELDS, true),
     GC_LAYOUT(HEADER_GC_DEAD, TPacketGCDead, GC_DEAD_FIELDS, true),
     GC_LAYOUT(HEADER_GC_ITEM_SET, TPacketGCItemSet, GC_ITEM_SET_FIELDS, true),
-    GC_LAYOUT(HEADER_GC_ITEM_DEL, TPacketGCItemDel, GC_ITEM_DEL_FIELDS, true),
+    GC_LAYOUT(HEADER_GC_ITEM_DEL, TPacketGCItemDelDeprecated, GC_ITEM_DEL_FIELDS, true),
     GC_LAYOUT(HEADER_GC_ITEM_UPDATE, TPacketGCItemUpdate, GC_ITEM_UPDATE_FIELDS, true),
     GC_LAYOUT(HEADER_GC_ITEM_GROUND_ADD, TPacketGCItemGroundAdd, GC_GROUND_ADD_FIELDS, true),
     GC_LAYOUT(HEADER_GC_ITEM_GROUND_DEL, TPacketGCItemGroundDel, GC_GROUND_DEL_FIELDS, true),

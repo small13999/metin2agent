@@ -448,7 +448,21 @@ Once `loginWithCharacter` returns `ready: true`, these gameplay tools operate
 on the same online character:
 - `metin_state`: the selected client's packet-derived PlayerView, including
   level, experience, HP/SP, position, currency, occupied inventory slots,
-  ground items and visible entities;
+  ground items and visible entities — optionally filtered to the `player`,
+  `world_actors`, `ground_items`, `inventory`, `equipment`, or
+  `recent_changes` domains;
+- `metin_changes`: typed state deltas since a structured cursor, plus the next
+  cursor; expired, cross-session, and map-scope violations return stable
+  errors instead of resending stale history;
+- `metin_wait_for`: one whitelisted condition — item exists/moved/count
+  changed, equipment slot changed, ground item disappeared, Yang changed,
+  actor died, point threshold, map generation changed, or a quiet interval —
+  polled under a bounded timeout and poll interval;
+- `metin_item_action`: one generation-safe inventory/equipment operation —
+  move, equip, unequip, split, or merge — addressed by a stable item handle
+  (window, cell, generation, session generation, visible signature). Stale
+  handles fail before a packet is sent, and completion requires the matching
+  packet-derived transition;
 - `metin_move_to`, `metin_attack`, `metin_pickup`, `metin_use_item`,
   `metin_set_riding`, `metin_revive`, `metin_stop`, and the bounded
   `metin_autohunt_*` controls.
@@ -625,6 +639,30 @@ event/byte budget was already exhausted), the report is `blocked` with
 `server_trace_did_not_advance`. A truncated or reset lane is blocked separately
 as `server_trace_truncated_or_reset`; neither condition treats old bytes as
 current receipt evidence.
+
+These manual lanes are the ad-hoc path. The host-side Development Lab
+(`agent-harness/lab_control.py`) automates the same evidence discipline and is
+deliberately absent from the public MCP: it provisions disposable fixtures,
+takes verifier-only database snapshots that can prove persistence but never
+complete a player action, and runs each scenario inside a sealed lifecycle
+(administrative setup, player session, verifier checks, cleanup). Every trace
+session stops the disposable game writer, resets or rotates both bounded
+lanes, and verifies an empty file, a fresh budget, and client readiness before
+any player action; when readiness or budget fails before gameplay, the lane is
+repaired and setup repeats. Raw JSONL lanes stay ignored and private — only
+redacted summaries are promoted into the evidence bundle — and a failed
+mechanical check preserves its bundle, is classified at the correct layer,
+remediated, and rerun.
+
+`python3 agent-harness/lab_control.py doctor` reports lane, fixture-cleanup,
+graphical-tooling, and capability-ledger readiness without emitting secrets.
+After the mechanical checks pass, one optional graphical checkpoint may
+observe the sword model appearing and disappearing across equip, unequip, and
+re-equip; when the observer is unavailable the checkpoint is recorded
+`not_run`, never inferred. The 2026-08-21 checkpoint passed current graphical
+sword equip/unequip presentation and ten live inventory dispatch scenarios.
+Identical-item ambiguity remains unexercised live, and exact-reference
+comparison has not run.
 
 
 When either trace lane is enabled, the game entrypoint prepares the shared
@@ -1331,7 +1369,8 @@ Full annotated list with defaults: **`.env.example`**.
 | `M2_ADMINPAGE_PASSWORD` | *(empty)* | The server's built-in admin text page. |
 | `M2_CORE_DUMPS` | `0` | Write core dumps on crash. |
 | `M2_BRAND`, `M2_CLIENT_NAME`, `M2_CLIENT_URL` | *(empty)* | Panel branding and client link. |
-| `M2_INVENTORY_SLOTS` | `180` | Inventory size the panel assumes: all four r40250 pages. |
+| `M2_INVENTORY_SLOTS` | `90` | Inventory size the panel assumes: both r40250 pages (`INVENTORY_MAX_NUM=90`). |
+| `M2_MAX_ITEM_COUNT` | `200` | Largest stack the panel writes: the game's `ITEM_MAX_COUNT`. The `player.item.count` column is wider (`TINYINT UNSIGNED`) but column width is not the gameplay limit. |
 | `M2_PANEL_STATUS_PORTS` | `11000,13000` | Ports the panel probes for "is the game up". |
 | `M2_MAKE_JOBS` | *(all cores)* | Build parallelism. |
 | `M2_STRIP_BINARIES` | `1` | Strip debug symbols. `0` keeps them for gdb. |

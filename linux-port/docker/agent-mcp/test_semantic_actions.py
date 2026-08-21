@@ -1,8 +1,10 @@
 import copy
 import importlib.util
 import sys
+import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 MODULE_PATH = Path(__file__).with_name("semantic_actions.py")
 SPEC = importlib.util.spec_from_file_location("semantic_actions", MODULE_PATH)
@@ -1003,6 +1005,120 @@ class AutoHuntTests(unittest.TestCase):
         self.assertIn("attack_victims", command_names)
         attack_batches = [call for call in driver.calls if call[0] == "attack_victims"]
         self.assertGreaterEqual(len(attack_batches), 1)
+
+
+class AutoHuntBoundTests(unittest.TestCase):
+    def config(self, **overrides):
+        value = {
+            "area": {"type": "circle", "map_index": 1, "center": {"x": 1000, "y": 1000}, "radius": 1000},
+            "target": {"allowed_races": [101], "max_shape_distance": 900, "max_target_distance": 1200},
+            "loot": {"enabled": False},
+            "duration_seconds": 5,
+            "max_kills": 1,
+            "stop_conditions": {"no_target_seconds": 1, "poll_seconds": 0.05},
+            "finish": {"send_stop": True, "return_to_anchor": False},
+        }
+        value.update(overrides)
+        return autohunt.AutoHuntConfig.from_mapping(value)
+
+    def test_action_trace_is_bounded_with_fifo_eviction(self):
+        driver = FakeDriver()
+        clock = FakeClock()
+        layer = make_layer(driver, clock=clock, sleeper=clock.sleep)
+        job = autohunt.AutoHuntJob(layer, self.config())
+        self.assertEqual(job.action_trace.maxlen, autohunt.MAX_JOB_ACTION_TRACE)
+        for index in range(700):
+            job._record_action_result(f"act-{index}", {"ok": True})
+
+    def test_run_result_histories_stay_within_declared_bounds(self):
+        driver = FakeDriver(target_distance=300)
+        clock = FakeClock()
+        layer = make_layer(driver, poll_interval=0.01, clock=clock, sleeper=clock.sleep)
+        job = autohunt.AutoHuntJob(layer, self.config(), clock=clock, sleeper=clock.sleep)
+        result = job.run()
+        self.assertEqual(result["final_state"], "completed")
+        self.assertEqual(job.transitions.maxlen, autohunt.MAX_JOB_TRANSITIONS)
+        self.assertEqual(job.action_trace.maxlen, autohunt.MAX_JOB_ACTION_TRACE)
+        self.assertLessEqual(len(result["transitions"]), autohunt.MAX_JOB_TRANSITIONS)
+        self.assertLessEqual(len(result["action_trace"]), autohunt.MAX_JOB_ACTION_TRACE)
+
+    def test_controller_runs_one_job_and_reports_session_busy(self):
+        release = threading.Event()
+
+        class HeldJob:
+            def __init__(self, layer, config):
+                self.job_id = "job-held"
+                self.state = autohunt.AutoHuntState.SEEKING
+                self.release = release
+
+            def cancel(self):
+                self.state = autohunt.AutoHuntState.CANCELLED
+                release.set()
+                return True
+
+            def status(self):
+                return {"state": self.state.value, "kills": 0}
+
+            def run(self):
+                self.release.wait(5)
+
+        driver = FakeDriver()
+        clock = FakeClock()
+        layer = make_layer(driver, clock=clock, sleeper=clock.sleep)
+        controller = autohunt.AutoHuntController(layer)
+        with mock.patch.object(autohunt, "AutoHuntJob", HeldJob):
+            first = controller.start(self.config())
+            self.assertTrue(first["ok"])
+            with self.assertRaises(semantic.ActionError) as caught:
+                controller.start(self.config())
+            self.assertEqual(caught.exception.code, "session_busy")
+            cancelled = controller.cancel(first["job_id"])
+            self.assertTrue(cancelled["cancelled"])
+            controller.wait(first["job_id"], timeout=2)
+            second = controller.start(self.config())
+            self.assertNotEqual(second["job_id"], first["job_id"])
+            controller.cancel(second["job_id"])
+            controller.wait(second["job_id"], timeout=2)
+
+    def test_retained_job_history_evicts_oldest_terminal_job(self):
+        class DoneJob:
+            serial = 0
+
+            def __init__(self, layer, config):
+                DoneJob.serial += 1
+                self.job_id = f"job-{DoneJob.serial}"
+                self.state = autohunt.AutoHuntState.SEEKING
+
+            def cancel(self):
+                self.state = autohunt.AutoHuntState.CANCELLED
+                return True
+
+            def status(self):
+                return {"state": self.state.value, "kills": 0}
+
+            def run(self):
+                self.state = autohunt.AutoHuntState.COMPLETED
+
+        driver = FakeDriver()
+        clock = FakeClock()
+        layer = make_layer(driver, clock=clock, sleeper=clock.sleep)
+        controller = autohunt.AutoHuntController(layer)
+        with mock.patch.object(autohunt, "AutoHuntJob", DoneJob):
+            started = []
+            for _ in range(autohunt.MAX_RETAINED_JOBS + 1):
+                started.append(controller.start(self.config())["job_id"])
+                controller.wait(started[-1], timeout=2)
+            self.assertLessEqual(len(controller._jobs), autohunt.MAX_RETAINED_JOBS)
+            self.assertNotIn(started[0], controller._jobs)
+            self.assertIn(started[-1], controller._jobs)
+
+    def test_cancel_without_any_job_reports_no_active_job(self):
+        controller = autohunt.AutoHuntController(make_layer(FakeDriver()))
+        result = controller.cancel()
+        self.assertEqual(result, {"ok": True, "cancelled": False, "reason": "no_active_job"})
+        with self.assertRaises(semantic.ActionError) as caught:
+            controller.status("job-missing")
+        self.assertEqual(caught.exception.code, "job_not_found")
 
 
 if __name__ == "__main__":

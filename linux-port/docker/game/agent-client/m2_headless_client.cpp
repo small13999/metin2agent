@@ -21,6 +21,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cstddef>
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -81,6 +82,59 @@ static_assert(sizeof(ItemPosition) == 3, "item position wire size");
 static_assert(sizeof(ChatPacket) == 4, "chat wire size");
 static_assert(sizeof(TPacketGCCreateFly) == 10, "create fly wire size");
 static_assert(sizeof(packet_quest_info) == 6, "quest info base wire size");
+using ItemMovePacket = TPacketCGItemMove;
+using ItemDeletePacket = TPacketGCItemDelDeprecated;
+// Exact r40250 item wire layout authority: common/length.h (TItemPos, window
+// and slot enums), common/item_length.h (socket/attribute/count limits),
+// common/tables.h (TPlayerItemAttribute) and game/src/packet.h (packet
+// structs).  The server sends HEADER_GC_ITEM_DEL as TPacketGCItemDelDeprecated
+// (game/src/char_item.cpp), never as the two-byte TPacketGCItemDel.
+static_assert(ITEM_SOCKET_MAX_NUM == 3, "item socket count wire size");
+static_assert(ITEM_ATTRIBUTE_MAX_NUM == 7, "item attribute count wire size");
+static_assert(ITEM_MAX_COUNT == 200, "exact item stack maximum");
+static_assert(INVENTORY_MAX_NUM == 90, "inventory cell count");
+static_assert(WEAR_MAX_NUM == 32, "wear cell count");
+static_assert(DRAGON_SOUL_EQUIP_SLOT_START == 122, "dragon soul equip slot start");
+static_assert(DRAGON_SOUL_EQUIP_RESERVED_SLOT_END == 152, "dragon soul equip slot end");
+static_assert(BELT_INVENTORY_SLOT_START == 152, "belt inventory slot start");
+static_assert(INVENTORY_AND_EQUIP_SLOT_MAX == 168, "shared namespace size");
+static_assert(DRAGON_SOUL_INVENTORY_MAX_NUM == 960, "dragon soul inventory size");
+static_assert(sizeof(ItemPosition) == 3, "packed TItemPos wire size");
+static_assert(offsetof(ItemPosition, window_type) == 0, "TItemPos window offset");
+static_assert(offsetof(ItemPosition, cell) == 1, "TItemPos cell offset");
+static_assert(sizeof(TPlayerItemAttribute) == 3, "packed item attribute wire size");
+static_assert(offsetof(TPlayerItemAttribute, bType) == 0, "attribute type offset");
+static_assert(offsetof(TPlayerItemAttribute, sValue) == 1, "attribute value offset");
+static_assert(sizeof(TPacketGCItemSet) == 51, "item set wire size");
+static_assert(offsetof(TPacketGCItemSet, header) == 0, "item set header offset");
+static_assert(offsetof(TPacketGCItemSet, Cell) == 1, "item set cell offset");
+static_assert(offsetof(TPacketGCItemSet, vnum) == 4, "item set vnum offset");
+static_assert(offsetof(TPacketGCItemSet, count) == 8, "item set count offset");
+static_assert(offsetof(TPacketGCItemSet, flags) == 9, "item set flags offset");
+static_assert(offsetof(TPacketGCItemSet, anti_flags) == 13, "item set anti flags offset");
+static_assert(offsetof(TPacketGCItemSet, highlight) == 17, "item set highlight offset");
+static_assert(offsetof(TPacketGCItemSet, alSockets) == 18, "item set sockets offset");
+static_assert(offsetof(TPacketGCItemSet, aAttr) == 30, "item set attributes offset");
+static_assert(sizeof(TPacketGCItemUpdate) == 38, "item update wire size");
+static_assert(offsetof(TPacketGCItemUpdate, header) == 0, "item update header offset");
+static_assert(offsetof(TPacketGCItemUpdate, Cell) == 1, "item update cell offset");
+static_assert(offsetof(TPacketGCItemUpdate, count) == 4, "item update count offset");
+static_assert(offsetof(TPacketGCItemUpdate, alSockets) == 5, "item update sockets offset");
+static_assert(offsetof(TPacketGCItemUpdate, aAttr) == 17, "item update attributes offset");
+static_assert(sizeof(TPacketGCItemDelDeprecated) == 42, "deprecated item delete wire size");
+static_assert(offsetof(TPacketGCItemDelDeprecated, header) == 0, "item delete header offset");
+static_assert(offsetof(TPacketGCItemDelDeprecated, Cell) == 1, "item delete cell offset");
+static_assert(offsetof(TPacketGCItemDelDeprecated, vnum) == 4, "item delete vnum offset");
+static_assert(offsetof(TPacketGCItemDelDeprecated, count) == 8, "item delete count offset");
+static_assert(offsetof(TPacketGCItemDelDeprecated, alSockets) == 9, "item delete sockets offset");
+static_assert(offsetof(TPacketGCItemDelDeprecated, aAttr) == 21, "item delete attributes offset");
+static_assert(sizeof(TPacketGCItemDel) == 2, "safebox item delete wire size");
+static_assert(sizeof(ItemMovePacket) == 8, "cg item move wire size");
+static_assert(offsetof(TPacketCGItemMove, header) == 0, "cg item move header offset");
+static_assert(offsetof(TPacketCGItemMove, Cell) == 1, "cg item move source offset");
+static_assert(offsetof(TPacketCGItemMove, CellTo) == 4, "cg item move destination offset");
+static_assert(offsetof(TPacketCGItemMove, count) == 7, "cg item move count offset");
+
 
 constexpr size_t quest_info_packet_size(const uint8_t *data, size_t available)
 {
@@ -174,7 +228,7 @@ const m2::PacketRegistry &incoming_packet_registry()
         fixed(HEADER_GC_SKILL_GROUP, "skill_group", sizeof(TPacketGCChangeSkillGroup));
         fixed(HEADER_GC_SKILL_LEVEL, "skill_level", sizeof(TPacketGCSkillLevel));
         fixed(HEADER_GC_ITEM_SET, "item_set", sizeof(TPacketGCItemSet));
-        fixed(HEADER_GC_ITEM_DEL, "item_del", sizeof(TPacketGCItemDel));
+        fixed(HEADER_GC_ITEM_DEL, "item_del", sizeof(ItemDeletePacket));
         fixed(HEADER_GC_ITEM_USE, "item_use", sizeof(packet_item_use));
         fixed(HEADER_GC_ITEM_UPDATE, "item_update", sizeof(TPacketGCItemUpdate));
         fixed(HEADER_GC_ITEM_GROUND_ADD, "item_ground_add", sizeof(TPacketGCItemGroundAdd));
@@ -494,6 +548,38 @@ public:
              << ",\"crc_file_piece\":" << static_cast<unsigned>(crc_file_piece)
              << ",\"crc_ready\":true}";
         event("action", body.str());
+    }
+    void item_move_action(
+        const std::string &source_window,
+        uint32_t source_cell,
+        const std::string &destination_window,
+        uint32_t destination_cell,
+        uint32_t quantity
+    )
+    {
+        std::ostringstream body;
+        body << "{\"name\":\"item_move\",\"source\":{\"window\":"
+             << json_string(source_window) << ",\"cell\":" << source_cell
+             << "},\"destination\":{\"window\":" << json_string(destination_window)
+             << ",\"cell\":" << destination_cell
+             << "},\"quantity\":" << quantity << "}";
+        event("action", body.str());
+    }
+    void item_observation(
+        const char *name,
+        uint8_t window,
+        uint16_t cell,
+        uint32_t vnum,
+        uint8_t count
+    )
+    {
+        std::ostringstream body;
+        body << "{\"name\":" << json_string(name)
+             << ",\"window\":" << static_cast<unsigned>(window)
+             << ",\"cell\":" << cell
+             << ",\"vnum\":" << vnum
+             << ",\"count\":" << static_cast<unsigned>(count) << "}";
+        event("observation", body.str());
     }
 
 private:
@@ -854,12 +940,86 @@ struct ClientActor
     uint32_t mount_vnum = 0;
 };
 
+struct ClientItemAttribute
+{
+    uint8_t type = 0;
+    int16_t value = 0;
+};
+
+// One complete client-visible item record.  The r40250 GC item packets carry
+// no database identity: window/cell plus the visible signature below is all
+// the client ever learns, so nothing else may be invented here.
 struct ClientInventoryItem
 {
-    uint16_t slot = 0;
+    uint8_t window = 0;
+    uint16_t cell = 0;
     uint32_t vnum = 0;
     uint8_t count = 0;
+    std::array<int32_t, ITEM_SOCKET_MAX_NUM> sockets{};
+    std::array<ClientItemAttribute, ITEM_ATTRIBUTE_MAX_NUM> attributes{};
+    uint32_t flags = 0;
+    uint32_t anti_flags = 0;
+    bool highlight = false;
 };
+
+// The exact server lifecycle addresses one wear slot in two equivalent forms:
+// initial item sets use EQUIPMENT with a normalized wear cell (0..31), while
+// later updates can use INVENTORY with the absolute shared cell (90..121).
+// Canonicalize both onto the absolute INVENTORY namespace so they cannot
+// collide with ordinary inventory cells or become two records.
+uint8_t canonical_item_window(uint8_t window)
+{
+    return window == EQUIPMENT ? static_cast<uint8_t>(INVENTORY) : window;
+}
+
+uint16_t canonical_item_cell(uint8_t window, uint16_t cell)
+{
+    if (window == EQUIPMENT && cell < WEAR_MAX_NUM)
+        return static_cast<uint16_t>(INVENTORY_MAX_NUM + cell);
+    return cell;
+}
+
+uint32_t item_key(uint8_t window, uint16_t cell)
+{
+    return (static_cast<uint32_t>(canonical_item_window(window)) << 16) |
+        canonical_item_cell(window, cell);
+}
+
+uint32_t item_key(const ItemPosition &position)
+{
+    return item_key(position.window_type, position.cell);
+}
+
+struct ItemLocation
+{
+    std::string window;
+    uint16_t cell = 0;
+    bool equipped = false;
+};
+
+// Normalizes one wire position into its semantic location.  INVENTORY and
+// EQUIPMENT share one absolute cell namespace: cells 0..89 are inventory,
+// 90..121 are the 32 wear slots (reported normalized as equipment 0..31),
+// 122..151 are dragon-soul equip slots and 152..167 the belt inventory.
+// Dragon-soul and belt records keep their exact source coordinates; they are
+// not assigned ordinary equipment semantics in this tranche.
+ItemLocation semantic_item_location(uint8_t window, uint16_t cell)
+{
+    if (window == DRAGON_SOUL_INVENTORY)
+        return {"dragon_soul", cell, false};
+    if (window == INVENTORY || window == EQUIPMENT)
+    {
+        if (cell < INVENTORY_MAX_NUM)
+            return {"inventory", cell, false};
+        if (cell < INVENTORY_MAX_NUM + WEAR_MAX_NUM)
+            return {"equipment", static_cast<uint16_t>(cell - INVENTORY_MAX_NUM), true};
+        if (cell < DRAGON_SOUL_EQUIP_RESERVED_SLOT_END)
+            return {"dragon_soul_equip", cell, false};
+        if (cell < INVENTORY_AND_EQUIP_SLOT_MAX)
+            return {"belt", cell, false};
+    }
+    return {"unknown_window", cell, false};
+}
 
 struct ClientGroundItem
 {
@@ -892,7 +1052,7 @@ struct PlayerView
     std::array<int32_t, POINT_MAX_NUM> points{};
     bool points_received = false;
     std::map<uint32_t, ClientActor> actors;
-    std::map<uint16_t, ClientInventoryItem> inventory;
+    std::map<uint32_t, ClientInventoryItem> items;
     std::map<uint32_t, ClientGroundItem> ground_items;
 
     void clear()
@@ -1243,6 +1403,54 @@ public:
         native_trace().packet("outgoing", HEADER_CG_ITEM_USE, "item_use", sizeof(packet));
         return action_json("use_item");
     }
+    // Private native line protocol: one exact HEADER_CG_ITEM_MOVE through the
+    // normal encrypted client send path.  Semantic windows are converted to
+    // wire TItemPos here and nowhere else; equipment cells arrive normalized
+    // 0..31 and map onto the shared-namespace wear cells 90..121.
+    std::string move_item(
+        const std::string &source_window,
+        uint32_t source_cell,
+        const std::string &destination_window,
+        uint32_t destination_cell,
+        uint32_t quantity
+    )
+    {
+        trace_intent("move_item");
+        require_world();
+        const ItemPosition source = wire_item_position(source_window, source_cell);
+        const ItemPosition destination = wire_item_position(destination_window, destination_cell);
+        if (quantity < 1 || quantity > ITEM_MAX_COUNT)
+            throw ClientError("item move quantity must be between 1 and 200");
+        if (same_item_position(source, destination))
+            throw ClientError("item move source and destination are the same position");
+        {
+            std::lock_guard<std::mutex> lock(view_mutex_);
+            const auto existing = view_.items.find(item_key(source));
+            if (existing == view_.items.end() || existing->second.count == 0)
+                throw ClientError("item move source cell has no visible item");
+            if (quantity > existing->second.count)
+                throw ClientError("item move quantity exceeds the visible stack count");
+        }
+        ItemMovePacket packet{};
+        packet.header = HEADER_CG_ITEM_MOVE;
+        packet.Cell = source;
+        packet.CellTo = destination;
+        packet.count = static_cast<uint8_t>(quantity);
+        game_->send_encrypted(&packet, sizeof(packet));
+        native_trace().packet("outgoing", HEADER_CG_ITEM_MOVE, "item_move", sizeof(packet));
+        native_trace().item_move_action(
+            source_window,
+            source_cell,
+            destination_window,
+            destination_cell,
+            quantity
+        );
+        return std::string("{\"ok\":true,\"action\":{\"name\":\"move_item\","
+            "\"sent\":true,\"transport\":\"client-protocol-unverified\"},"
+            "\"packet_summary\":{\"name\":\"item_move\",\"header\":")
+            + std::to_string(static_cast<unsigned>(HEADER_CG_ITEM_MOVE))
+            + ",\"wire_bytes\":" + std::to_string(sizeof(ItemMovePacket)) + "}}";
+    }
 
     std::string revive()
     {
@@ -1274,6 +1482,58 @@ private:
     {
         if (!game_ || !in_world_ || !observation_valid_ || !draining_)
             throw ClientError("client packet session is unavailable");
+    }
+
+    // Semantic window/cell to exact wire TItemPos conversion.  Equipment
+    // cells 0..31 map onto the shared inventory/equipment namespace wear
+    // cells 90..121; dragon-soul uses its own window; belt keeps its exact
+    // absolute cells 152..167.
+    static ItemPosition wire_item_position(const std::string &window, uint32_t cell)
+    {
+        if (window == "inventory")
+        {
+            if (cell < INVENTORY_MAX_NUM)
+                return ItemPosition(INVENTORY, static_cast<uint16_t>(cell));
+        }
+        else if (window == "equipment")
+        {
+            if (cell < WEAR_MAX_NUM)
+                return ItemPosition(
+                    INVENTORY,
+                    static_cast<uint16_t>(INVENTORY_MAX_NUM + cell)
+                );
+        }
+        else if (window == "dragon_soul")
+        {
+            if (cell < static_cast<uint32_t>(DRAGON_SOUL_INVENTORY_MAX_NUM))
+                return ItemPosition(DRAGON_SOUL_INVENTORY, static_cast<uint16_t>(cell));
+        }
+        else if (window == "belt")
+        {
+            if (
+                cell >= static_cast<uint32_t>(BELT_INVENTORY_SLOT_START) &&
+                cell < static_cast<uint32_t>(INVENTORY_AND_EQUIP_SLOT_MAX)
+            )
+                return ItemPosition(INVENTORY, static_cast<uint16_t>(cell));
+        }
+        else
+            throw ClientError("unknown item window " + window);
+        throw ClientError("item cell " + std::to_string(cell) +
+            " is outside window " + window);
+    }
+
+    // Mirrors TItemPos::IsSamePosition: the shared inventory/equipment
+    // namespace makes an inventory and an equipment coordinate identical when
+    // their absolute cells match.
+    static bool same_item_position(const ItemPosition &left, const ItemPosition &right)
+    {
+        if (left.window_type == right.window_type && left.cell == right.cell)
+            return true;
+        const bool left_shared =
+            left.window_type == INVENTORY || left.window_type == EQUIPMENT;
+        const bool right_shared =
+            right.window_type == INVENTORY || right.window_type == EQUIPMENT;
+        return left_shared && right_shared && left.cell == right.cell;
     }
 
     uint32_t client_time() const
@@ -1327,7 +1587,7 @@ private:
             if (packet.phase == PHASE_CLOSE)
             {
                 view_.actors.clear();
-                view_.inventory.clear();
+                view_.items.clear();
                 view_.ground_items.clear();
             }
             return;
@@ -1612,20 +1872,34 @@ private:
         {
             TPacketGCItemSet packet{};
             std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
-            if (
-                packet.Cell.window_type == INVENTORY &&
-                packet.Cell.cell < INVENTORY_SLOT_COUNT
-            )
+            if (packet.count > ITEM_MAX_COUNT)
+                return;
+            ClientInventoryItem record;
+            record.window = canonical_item_window(packet.Cell.window_type);
+            record.cell = canonical_item_cell(packet.Cell.window_type, packet.Cell.cell);
+            record.vnum = packet.vnum;
+            record.count = packet.count;
+            record.flags = packet.flags;
+            record.anti_flags = packet.anti_flags;
+            record.highlight = packet.highlight;
+            for (size_t index = 0; index < record.sockets.size(); ++index)
+                record.sockets[index] = static_cast<int32_t>(packet.alSockets[index]);
+            for (size_t index = 0; index < record.attributes.size(); ++index)
             {
-                if (packet.count == 0)
-                    view_.inventory.erase(packet.Cell.cell);
-                else
-                    view_.inventory[packet.Cell.cell] = {
-                        packet.Cell.cell,
-                        packet.vnum,
-                        packet.count,
-                    };
+                record.attributes[index].type = packet.aAttr[index].bType;
+                record.attributes[index].value = packet.aAttr[index].sValue;
             }
+            if (record.count == 0)
+                view_.items.erase(item_key(packet.Cell));
+            else
+                view_.items[item_key(packet.Cell)] = std::move(record);
+            native_trace().item_observation(
+                "item_set",
+                packet.Cell.window_type,
+                packet.Cell.cell,
+                packet.vnum,
+                packet.count
+            );
             return;
         }
 
@@ -1633,28 +1907,50 @@ private:
         {
             TPacketGCItemUpdate packet{};
             std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
-            if (
-                packet.Cell.window_type == INVENTORY &&
-                packet.Cell.cell < INVENTORY_SLOT_COUNT
-            )
+            if (packet.count > ITEM_MAX_COUNT)
+                return;
+            const auto existing = view_.items.find(item_key(packet.Cell));
+            if (existing == view_.items.end())
+                return;
+            native_trace().item_observation(
+                "item_update",
+                packet.Cell.window_type,
+                packet.Cell.cell,
+                existing->second.vnum,
+                packet.count
+            );
+            if (packet.count == 0)
             {
-                if (packet.count == 0)
-                    view_.inventory.erase(packet.Cell.cell);
-                else
-                {
-                    ClientInventoryItem &item = view_.inventory[packet.Cell.cell];
-                    item.slot = packet.Cell.cell;
-                    item.count = packet.count;
-                }
+                view_.items.erase(existing);
+                return;
+            }
+            ClientInventoryItem &item = existing->second;
+            item.count = packet.count;
+            for (size_t index = 0; index < item.sockets.size(); ++index)
+                item.sockets[index] = static_cast<int32_t>(packet.alSockets[index]);
+            for (size_t index = 0; index < item.attributes.size(); ++index)
+            {
+                item.attributes[index].type = packet.aAttr[index].bType;
+                item.attributes[index].value = packet.aAttr[index].sValue;
             }
             return;
         }
 
-        if (header == HEADER_GC_ITEM_DEL && fixed_frame(frame, sizeof(TPacketGCItemDel)))
+        // The r40250 server emits HEADER_GC_ITEM_DEL as the deprecated
+        // TPacketGCItemDelDeprecated shape (char_item.cpp); the registry above
+        // frames exactly that size so parsing cannot desynchronize.
+        if (header == HEADER_GC_ITEM_DEL && fixed_frame(frame, sizeof(ItemDeletePacket)))
         {
-            TPacketGCItemDel packet{};
+            ItemDeletePacket packet{};
             std::memcpy(&packet, frame.bytes.data(), sizeof(packet));
-            view_.inventory.erase(packet.pos);
+            native_trace().item_observation(
+                "item_delete",
+                packet.Cell.window_type,
+                packet.Cell.cell,
+                packet.vnum,
+                packet.count
+            );
+            view_.items.erase(item_key(packet.Cell));
             return;
         }
 
@@ -1803,18 +2099,65 @@ private:
 
         out << ",\"inventory\":[";
         first = true;
-        for (const auto &entry : view_.inventory)
+        for (const auto &entry : view_.items)
         {
             const ClientInventoryItem &item = entry.second;
+            const ItemLocation location = semantic_item_location(item.window, item.cell);
+            if (location.window == "equipment")
+                continue;
             if (!first)
                 out << ',';
             first = false;
-            out << "{\"slot\":" << item.slot
-                << ",\"vnum\":" << item.vnum
-                << ",\"count\":" << static_cast<unsigned>(item.count) << '}';
+            emit_item_record(out, item, location);
+        }
+        out << "],\"equipment\":[";
+        first = true;
+        for (const auto &entry : view_.items)
+        {
+            const ClientInventoryItem &item = entry.second;
+            const ItemLocation location = semantic_item_location(item.window, item.cell);
+            if (location.window != "equipment")
+                continue;
+            if (!first)
+                out << ',';
+            first = false;
+            emit_item_record(out, item, location);
         }
         out << "]}";
         return out.str();
+    }
+
+    static void emit_item_record(
+        std::ostringstream &out,
+        const ClientInventoryItem &item,
+        const ItemLocation &location
+    )
+    {
+        out << "{\"window\":" << json_string(location.window)
+            << ",\"cell\":" << location.cell
+            << ",\"vnum\":" << item.vnum
+            << ",\"count\":" << static_cast<unsigned>(item.count)
+            << ",\"sockets\":[";
+        for (size_t index = 0; index < item.sockets.size(); ++index)
+        {
+            if (index)
+                out << ',';
+            out << item.sockets[index];
+        }
+        out << "],\"attributes\":[";
+        for (size_t index = 0; index < item.attributes.size(); ++index)
+        {
+            if (index)
+                out << ',';
+            out << "{\"type\":" << static_cast<unsigned>(item.attributes[index].type)
+                << ",\"value\":" << item.attributes[index].value << '}';
+        }
+        out << "],\"flags\":{\"item\":" << item.flags
+            << ",\"anti\":" << item.anti_flags
+            << ",\"highlight\":" << (item.highlight ? "true" : "false") << '}'
+            << ",\"equipped\":" << (location.equipped ? "true" : "false")
+            << ",\"provenance\":\"client_packets\""
+            << '}';
     }
 
     uint8_t rotation_to(int32_t x, int32_t y) const
@@ -2264,6 +2607,21 @@ int main()
                 if (fields.size() != 2)
                     throw ClientError("use_item requires an inventory slot");
                 std::cout << client.use_item(parse_uint32(fields[1], "inventory slot")) << std::endl;
+            }
+            else if (fields[0] == "move_item")
+            {
+                if (fields.size() != 6)
+                    throw ClientError(
+                        "move_item requires source window/cell, destination "
+                        "window/cell and quantity"
+                    );
+                std::cout << client.move_item(
+                    fields[1],
+                    parse_uint32(fields[2], "source cell"),
+                    fields[3],
+                    parse_uint32(fields[4], "destination cell"),
+                    parse_uint32(fields[5], "quantity")
+                ) << std::endl;
             }
             else if (fields[0] == "revive")
             {

@@ -251,19 +251,16 @@ key into `m2panel.conf` from `M2_GAME_HOST`, which `docker-compose.yml` sets to
 `game`; the panel reads that key. No override file is needed for the status
 badge any more.
 
-Two of the four settings in that old override are **still not carried by the
-stack**, and both are 40250-specific:
+Both 40250-specific settings from that old override are carried by the stack
+today, and they now carry the exact r40250 numbers:
 
-| | override had | stack today | consequence |
+| | override had | stack today | why |
 |---|---|---|---|
-| `inventory_slots` | 180 | `M2_INVENTORY_SLOTS` defaults to **45** | 40250 has 4 inventory pages, not 1. The panel thinks a full first page means a full inventory and refuses to give items. Set `M2_INVENTORY_SLOTS=180` in `.env`. |
-| `max_item_count` | 255 | not passed at all; the panel falls back to **65535** | `player.item.count` is `TINYINT UNSIGNED`. Outside strict mode MySQL does not complain about a too-large number, it quietly stores the largest that fits — so "give 1000 potions" silently produces 255. |
+| `inventory_slots` | 180 | `M2_INVENTORY_SLOTS` defaults to **90** | r40250 gives two inventory pages of 45 (`INVENTORY_MAX_NUM=90`), not four. Below 90 the panel thinks a full first page means a full inventory and refuses to give items; past 90 it would treat the shared equipment cells (wire cells 90–121) as inventory. |
+| `max_item_count` | 255 | `M2_MAX_ITEM_COUNT` defaults to **200** | The gameplay stack cap is `ITEM_MAX_COUNT=200`. `player.item.count` is `TINYINT UNSIGNED` and would store up to 255, but the column is wider than the gameplay limit, not the limit itself — outside strict mode MySQL quietly truncates an oversized request instead of refusing it. |
 
-The first is a one-line `.env` change. The second has no `.env` variable at all:
-the panel reads `M2PANEL_MAX_ITEM_COUNT` from its own environment, and
-`docker-compose.yml` does not pass it, so today it takes a
-`docker-compose.override.yml`. Both would be better as defaults in the stack,
-since it only ever builds r40250.
+Both are ordinary `.env` variables that `docker-compose.yml` passes to the
+panel; no override file is needed any more.
 
 ## Closed since, and what is still open
 

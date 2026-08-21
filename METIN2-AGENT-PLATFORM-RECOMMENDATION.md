@@ -664,6 +664,12 @@ movement
 → refine
 → quests
 
+Status as of 2026-08: movement, targeting/combat, pickup, and a bounded
+inventory/equipment foundation (packet-derived observation with stable
+handles, typed deltas, bounded waits, and one generation-safe
+move/equip/unequip/split/merge action) are implemented; NPC interaction and
+every domain after it in this list is not.
+
 Each domain must pass differential tests before being considered complete.
 
 Step 7: Run mixed populations

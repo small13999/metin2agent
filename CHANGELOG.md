@@ -55,6 +55,12 @@ every version here.
   structured observer feedback before the next scenario. Observer-reported
   collision bypass and visible-revival failure remain failed evidence even when
   packet-derived actions complete.
+- Panel stack defaults now match the exact r40250 tree: `M2_INVENTORY_SLOTS`
+  defaults to 90 — `INVENTORY_MAX_NUM` is two 45-slot pages, with wear
+  positions in the shared namespace at wire cells 90–121 — and
+  `M2_MAX_ITEM_COUNT` to 200 (`ITEM_MAX_COUNT`). The `player.item.count`
+  column is wider (`TINYINT UNSIGNED`, up to 255), but column width is not the
+  gameplay limit.
 
 ### Added
 
@@ -69,6 +75,18 @@ every version here.
   classifies each pack as no-drop, picked, or uncollected. `--trace-bundle`
   exports run-scoped redacted lanes and detects an exhausted server trace
   instead of comparing against stale history.
+- **A bounded inventory/equipment foundation.** The Observatory publishes
+  packet-derived canonical snapshots with stable item handles, `metin_changes`
+  returns typed deltas over structured cursors, `metin_wait_for` polls
+  whitelisted conditions under bounded timeouts, and one generation-safe
+  `metin_item_action` moves, equips, unequips, splits, or merges items. The
+  host-side Development Lab stays out of the public MCP and owns disposable
+  fixtures, verifier-only snapshots, and sealed trace sessions whose raw lanes
+  remain ignored — only redacted summaries are promoted into evidence.
+  All eleven inventory scenarios are implemented and unit-tested. Current live
+  dispatch passed ten, while identical-item ambiguity remains unexercised live.
+  A bounded graphical checkpoint passed sword equip, unequip, and re-equip
+  presentation; exact-reference comparison has not run.
 
 ### Fixed
 
@@ -693,7 +711,7 @@ on a Windows PC, for one person — installed with a single command.
   zero.
 - "Give 1000 potions" silently gave 255.
 - Items were refused to characters that had room for them: the panel searched
-  one inventory page of 45 where r40250 gives four.
+  one inventory page of 45 where r40250 has two.
 - The dashboard reported "the database cannot be reached" for a character who
   had never played.
 - The game archive was downloaded twice, once for the server and once for the

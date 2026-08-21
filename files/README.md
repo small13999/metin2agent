@@ -127,14 +127,17 @@ wrong is quiet rather than loud.
 * **`inventory_slots`** — how many inventory slots a character has. Default 45,
   which is one page. The panel only looks for a free slot inside that range, so
   on server files with more pages it says "inventory is full" while the
-  character has plenty of room. The `[40250]` reference files have **180**
-  (4 pages).
-* **`max_item_count`** — the biggest stack the game can store, i.e. how wide
-  `player.item.count` is. Default 65,535 (`SMALLINT UNSIGNED`). The `[40250]`
-  reference files declare that column `TINYINT UNSIGNED`, so the real limit
-  there is **255** — and MySQL outside strict mode does not complain about a
-  bigger number, it silently keeps 255 of the 1000 potions you asked for. Set it
-  to 255 on those files and the panel refuses the amount up front instead.
+  character has plenty of room. The `[40250]` reference files have **90**
+  (`INVENTORY_MAX_NUM`: two pages of 45) — set it to 90 there. Going higher is
+  wrong in the other direction: cells 90–121 are the shared equipment
+  namespace, not more inventory.
+* **`max_item_count`** — the biggest stack the panel may write. Default 65,535
+  (`SMALLINT UNSIGNED`). On the `[40250]` reference files the game itself caps
+  stacks at **200** (`ITEM_MAX_COUNT`); the `player.item.count` column is
+  `TINYINT UNSIGNED` and could store up to 255, but the column is wider than
+  the gameplay limit, not the limit itself. Set it to 200 there: the panel
+  then refuses a bigger amount up front instead of MySQL silently keeping
+  fewer potions than you asked for.
 
 Check your own files with:
 

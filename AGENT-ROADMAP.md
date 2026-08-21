@@ -95,8 +95,26 @@ repeated; exact reference-client comparison was not run.
 Important qualifications: local terrain navigation derives from a private
 generated artifact built from the exact owned client pack and fails closed when
 that artifact is missing or invalid. Static object collision, terrain height,
-inter-map routing, richer loot policy, item prioritization, and full inventory
-management remain open.
+inter-map routing, richer loot policy, and item prioritization remain open.
+
+The Inventory and Equipment Foundation tranche has landed its bounded public
+surface: `metin_state` domain filters, `metin_changes` typed deltas over
+structured cursors, `metin_wait_for` bounded conditions, and one
+generation-safe `metin_item_action` covering move, equip, unequip, split, and
+merge. Item handles carry window, cell, generation, session generation, and a
+visible signature, so stale handles fail before any packet is sent. The
+r40250 facts are exact: `INVENTORY_MAX_NUM=90` (two 45-slot pages), wear
+positions stored as shared-namespace wire cells 90..121, and a stack maximum
+of 200. All eleven inventory scenarios are implemented and unit-tested.
+Current live server dispatch passed ten; only the deliberately
+indistinguishable-item ambiguity case remains `not_exercised` live. A bounded
+graphical checkpoint passed sword equip, unequip, and re-equip presentation;
+exact reference-client comparison has not run. The host-side Development Lab
+owns disposable fixtures, verifier-only database snapshots, and sealed trace
+sessions — stop, reset or rotate each lane, verify readiness, then start —
+while raw JSONL lanes stay ignored and only redacted summaries enter evidence
+bundles. A failed mechanical check preserves redacted evidence, is classified
+at the correct layer, remediated, and rerun.
 
 ## Missing product capabilities
 
@@ -185,14 +203,17 @@ cross-checked.
 
 ### 4. Inventory and equipment management
 
-Current observation and item use are insufficient for normal progression:
+A bounded foundation now exists: the Observatory publishes complete
+client-visible item records (vnum, count, sockets, attributes, flags) with
+stable handles, typed deltas, bounded waits, and one generation-safe
+`metin_item_action` for move, equip, unequip, split, and merge. Normal
+progression still needs:
 
-- move, split, stack, drop, destroy, equip, unequip, and swap items;
-- expose sockets, attributes, flags, wear slots, limits, timers, and bound state;
-- select legal consumables and equipment by policy;
-- handle full inventory before looting, buying, quest rewards, or refining;
-- compare equipment using static knowledge plus current build goals; and
-- manage yang and resource budgets without privileged inventory mutation.
+- drop, destroy, swap, and shop/NPC item flows beyond the five operations;
+- policy-level selection of legal consumables and equipment;
+- handling a full inventory before looting, buying, quest rewards, or refining;
+- comparing equipment using static knowledge plus current build goals; and
+- managing yang and resource budgets without privileged inventory mutation.
 
 ### 5. NPCs and player-facing menus
 
@@ -314,8 +335,9 @@ A feature-complete API is not playable if sessions and observations drift:
 These are capability boundaries for architecture review, not a committed delivery
 order:
 
-1. **Core adventuring:** navigation, inventory/equipment, potions, production
-   looting, Metin stones, and a polished bounded AutoHunt contract.
+1. **Core adventuring:** navigation, deeper inventory/equipment policy on the
+   landed item-action foundation, potions, production looting, Metin stones,
+   and a polished bounded AutoHunt contract.
 2. **Character builds:** active/passive/toggle skills plus the static knowledge
    service required to choose and explain policies.
 3. **World progression:** NPC dialogs, shops, refining/item modification, quests,
@@ -329,9 +351,12 @@ Each milestone should define live graphical-client evidence, packet-derived
 completion evidence, cancellation behavior, failure taxonomy, and a bounded
 multi-agent scenario before implementation starts.
 
-The next tranche is **Inventory and Equipment Foundation**. Graphical checks in
-that tranche must run one bounded scenario at a time, with structured observer
-feedback recorded before the next scenario starts.
+The **Inventory and Equipment Foundation** tranche has landed its bounded
+public surface. Ten current live-dispatch scenarios and the bounded sword
+equip/unequip graphical checkpoint passed; identical-item ambiguity remains
+unexercised live, and exact-reference comparison remains an unrun gate.
+Graphical checks in any tranche must run one bounded scenario at a time, with
+structured observer feedback recorded before the next scenario starts.
 
 ## Questions for architecture review
 

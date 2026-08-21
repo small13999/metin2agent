@@ -173,5 +173,89 @@ class CapabilityLedgerTests(unittest.TestCase):
         errors = validate_capabilities.validate(ledger)
         self.assertTrue(any("not_exercised but has a current pass or failure" in error for error in errors))
 
+
+class ScenarioIdContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.path = Path(__file__).with_name("capabilities.json")
+        cls.ledger = json.loads(cls.path.read_text(encoding="utf-8"))
+
+    def test_required_scenario_ids_are_pinned(self):
+        self.assertEqual(
+            validate_capabilities.REQUIRED_SCENARIOS,
+            {
+                "unarmed_normal_melee",
+                "warrior_one_hand_sword_combo",
+                "mounted_warrior_one_hand_melee",
+                "multi_victim_resolution",
+                "push_synchronization",
+                "foot_autohunt",
+                "mounted_autohunt",
+                "pickup",
+                "revival",
+                "session_soak",
+                "collision_safe_movement",
+                "autohunt_looting",
+                "inventory_snapshot_completeness",
+                "inventory_move",
+                "inventory_equip",
+                "inventory_unequip",
+                "inventory_split_stack",
+                "inventory_merge_stack",
+                "inventory_reject_incompatible_merge",
+                "inventory_full",
+                "inventory_stale_handle",
+                "inventory_identical_ambiguity",
+                "inventory_session_persistence",
+            },
+        )
+
+    def test_retired_broad_scenario_ids_are_pinned(self):
+        self.assertEqual(
+            validate_capabilities.RETIRED_BROAD_SCENARIOS,
+            {
+                "unmounted_normal_melee",
+                "mounted_normal_melee",
+                "autohunt",
+                "inventory_equipment",
+            },
+        )
+
+    def test_every_required_scenario_has_a_matching_ledger_entry(self):
+        for name in validate_capabilities.REQUIRED_SCENARIOS:
+            self.assertIn(name, self.ledger["domains"])
+            self.assertEqual(self.ledger["domains"][name]["scenario_id"], name)
+
+    def test_retired_scenarios_are_rejected_when_reintroduced(self):
+        ledger = copy.deepcopy(self.ledger)
+        self.assertEqual(validate_capabilities.validate(ledger), [])
+        ledger["domains"]["autohunt"] = self._minimal_domain("autohunt")
+        errors = validate_capabilities.validate(ledger)
+        self.assertTrue(any("retired broad scenarios remain" in error for error in errors))
+
+    @staticmethod
+    def _minimal_domain(scenario_id):
+        return {
+            "scenario_id": scenario_id,
+            "implementation": {"status": "implemented"},
+            "unit_tests": {"status": "passed"},
+            "live_server_dispatch": {"status": "not_run"},
+            "graphical_observer": {"status": "not_run"},
+            "exact_reference_client_comparison": {"status": "not_run"},
+            "strict_benchmark": {"eligible": False, "blockers": ["not attempted"]},
+            "evidence": [
+                {
+                    "path": "agent-harness/evidence.py",
+                    "tracked": True,
+                    "source_commit": "a" * 40,
+                    "date": "2026-08-21",
+                    "type": "implementation",
+                    "dimensions": ["implementation"],
+                    "scope": "current",
+                    "outcome": "passed",
+                }
+            ],
+        }
+
 if __name__ == "__main__":
     unittest.main()
