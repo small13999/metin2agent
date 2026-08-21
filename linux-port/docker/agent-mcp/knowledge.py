@@ -1,0 +1,691 @@
+"""Immutable bounded runtime for the normalized static-knowledge artifact.
+
+Loads the private JSON knowledge artifact (``schema_version`` 1) generated
+from operator-owned exact r40250 source inputs and exposes the agreed
+read-only player-facing API: exact item lookup by vnum, bounded item search
+by normalized semantic class, exact point lookup, exact affect lookup, and
+artifact metadata.  The store fails closed: missing artifacts, unsupported
+schema versions, malformed or duplicate records, digest mismatches, and
+build-fingerprint mismatches raise typed errors instead of guessing a
+fallback.  Every accessor returns defensive deep copies; internal state is
+never shared with callers and no unbounded dump endpoint exists.
+
+Expected artifact shape (frozen with the generator stream):
+
+    {
+      "schema_version": 1,
+      "artifact": {"kind", "generator_version", "created_at", "digest"},
+      "provenance": {"source_category", "locale", "abi",
+                     "input_manifest": [{"path", "size", "sha256"}, ...],
+                     "features": {name: true|false|int|str, ...},
+                     "fingerprints": {"build_fingerprint": "<hex64>", ...}},
+      "items": {"<decimal vnum>": {normalized item facts, ...}, ...},
+      "points": [{"symbol", "value", ...}, ...],
+      "affect_types": [{"symbol", "value", ...}, ...],
+      "affect_bits": [{"symbol", "value", ...}, ...],
+      "extensions": {"mobs": {...}, ...}          # schema-only sections
+    }
+
+Digest recipe (must stay identical to the generator):
+
+    blob = ""
+    for entry in sorted(provenance.input_manifest, key=path):
+        blob += f"{entry.path}\\0{entry.size}\\0{entry.sha256}\\n"
+    for name in sorted(provenance.features):
+        blob += f"{name}={rendered_scalar}\\n"
+    artifact.digest = sha256(blob.encode("utf-8")).hexdigest()
+
+Boolean scalars render as ``true``/``false``, integers as ``str(int)``;
+strings render verbatim and must not contain newlines or NUL.  Input paths
+are relative logical identifiers, never host paths.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import os
+import re
+from typing import Any, Mapping
+
+SCHEMA_VERSION = 1
+SUPPORTED_SCHEMA_VERSIONS = (SCHEMA_VERSION,)
+ARTIFACT_KIND = "metin2_static_knowledge"
+
+DEFAULT_SEARCH_LIMIT = 20
+MAX_SEARCH_LIMIT = 100
+MAX_QUERY_LENGTH = 128
+MAX_USAGE_CLASS_LENGTH = 64
+MAX_SYMBOL_LENGTH = 64
+MAX_INPUT_PATH_LENGTH = 512
+MAX_INPUT_ENTRIES = 4096
+MAX_ITEMS = 65536
+MAX_NUMERIC_DOMAIN_RECORDS = 4096
+MAX_EXTENSION_SECTIONS = 32
+MAX_RECORD_KEYS = 128
+MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
+
+# Exact-source bounds (common/length.h, game/src/packet.h): item vnums and
+# affect type/bit values travel as DWORD wire values; POINT_MAX_NUM=255
+# bounds point identifiers exclusively.
+MAX_ITEM_VNUM = 0xFFFFFFFF
+MAX_POINT_ID = 254
+MAX_AFFECT_VALUE = 0xFFFFFFFF
+
+# Point identifiers the player plane maps to hp_recovery/sp_recovery
+# (POINT_HP_RECOVERY / POINT_SP_RECOVERY in EPointTypes).
+HP_RECOVERY_POINT_ID = 35
+SP_RECOVERY_POINT_ID = 36
+
+# Ordered item-record string fields scanned by search_items queries.
+NAME_FIELDS = ("locale_name", "source_name", "name")
+
+_TOP_LEVEL_SECTIONS = frozenset(
+    {
+        "schema_version",
+        "artifact",
+        "provenance",
+        "items",
+        "points",
+        "affect_types",
+        "affect_bits",
+        "extensions",
+    }
+)
+_ARTIFACT_FIELDS = frozenset({"kind", "generator_version", "created_at", "digest"})
+_PROVENANCE_SUMMARY_FIELDS = ("source_category", "locale", "abi")
+_HEX64 = re.compile(r"\A[0-9a-fA-F]{64}\Z")
+_SYMBOL = re.compile(r"\A[A-Za-z0-9_]{1,64}\Z")
+
+# Single forbidden-field convention shared with the Observatory boundary.
+FORBIDDEN_KEYS = frozenset(
+    {
+        "verifier",
+        "verifier_only",
+        "verifier_state",
+        "verifier_snapshot",
+        "verifier_telemetry",
+        "admin",
+        "administrative",
+        "administrative_setup",
+        "gm",
+        "gm_command",
+        "gm_level",
+        "sql",
+        "query",
+        "raw_packet",
+        "raw_packets",
+        "packet_bytes",
+        "packet_payload",
+        "cipher",
+        "cipher_material",
+        "secret",
+        "secrets",
+        "password",
+        "token",
+        "db_id",
+        "database_id",
+        "db_key",
+        "item_id",
+        "owner_id",
+        "hidden_flag",
+        "server_flag",
+    }
+)
+
+
+class KnowledgeError(RuntimeError):
+    """Structured knowledge failure with a stable machine-readable code."""
+
+    def __init__(self, code: str, message: str | None = None, **details: Any) -> None:
+        self.code = code
+        self.details = dict(details)
+        super().__init__(message or code)
+
+
+class KnowledgeUnavailableError(KnowledgeError):
+    """Missing artifact or missing knowledge record; never a guessed fallback."""
+
+
+class KnowledgeSchemaError(KnowledgeError):
+    """Unsupported schema version or structurally malformed artifact."""
+
+
+class KnowledgeIntegrityError(KnowledgeError):
+    """Duplicate keys, digest/fingerprint mismatch, or leaked restricted field."""
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _reject_forbidden(value: Any, depth: int = 0) -> None:
+    """Fail closed on verifier/admin/secret/database-identity fields."""
+    if depth > 8:
+        return
+    if isinstance(value, Mapping):
+        for key in value.keys():
+            if isinstance(key, str) and key.lower() in FORBIDDEN_KEYS:
+                raise KnowledgeIntegrityError(
+                    "forbidden_field_rejected",
+                    f"restricted field {key!r} may not appear in a knowledge artifact",
+                    field=key,
+                )
+            _reject_forbidden(value[key], depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _reject_forbidden(item, depth + 1)
+
+
+def _require_mapping(value: Any, where: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise KnowledgeSchemaError("malformed_record", f"{where} must be a JSON object", record=where)
+    return value
+
+
+def _require_text(value: Any, where: str, maximum: int) -> str:
+    if not isinstance(value, str) or not 1 <= len(value) <= maximum:
+        raise KnowledgeSchemaError("malformed_record", f"{where} must be a string of length 1..{maximum}", record=where)
+    return value
+
+
+def _require_hex64(value: Any, where: str) -> str:
+    if not isinstance(value, str) or not _HEX64.match(value):
+        raise KnowledgeSchemaError("malformed_record", f"{where} must be a hex SHA-256 digest", record=where)
+    return value.lower()
+
+
+def _feature_scalar(value: Any) -> str:
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    return str(value)
+
+
+def _logical_input_path(value: str) -> str:
+    """Validate a relative logical identifier, refusing host-path shapes."""
+    if "\\" in value or ":" in value or any(part in ("", ".", "..") for part in value.split("/")):
+        raise KnowledgeIntegrityError(
+            "invalid_input_path",
+            "input manifest paths must be relative logical identifiers",
+            path=value,
+        )
+    return value
+
+
+def _object_pairs_no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """JSON object_pairs_hook rejecting duplicate keys at parse time."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise KnowledgeIntegrityError("duplicate_key", f"duplicate JSON object key {key!r}", key=key)
+        result[key] = value
+    return result
+
+
+class KnowledgeStore:
+    """Immutable, bounded, read-only view over one verified knowledge artifact."""
+
+    def __init__(self, document: Mapping[str, Any], *, source: str | None = None) -> None:
+        if not isinstance(document, Mapping):
+            raise KnowledgeSchemaError("malformed_artifact", "artifact document must be a JSON object")
+        _reject_forbidden(document)
+        unknown = sorted(str(key) for key in document.keys() if key not in _TOP_LEVEL_SECTIONS)
+        if unknown:
+            raise KnowledgeSchemaError("malformed_artifact", "unknown top-level sections", sections=unknown)
+        # Snapshot once: later mutation of the caller's document cannot
+        # change verified store state.
+        document = copy.deepcopy(dict(document))
+        self._source = str(source) if source is not None else None
+        self._schema_version = self._require_schema_version(document)
+        self._artifact = self._validate_artifact(_section(document, "artifact"))
+        summary, manifest, features, fingerprints = self._validate_provenance(_section(document, "provenance"))
+        self._provenance_summary = summary
+        self._input_manifest = manifest
+        self._features = features
+        self._fingerprints = fingerprints
+        self._verify_digest(self._artifact["digest"])
+        self._items = self._validate_items(_section(document, "items"))
+        self._points_by_value, self._points_by_symbol = self._validate_numeric_domain(
+            _section(document, "points"), "points", MAX_POINT_ID
+        )
+        self._affect_types_by_value, self._affect_types_by_symbol = self._validate_numeric_domain(
+            _section(document, "affect_types"), "affect_types", MAX_AFFECT_VALUE
+        )
+        self._affect_bits_by_value, self._affect_bits_by_symbol = self._validate_numeric_domain(
+            _section(document, "affect_bits"), "affect_bits", MAX_AFFECT_VALUE
+        )
+        self._extension_names = self._validate_extensions(document)
+
+    # -- loading ---------------------------------------------------------
+
+    @classmethod
+    def load(cls, path: str | os.PathLike[str], expected_fingerprint: str | None = None) -> "KnowledgeStore":
+        filepath = os.fspath(path)
+        try:
+            with open(filepath, "rb") as handle:
+                payload = handle.read(MAX_ARTIFACT_BYTES + 1)
+        except FileNotFoundError:
+            raise KnowledgeUnavailableError(
+                "artifact_unavailable", "knowledge artifact not found", path=str(filepath)
+            ) from None
+        except OSError as error:
+            raise KnowledgeUnavailableError(
+                "artifact_unreadable", str(error), path=str(filepath)
+            ) from None
+        if len(payload) > MAX_ARTIFACT_BYTES:
+            raise KnowledgeSchemaError(
+                "artifact_too_large", "knowledge artifact exceeds the bounded size limit", limit=MAX_ARTIFACT_BYTES
+            )
+        try:
+            document = json.loads(payload.decode("utf-8"), object_pairs_hook=_object_pairs_no_duplicates)
+        except UnicodeDecodeError:
+            raise KnowledgeSchemaError("malformed_json", "knowledge artifact is not valid UTF-8") from None
+        except json.JSONDecodeError as error:
+            raise KnowledgeSchemaError("malformed_json", str(error)) from None
+        store = cls(document, source=filepath)
+        if expected_fingerprint is not None:
+            store.check_fingerprint(expected_fingerprint)
+        return store
+
+    def check_fingerprint(self, expected_fingerprint: str) -> None:
+        """Compare the declared build fingerprint against the runtime expectation."""
+        if not isinstance(expected_fingerprint, str) or not 1 <= len(expected_fingerprint) <= 128:
+            raise KnowledgeError("invalid_argument", "expected_fingerprint must be a non-empty string")
+        declared = self._fingerprints.get("build_fingerprint")
+        if declared is None:
+            raise KnowledgeIntegrityError(
+                "fingerprint_unavailable", "artifact declares no comparable build fingerprint"
+            )
+        if declared.lower() != expected_fingerprint.lower():
+            raise KnowledgeIntegrityError(
+                "fingerprint_mismatch",
+                "artifact build fingerprint does not match the configured runtime fingerprint",
+                expected=expected_fingerprint.lower(),
+                declared=declared.lower(),
+            )
+
+    # -- public read-only API ---------------------------------------------
+
+    def metadata(self) -> dict[str, Any]:
+        """Bounded artifact/provenance summary; never raw records."""
+        return copy.deepcopy(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "source": self._source,
+                "artifact": dict(self._artifact),
+                "provenance": dict(self._provenance_summary),
+                "counts": {
+                    "items": len(self._items),
+                    "points": len(self._points_by_value),
+                    "affect_types": len(self._affect_types_by_value),
+                    "affect_bits": len(self._affect_bits_by_value),
+                },
+                "extensions": list(self._extension_names),
+            }
+        )
+
+    def item(self, vnum: int) -> dict[str, Any]:
+        """Exact normalized item lookup by vnum."""
+        if not _is_int(vnum) or not 0 <= vnum <= MAX_ITEM_VNUM:
+            raise KnowledgeError(
+                "invalid_argument", "vnum must be an integer in [0, 4294967295]", vnum=vnum
+            )
+        record = self._items.get(vnum)
+        if record is None:
+            raise KnowledgeUnavailableError("unknown_item", "no item fact for vnum", vnum=vnum)
+        return copy.deepcopy(record)
+
+    def search_items(
+        self,
+        usage_class: str | None = None,
+        query: str | None = None,
+        limit: int = DEFAULT_SEARCH_LIMIT,
+    ) -> list[dict[str, Any]]:
+        """Bounded deterministic search by semantic class and/or name substring."""
+        if not _is_int(limit) or not 1 <= limit <= MAX_SEARCH_LIMIT:
+            raise KnowledgeError(
+                "invalid_argument",
+                f"limit must be an integer in [1, {MAX_SEARCH_LIMIT}]",
+                limit=limit,
+            )
+        if usage_class is not None:
+            if not isinstance(usage_class, str) or not 1 <= len(usage_class) <= MAX_USAGE_CLASS_LENGTH:
+                raise KnowledgeError(
+                    "invalid_argument",
+                    f"usage_class must be a string of length 1..{MAX_USAGE_CLASS_LENGTH}",
+                )
+        if query is not None:
+            if not isinstance(query, str) or not 1 <= len(query) <= MAX_QUERY_LENGTH:
+                raise KnowledgeError(
+                    "invalid_argument",
+                    f"query must be a string of length 1..{MAX_QUERY_LENGTH}",
+                )
+        if usage_class is None and query is None:
+            raise KnowledgeError(
+                "invalid_argument", "search requires usage_class and/or query; no dump endpoint exists"
+            )
+        needle = query.casefold() if query is not None else None
+        results: list[dict[str, Any]] = []
+        for vnum in sorted(self._items):
+            record = self._items[vnum]
+            if usage_class is not None and record.get("usage_class") != usage_class:
+                continue
+            if needle is not None and not _matches_query(record, needle):
+                continue
+            results.append(copy.deepcopy(record))
+            if len(results) >= limit:
+                break
+        return results
+
+    def point(self, id_or_name: int | str) -> dict[str, Any]:
+        """Exact point lookup by numeric identifier or symbolic name."""
+        record = self._numeric_lookup(id_or_name, self._points_by_value, self._points_by_symbol, MAX_POINT_ID)
+        if record is None:
+            raise KnowledgeUnavailableError("unknown_point", "no point definition", identifier=id_or_name)
+        return copy.deepcopy(record)
+
+    def affect(self, id_or_name: int | str) -> dict[str, Any]:
+        """Exact affect lookup across the separate type and bit namespaces."""
+        if _is_int(id_or_name):
+            if not 0 <= id_or_name <= MAX_AFFECT_VALUE:
+                raise KnowledgeError(
+                    "invalid_argument", "affect identifier out of the DWORD domain", identifier=id_or_name
+                )
+            candidates = []
+            type_record = self._affect_types_by_value.get(id_or_name)
+            if type_record is not None:
+                candidates.append(("affect_type", type_record))
+            bit_record = self._affect_bits_by_value.get(id_or_name)
+            if bit_record is not None:
+                candidates.append(("affect_bit", bit_record))
+        elif isinstance(id_or_name, str) and 1 <= len(id_or_name) <= MAX_SYMBOL_LENGTH:
+            candidates = []
+            type_record = self._affect_types_by_symbol.get(id_or_name)
+            if type_record is not None:
+                candidates.append(("affect_type", type_record))
+            bit_record = self._affect_bits_by_symbol.get(id_or_name)
+            if bit_record is not None:
+                candidates.append(("affect_bit", bit_record))
+        else:
+            raise KnowledgeError(
+                "invalid_argument", "affect identifier must be an integer or symbolic name", identifier=id_or_name
+            )
+        if not candidates:
+            raise KnowledgeUnavailableError("unknown_affect", "no affect definition", identifier=id_or_name)
+        if len(candidates) > 1:
+            raise KnowledgeIntegrityError(
+                "ambiguous_affect",
+                "identifier resolves in more than one affect namespace",
+                identifier=id_or_name,
+                domains=sorted(domain for domain, _ in candidates),
+            )
+        domain, record = candidates[0]
+        result = copy.deepcopy(record)
+        result["domain"] = domain
+        return result
+
+    # -- validation --------------------------------------------------------
+
+    @staticmethod
+    def _require_schema_version(document: Mapping[str, Any]) -> int:
+        value = document.get("schema_version")
+        if value is None:
+            raise KnowledgeSchemaError("malformed_artifact", "missing schema_version")
+        if not _is_int(value):
+            raise KnowledgeSchemaError("malformed_artifact", "schema_version must be an integer")
+        if value not in SUPPORTED_SCHEMA_VERSIONS:
+            raise KnowledgeSchemaError(
+                "unsupported_schema_version",
+                "knowledge artifact schema version is not supported",
+                supported=list(SUPPORTED_SCHEMA_VERSIONS),
+                found=value,
+            )
+        return value
+
+    @staticmethod
+    def _validate_artifact(artifact: Mapping[str, Any]) -> dict[str, Any]:
+        _require_mapping(artifact, "artifact")
+        _reject_forbidden(artifact)
+        unknown = sorted(str(key) for key in artifact.keys() if key not in _ARTIFACT_FIELDS)
+        if unknown:
+            raise KnowledgeSchemaError("malformed_artifact", "unknown artifact fields", fields=unknown)
+        validated: dict[str, Any] = {
+            "kind": _require_text(artifact.get("kind"), "artifact.kind", 64),
+            "digest": _require_hex64(artifact.get("digest"), "artifact.digest"),
+        }
+        for optional in ("generator_version", "created_at"):
+            if optional in artifact:
+                validated[optional] = _require_text(artifact[optional], f"artifact.{optional}", 64)
+        return validated
+
+    @staticmethod
+    def _validate_provenance(
+        provenance: Mapping[str, Any],
+    ) -> tuple[dict[str, Any], list[tuple[str, int, str]], dict[str, Any], dict[str, str]]:
+        _require_mapping(provenance, "provenance")
+        _reject_forbidden(provenance)
+        manifest_raw = provenance.get("input_manifest", [])
+        if not isinstance(manifest_raw, list):
+            raise KnowledgeSchemaError("malformed_record", "provenance.input_manifest must be an array")
+        if len(manifest_raw) > MAX_INPUT_ENTRIES:
+            raise KnowledgeSchemaError(
+                "manifest_too_large", "input manifest exceeds the bounded entry limit", limit=MAX_INPUT_ENTRIES
+            )
+        entries: list[tuple[str, int, str]] = []
+        seen_paths: set[str] = set()
+        for raw in manifest_raw:
+            _require_mapping(raw, "provenance.input_manifest entry")
+            _reject_forbidden(raw)
+            path = _require_text(raw.get("path"), "input_manifest.path", MAX_INPUT_PATH_LENGTH)
+            _logical_input_path(path)
+            if path in seen_paths:
+                raise KnowledgeIntegrityError("duplicate_key", "duplicate input manifest path", key=path)
+            seen_paths.add(path)
+            size = raw.get("size")
+            if not _is_int(size) or size < 0:
+                raise KnowledgeSchemaError("malformed_record", "input_manifest.size must be a non-negative integer")
+            digest = _require_hex64(raw.get("sha256"), "input_manifest.sha256")
+            entries.append((path, size, digest))
+        features_raw = provenance.get("features", {})
+        _require_mapping(features_raw, "provenance.features")
+        features: dict[str, Any] = {}
+        for key, value in features_raw.items():
+            name = _require_text(key, "provenance.features key", MAX_SYMBOL_LENGTH)
+            if not _SYMBOL.match(name):
+                raise KnowledgeSchemaError("malformed_record", "feature names must be identifier-like", name=name)
+            if not isinstance(value, (bool, int, str)) or isinstance(value, float):
+                raise KnowledgeSchemaError(
+                    "malformed_record", "feature values must be boolean, integer, or string", name=name
+                )
+            if isinstance(value, str) and ("\n" in value or "\0" in value):
+                raise KnowledgeSchemaError("malformed_record", "feature string values must be single-line", name=name)
+            features[name] = value
+        fingerprints_raw = provenance.get("fingerprints", {})
+        _require_mapping(fingerprints_raw, "provenance.fingerprints")
+        fingerprints: dict[str, str] = {}
+        for key, value in fingerprints_raw.items():
+            name = _require_text(key, "provenance.fingerprints key", MAX_SYMBOL_LENGTH)
+            fingerprints[name] = _require_text(value, f"provenance.fingerprints.{name}", 128)
+        summary: dict[str, Any] = {"features": dict(sorted(features.items()))}
+        summary["fingerprints"] = dict(sorted(fingerprints.items()))
+        for field in _PROVENANCE_SUMMARY_FIELDS:
+            if field in provenance:
+                summary[field] = _require_text(provenance[field], f"provenance.{field}", 128)
+        summary["input_count"] = len(entries)
+        return summary, entries, features, fingerprints
+
+    def _verify_digest(self, declared: str) -> None:
+        computed = compute_digest(self._input_manifest, self._features)
+        if computed != declared.lower():
+            raise KnowledgeIntegrityError(
+                "digest_mismatch",
+                "recomputed artifact digest does not match the declared digest",
+                declared=declared.lower(),
+                computed=computed,
+            )
+
+    @staticmethod
+    def _validate_items(items: Mapping[str, Any]) -> dict[int, dict[str, Any]]:
+        _require_mapping(items, "items")
+        if len(items) > MAX_ITEMS:
+            raise KnowledgeSchemaError(
+                "catalog_too_large", "item catalog exceeds the bounded record limit", limit=MAX_ITEMS
+            )
+        validated: dict[int, dict[str, Any]] = {}
+        for key, record in items.items():
+            if not isinstance(key, str) or not key.isdigit() or str(int(key)) != key:
+                raise KnowledgeSchemaError(
+                    "malformed_record", "item keys must be canonical decimal vnum strings", key=str(key)
+                )
+            key_vnum = int(key)
+            _require_mapping(record, f"items.{key}")
+            _reject_forbidden(record)
+            if len(record.keys()) > MAX_RECORD_KEYS:
+                raise KnowledgeSchemaError(
+                    "malformed_record", "item record exceeds the bounded field count", key=key
+                )
+            vnum = record.get("vnum")
+            if not _is_int(vnum) or vnum != key_vnum or not 0 <= vnum <= MAX_ITEM_VNUM:
+                raise KnowledgeSchemaError(
+                    "malformed_record", "item record vnum must match its canonical key", key=key
+                )
+            usage_class = record.get("usage_class")
+            if usage_class is not None:
+                _require_text(usage_class, f"items.{key}.usage_class", MAX_USAGE_CLASS_LENGTH)
+            validated[vnum] = dict(record)
+        return validated
+
+    @staticmethod
+    def _validate_numeric_domain(
+        records: Any, domain: str, max_value: int
+    ) -> tuple[dict[int, dict[str, Any]], dict[str, dict[str, Any]]]:
+        if not isinstance(records, list):
+            raise KnowledgeSchemaError("malformed_record", f"{domain} must be an array")
+        if len(records) > min(max_value + 1, MAX_NUMERIC_DOMAIN_RECORDS):
+            raise KnowledgeSchemaError(
+                "catalog_too_large", f"{domain} exceeds the bounded record limit", domain=domain
+            )
+        by_value: dict[int, dict[str, Any]] = {}
+        by_symbol: dict[str, dict[str, Any]] = {}
+        for record in records:
+            _require_mapping(record, domain)
+            _reject_forbidden(record)
+            symbol = _require_text(record.get("symbol"), f"{domain}.symbol", MAX_SYMBOL_LENGTH)
+            if not _SYMBOL.match(symbol):
+                raise KnowledgeSchemaError(
+                    "malformed_record", f"{domain}.symbol must be identifier-like", symbol=symbol
+                )
+            value = record.get("value")
+            if not _is_int(value) or not 0 <= value <= max_value:
+                raise KnowledgeSchemaError(
+                    "malformed_record",
+                    f"{domain}.value must be an integer in [0, {max_value}]",
+                    domain=domain,
+                    symbol=symbol,
+                )
+            if symbol in by_symbol:
+                raise KnowledgeIntegrityError(
+                    "duplicate_key", f"duplicate {domain} symbol", domain=domain, key=symbol
+                )
+            if value in by_value:
+                raise KnowledgeIntegrityError(
+                    "duplicate_key", f"duplicate {domain} value", domain=domain, key=value
+                )
+            entry = dict(record)
+            by_symbol[symbol] = entry
+            by_value[value] = entry
+        return by_value, by_symbol
+
+    @staticmethod
+    def _validate_extensions(document: Mapping[str, Any]) -> tuple[str, ...]:
+        extensions = document.get("extensions")
+        if extensions is None:
+            return ()
+        _require_mapping(extensions, "extensions")
+        if len(extensions) > MAX_EXTENSION_SECTIONS:
+            raise KnowledgeSchemaError(
+                "malformed_artifact", "extensions exceed the bounded section count", limit=MAX_EXTENSION_SECTIONS
+            )
+        for name, section in extensions.items():
+            _require_text(name, "extensions section name", MAX_SYMBOL_LENGTH)
+            _require_mapping(section, f"extensions.{name}")
+            _reject_forbidden(section)
+        return tuple(sorted(str(name) for name in extensions.keys()))
+
+    # -- lookups -------------------------------------------------------------
+
+    @staticmethod
+    def _numeric_lookup(
+        id_or_name: Any,
+        by_value: Mapping[int, dict[str, Any]],
+        by_symbol: Mapping[str, dict[str, Any]],
+        max_value: int,
+    ) -> dict[str, Any] | None:
+        if _is_int(id_or_name):
+            if not 0 <= id_or_name <= max_value:
+                raise KnowledgeError(
+                    "invalid_argument", "point identifier out of range", identifier=id_or_name, maximum=max_value
+                )
+            return by_value.get(id_or_name)
+        if isinstance(id_or_name, str) and 1 <= len(id_or_name) <= MAX_SYMBOL_LENGTH:
+            return by_symbol.get(id_or_name)
+        raise KnowledgeError(
+            "invalid_argument", "point identifier must be an integer or symbolic name", identifier=id_or_name
+        )
+
+
+def _matches_query(record: Mapping[str, Any], needle: str) -> bool:
+    for field in NAME_FIELDS:
+        value = record.get(field)
+        if isinstance(value, str) and needle in value.casefold():
+            return True
+    return False
+
+
+def _section(document: Mapping[str, Any], name: str) -> Any:
+    if name not in document:
+        raise KnowledgeSchemaError("malformed_artifact", f"missing required section {name}", section=name)
+    return document[name]
+
+
+def compute_digest(manifest: list[tuple[str, int, str]], features: Mapping[str, Any]) -> str:
+    """Recompute the artifact digest over sorted inputs plus sorted features."""
+    blob = bytearray()
+    for path, size, digest in sorted(manifest):
+        blob += f"{path}\0{size}\0{digest}\n".encode("utf-8")
+    for name in sorted(features):
+        blob += f"{name}={_feature_scalar(features[name])}\n".encode("utf-8")
+    return hashlib.sha256(bytes(blob)).hexdigest()
+
+
+def load(path: str | os.PathLike[str], expected_fingerprint: str | None = None) -> KnowledgeStore:
+    """Load and fully verify a knowledge artifact (see :meth:`KnowledgeStore.load`)."""
+    return KnowledgeStore.load(path, expected_fingerprint=expected_fingerprint)
+
+
+__all__ = [
+    "ARTIFACT_KIND",
+    "DEFAULT_SEARCH_LIMIT",
+    "FORBIDDEN_KEYS",
+    "HP_RECOVERY_POINT_ID",
+    "MAX_AFFECT_VALUE",
+    "MAX_ARTIFACT_BYTES",
+    "MAX_ITEMS",
+    "MAX_ITEM_VNUM",
+    "MAX_POINT_ID",
+    "MAX_SEARCH_LIMIT",
+    "NAME_FIELDS",
+    "SCHEMA_VERSION",
+    "SP_RECOVERY_POINT_ID",
+    "SUPPORTED_SCHEMA_VERSIONS",
+    "KnowledgeError",
+    "KnowledgeIntegrityError",
+    "KnowledgeSchemaError",
+    "KnowledgeStore",
+    "KnowledgeUnavailableError",
+    "compute_digest",
+    "load",
+]
