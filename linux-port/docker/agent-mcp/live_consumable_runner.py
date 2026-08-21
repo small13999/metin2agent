@@ -54,7 +54,6 @@ from fixture_guard import (  # noqa: E402
     DEFAULT_CREDENTIALS_PATH,
     FixtureGuardError,
     acquire_account_lock,
-    classify_preemption,
     load_credentials,
     release_account_lock,
     write_benchmark_fixture,
@@ -1420,12 +1419,16 @@ def _run(args: argparse.Namespace) -> int:
         report["failed"] = len(failed)
         return_code = 0 if not failed else 2
         if failed:
-            report["preemption"] = classify_preemption(
-                run_id,
-                credentials,
-                game_container=resources.game_container,
-                runtime=runtime,
-            )
+            # Each scenario uses a freshly generated disposable identity under
+            # the exclusive m2l... namespace plus an account lock; foreign
+            # duplicate login is structurally excluded.  The combo-runner's
+            # syslog classifier counts ENTEREGAME lines for credentials'
+            # fixed bot character and would always read 0 here.
+            report["preemption"] = {
+                "status": "not_applicable",
+                "reason": "disposable_fixture_identity",
+                "account_lock": str(lock),
+            }
     except (FixtureGuardError, RequestFailed) as error:
         report["error"] = redactor.text(str(error))
         return_code = 2
