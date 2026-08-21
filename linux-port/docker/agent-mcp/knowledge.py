@@ -64,7 +64,13 @@ MAX_ITEMS = 65536
 MAX_NUMERIC_DOMAIN_RECORDS = 4096
 MAX_EXTENSION_SECTIONS = 32
 MAX_RECORD_KEYS = 128
-MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
+# Hard ceiling on the serialized artifact file. The fully expanded exact
+# r40250 catalog measures 39,660,582 bytes, so 64 MiB is the smallest boring
+# power-of-two that covers it with headroom; load() still reads at most
+# MAX_ARTIFACT_BYTES + 1 bytes and hard-rejects anything larger. Structural
+# bounds (MAX_ITEMS, per-record limits) remain authoritative for content;
+# this constant only bounds total file size.
+MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
 
 # Exact-source record bounds (common/length.h, common/item_length.h).
 ITEM_VALUES_MAX_NUM = 6
@@ -84,6 +90,13 @@ SIGNED_32_MAX = 2**31 - 1
 MAX_ITEM_VNUM = 0xFFFFFFFF
 MAX_POINT_ID = 254
 MAX_AFFECT_VALUE = 0xFFFFFFFF
+
+# Exact apply enum identifier domain: APPLY_* ids travel as one unsigned BYTE
+# in item-attribute records (common/item_length.h TItemApply), so valid
+# identifiers span 0..254 (255 stays reserved). This bounds the apply *id*
+# only; the per-record apply *slot* stays separately bounded by
+# ITEM_APPLY_MAX_NUM.
+MAX_APPLY_ID = 254
 
 # Point identifiers the player plane maps to hp_recovery/sp_recovery
 # (POINT_HP_RECOVERY / POINT_SP_RECOVERY in EPointTypes).
@@ -147,7 +160,6 @@ _ITEM_NON_NEGATIVE_INTS = (
     "magic_pct",
     "specular",
     "gain_socket_pct",
-    "addon_type",
 )
 _FLAG_SETS = ("anti_flags", "flags", "wear_flags", "immune_flags")
 
@@ -716,8 +728,20 @@ class KnowledgeStore:
             if subtype is not None:
                 KnowledgeStore._validate_symbol_value(subtype, f"items.{key}.subtype")
             size = record.get("size")
-            if not _is_int(size) or not 1 <= size <= 255:
-                raise KnowledgeSchemaError("malformed_record", "item size must be an integer in [1, 255]", key=key)
+            item_type = record.get("item_type")
+            if (
+                not _is_int(size)
+                or not 0 <= size <= 255
+                or (size == 0 and (not isinstance(item_type, Mapping) or item_type.get("symbol") != "ITEM_NONE"))
+            ):
+                raise KnowledgeSchemaError(
+                    "malformed_record", "item size must be an integer in [1, 255], or 0 only for ITEM_NONE", key=key
+                )
+            addon_type = record.get("addon_type")
+            if not _is_int(addon_type) or not -1 <= addon_type <= 0:
+                raise KnowledgeSchemaError(
+                    "malformed_record", f"items.{key}.addon_type must be an integer in [-1, 0]", key=key
+                )
             for flag_set in _FLAG_SETS:
                 KnowledgeStore._validate_token_bits(record.get(flag_set), f"items.{key}.{flag_set}")
             for int_field in _ITEM_NON_NEGATIVE_INTS:
@@ -932,8 +956,10 @@ class KnowledgeStore:
         if not _is_int(slot) or not 0 <= slot <= ITEM_APPLY_MAX_NUM - 1:
             raise KnowledgeSchemaError("malformed_record", "apply slot must be an integer in [0, 2]", key=key)
         apply_index = entry["apply_index"]
-        if not _is_int(apply_index) or not 0 <= apply_index <= ITEM_APPLY_MAX_NUM - 1:
-            raise KnowledgeSchemaError("malformed_record", "apply_index must be an integer in [0, 2]", key=key)
+        if not _is_int(apply_index) or not 0 <= apply_index <= MAX_APPLY_ID:
+            raise KnowledgeSchemaError(
+                "malformed_record", f"apply_index must be an integer in [0, {MAX_APPLY_ID}]", key=key
+            )
         apply_symbol = entry["apply_symbol"]
         if not isinstance(apply_symbol, str) or not 1 <= len(apply_symbol) <= MAX_SYMBOL_LENGTH:
             raise KnowledgeSchemaError("malformed_record", "apply_symbol must be a bounded string", key=key)
@@ -1018,6 +1044,7 @@ def load(path: str | os.PathLike[str], expected_fingerprint: str | None = None) 
 __all__ = [
     "ARTIFACT_KIND",
     "DEFAULT_SEARCH_LIMIT",
+    "MAX_APPLY_ID",
     "FORBIDDEN_KEYS",
     "HP_RECOVERY_POINT_ID",
     "MAX_AFFECT_VALUE",

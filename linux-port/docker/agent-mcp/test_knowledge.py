@@ -303,6 +303,41 @@ class KnowledgeSchemaRejectionTests(KnowledgeFixtureMixin, unittest.TestCase):
         store = self.make_store()
         self.assertEqual(store.metadata()["artifact"]["kind"], "metin2_static_knowledge")
 
+    def test_apply_index_domain_distinguished_from_slot(self):
+        record = item_record(27010, applies=[
+            {"slot": 0, "apply_index": 91, "apply_symbol": "APPLY_RESIST_SWORD", "point_symbol": None, "value": 5},
+        ])
+        self.make_store(items={"27010": record})
+        for bad in (-1, 255, True):
+            entry = {"slot": 0, "apply_index": bad, "apply_symbol": "APPLY_X", "point_symbol": None, "value": 1}
+            with self.assertRaises(KnowledgeSchemaError) as caught:
+                self.make_store(items={"27011": item_record(27011, applies=[entry])})
+            self.assertEqual(caught.exception.code, "malformed_record")
+        with self.assertRaises(KnowledgeSchemaError) as caught:
+            self.make_store(items={"27012": item_record(27012, applies=[
+                {"slot": 3, "apply_index": 0, "apply_symbol": "APPLY_NONE", "point_symbol": None, "value": 0},
+            ])})
+        self.assertEqual(caught.exception.code, "malformed_record")
+
+    def test_addon_type_range_is_minus_one_to_zero(self):
+        self.make_store(items={"27020": item_record(27020, addon_type=-1)})
+        for bad in (-2, 1, 7):
+            with self.assertRaises(KnowledgeSchemaError) as caught:
+                self.make_store(items={"27021": item_record(27021, addon_type=bad)})
+            self.assertEqual(caught.exception.code, "malformed_record")
+
+    def test_size_zero_reserved_for_item_none(self):
+        none_record = item_record(27030)
+        none_record["item_type"] = {"symbol": "ITEM_NONE", "value": 0}
+        none_record["size"] = 0
+        self.make_store(items={"27030": none_record})
+        with self.assertRaises(KnowledgeSchemaError) as caught:
+            self.make_store(items={"27031": item_record(27031, size=0)})
+        self.assertEqual(caught.exception.code, "malformed_record")
+        with self.assertRaises(KnowledgeSchemaError) as caught:
+            self.make_store(items={"27032": item_record(27032, size=256)})
+        self.assertEqual(caught.exception.code, "malformed_record")
+
     def test_malformed_records_rejected(self):
         with self.assertRaises(KnowledgeSchemaError):
             self.make_store(items={"abc": item_record(1)})
@@ -482,10 +517,15 @@ class KnowledgeFileLoadingTests(unittest.TestCase):
                 load(duplicate)
             self.assertEqual(caught.exception.code, "duplicate_key")
 
+    def test_artifact_byte_ceiling_is_64_mib(self):
+        self.assertEqual(MAX_ARTIFACT_BYTES, 64 * 1024 * 1024)
+
     def test_oversized_artifact_rejected_without_loading(self):
         with tempfile.TemporaryDirectory() as tmp:
             huge = Path(tmp) / "huge.json"
-            huge.write_bytes(b" " * (MAX_ARTIFACT_BYTES + 1))
+            with open(huge, "wb") as handle:
+                handle.seek(MAX_ARTIFACT_BYTES)
+                handle.write(b" ")
             with self.assertRaises(KnowledgeSchemaError) as caught:
                 load(huge)
             self.assertEqual(caught.exception.code, "artifact_too_large")

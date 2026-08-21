@@ -136,7 +136,7 @@
       "required": ["slot", "apply_index", "apply_symbol", "point_symbol", "value"],
       "properties": {
         "slot": { "type": "integer", "minimum": 0, "maximum": 2 },
-        "apply_index": { "type": "integer", "minimum": 0 },
+        "apply_index": { "type": "integer", "minimum": 0, "maximum": 254 },
         "apply_symbol": { "type": "string", "minLength": 1 },
         "point_symbol": { "anyOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }] },
         "value": { "type": "integer" }
