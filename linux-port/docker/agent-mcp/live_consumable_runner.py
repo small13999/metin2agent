@@ -78,7 +78,7 @@ from lab_control import (  # noqa: E402
     LabError,
     generate_identity,
 )
-from trace_session import TraceSession  # noqa: E402
+from trace_session import PHASE_PLAYER_ACTIONS, TraceSession  # noqa: E402
 from consumable_scenarios import (  # noqa: E402
     SCENARIO_IDS,
     ConsumableScenarioError,
@@ -171,6 +171,9 @@ FIXTURE_Y = 255200
 #: line: ``name|dir|bin|port|kind``.
 _GAME_CONTAINER_PLAN = "/opt/metin2/var/boot-plan"
 _GAME_HEALTHCHECK = "/usr/local/bin/m2-healthcheck"
+#: Bounded readiness window and poll interval for the restarted game container.
+_WRITER_START_TIMEOUT_S = 60.0
+_WRITER_START_POLL_S = 2.0
 
 
 def parse_boot_plan(text: str) -> list[dict[str, str]]:
@@ -657,7 +660,7 @@ class LiveConsumableBackend:
                 "-ec",
                 '[ -n "${M2_AGENT_TRACE_FILE}${M2_AGENT_TRACE_DIR}" ] && '
                 '[ -n "${M2_AGENT_TRACE_MAX_EVENTS}" ] && '
-                '[ -n "${M2_AGENT_TRACE_MAX_BYTES}"]',
+                '[ -n "${M2_AGENT_TRACE_MAX_BYTES}" ]',
                 "trace-writer-config",
             ],
             capture_output=True,
@@ -971,7 +974,7 @@ class LiveConsumableBackend:
                     "seeded affect was not re-sent at world entry within the bound",
                     failure_kind="fixture_defect",
                 )
-        if self.trace is not None and not self.trace.sealed:
+        if self.trace is not None and self.trace.phase != PHASE_PLAYER_ACTIONS:
             # One trace session covers the whole scenario; reconnects reuse
             # the already-sealed readiness gate.
             self.trace.begin_player_actions()

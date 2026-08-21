@@ -92,15 +92,30 @@ class FakeSession:
 
 
 class FakeTrace:
+    """Mirrors the real TraceSession phase machine: allocation happens in
+    administrative_setup and begin_player_actions transitions (and seals)
+    the phase -- there is no ``sealed`` attribute on the real object."""
+
     def __init__(self, runs_dir):
+        from trace_session import (
+            PHASE_ADMINISTRATIVE_SETUP,
+            PHASE_PLAYER_ACTIONS,
+        )
+
+        self.PHASE_ADMINISTRATIVE_SETUP = PHASE_ADMINISTRATIVE_SETUP
+        self.PHASE_PLAYER_ACTIONS = PHASE_PLAYER_ACTIONS
         self.run_id = "tr-20260821T000000Z-abcdef012345"
         self.lane_dir = Path(runs_dir) / self.run_id / "traces"
         self.lane_dir.mkdir(parents=True, exist_ok=True)
         for name in ("client.jsonl", "server.jsonl"):
             (self.lane_dir / name).write_text('{"kind":"trace_lane_header"}\n', encoding="utf-8")
         self.released = 0
-        self.sealed = False
         self.begin_calls = 0
+        self._phase = PHASE_ADMINISTRATIVE_SETUP
+
+    @property
+    def phase(self):
+        return self._phase
 
     def allocate_client_lane(self, *, path, budget=None):
         return {"lane_id": f"lane-client-{path.name}", "kind": "client"}
@@ -111,8 +126,14 @@ class FakeTrace:
         return {"lane_id": f"lane-server-{path.name}", "kind": "server"}
 
     def begin_player_actions(self):
+        if self._phase == self.PHASE_PLAYER_ACTIONS:
+            raise ConsumableScenarioError(
+                "invalid_configuration",
+                "the player phase has already begun",
+                failure_kind="implementation_defect",
+            )
         self.begin_calls += 1
-        self.sealed = True
+        self._phase = self.PHASE_PLAYER_ACTIONS
         return {}
 
     def finalize(self):
