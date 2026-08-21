@@ -252,6 +252,19 @@ def compute_digest(manifest: list[dict[str, Any]], features: dict[str, str]) -> 
     return sink.hexdigest()
 
 
+def compute_catalog_digest(artifact: dict[str, Any]) -> str:
+    """SHA-256 of canonical JSON over exactly the normalized catalog sections.
+
+    Binds the public records (items, points, affect_types, affect_bits,
+    extensions) so a tampered private artifact cannot pass the input-manifest
+    digest while serving altered facts.
+    """
+    catalog = {name: artifact[name] for name in
+               ("items", "points", "affect_types", "affect_bits", "extensions")}
+    canonical = json.dumps(catalog, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return sha256_hex(canonical.encode("utf-8"))
+
+
 def compute_build_fingerprint(provenance: dict[str, Any], features: dict[str, str]) -> str:
     """Single scalar comparable fingerprint over provenance identity inputs."""
     sink = hashlib.sha256()
@@ -550,7 +563,7 @@ def parse_enum_definitions(text: str) -> list[dict[str, Any]]:
             raise DuplicateError(f"duplicate value {value} in enum definitions ({symbol})", "duplicate_value")
         seen_symbols.add(symbol)
         seen_values.add(value)
-        entries.append({"symbol": symbol, "value": value, "explicit_assignment": explicit})
+        entries.append({"symbol": symbol, "value": value})
         next_implicit = value + 1
     if not entries:
         raise ParseError("enum definition input is empty", "empty_input")
@@ -671,13 +684,12 @@ def _normalize_item(row: dict[str, Any], names: dict[int, str],
         if vnum not in names:
             raise ParseError(
                 f"vnum {vnum} (line {row['lineno']}) has no locale name", "missing_locale_name")
-        items.append({
+        record = {
             "vnum": vnum,
             "vnum_range": [row["first"], row["last"]] if row["last"] > row["first"] else None,
             "source_name": fields[COL_NAME].strip(),
             "locale_name": names[vnum],
             "item_type": {"symbol": type_symbol, "value": type_value},
-            "subtype": {"symbol": subtype_symbol, "value": subtype_value},
             "size": _parse_int(fields[COL_SIZE], "size", minimum=1),
             "anti_flags": {"raw_tokens": anti_tokens, "decoded_bits": anti_bits},
             "flags": {"raw_tokens": flag_tokens, "decoded_bits": flag_bits},
@@ -698,8 +710,10 @@ def _normalize_item(row: dict[str, Any], names: dict[int, str],
             "stackable": stackable,
             "stack_ceiling": STACK_CEILING,
             "usage_class": usage_class,
-            "usage_facts": usage_facts,
-        })
+        }
+        if subtype_symbol is not None:
+            record["subtype"] = {"symbol": subtype_symbol, "value": subtype_value}
+        items.append(record)
     return {"items": items}
 
 
@@ -734,6 +748,13 @@ def build_artifact(loaded_inputs: list[dict[str, Any]], normalized_spec: dict[st
         "build_fingerprint": compute_build_fingerprint(provenance, features),
         "input_manifest_digest": compute_digest(manifest, features),
     }
+    catalog = {
+        "items": items,
+        "points": points,
+        "affect_types": affect_types,
+        "affect_bits": affect_bits,
+        "extensions": {section: {} for section in EXTENSION_SECTIONS},
+    }
     return {
         "schema_version": SCHEMA_VERSION,
         "artifact": {
@@ -741,13 +762,10 @@ def build_artifact(loaded_inputs: list[dict[str, Any]], normalized_spec: dict[st
             "generator_version": GENERATOR_VERSION,
             "created_at": normalized_spec["created_at"],
             "digest": provenance["fingerprints"]["input_manifest_digest"],
+            "catalog_digest": compute_catalog_digest(catalog),
         },
         "provenance": provenance,
-        "items": items,
-        "points": points,
-        "affect_types": affect_types,
-        "affect_bits": affect_bits,
-        "extensions": {section: {} for section in EXTENSION_SECTIONS},
+        **catalog,
     }
 
 
@@ -770,6 +788,9 @@ def validate_artifact(artifact: Any, expected_fingerprint: str | None = None) ->
             raise ArtifactSchemaError(f"artifact.{field} must be a non-empty string")
     if not _HEX64.match(header["digest"]):
         raise ArtifactSchemaError("artifact.digest must be a lowercase hex SHA-256")
+    if not isinstance(header.get("catalog_digest"), str) \
+            or not _HEX64.match(header["catalog_digest"]):
+        raise ArtifactSchemaError("artifact.catalog_digest must be a lowercase hex SHA-256")
     normalize_created_at(header["created_at"])
 
     provenance = artifact["provenance"]
@@ -813,6 +834,9 @@ def validate_artifact(artifact: Any, expected_fingerprint: str | None = None) ->
     if recomputed != header["digest"]:
         raise DigestMismatchError(
             "artifact digest does not match its input manifest and features")
+    if compute_catalog_digest(artifact) != header["catalog_digest"]:
+        raise DigestMismatchError(
+            "artifact catalog_digest does not match its normalized records")
     if expected_fingerprint is not None:
         if build_fingerprint != expected_fingerprint.lower():
             raise ProvenanceError(
