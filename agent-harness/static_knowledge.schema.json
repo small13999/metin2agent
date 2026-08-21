@@ -174,7 +174,7 @@
             { "$ref": "#/$defs/symbolValue" }
           ]
         },
-        "size": { "type": "integer", "minimum": 1 },
+        "size": { "type": "integer", "minimum": 0 },
         "anti_flags": { "$ref": "#/$defs/tokenBits" },
         "flags": { "$ref": "#/$defs/tokenBits" },
         "wear_flags": { "$ref": "#/$defs/tokenBits" },
@@ -208,7 +208,7 @@
         },
         "specular": { "type": "integer", "minimum": 0 },
         "gain_socket_pct": { "type": "integer", "minimum": 0 },
-        "addon_type": { "type": "integer", "minimum": 0 },
+        "addon_type": { "type": "integer", "minimum": -1, "maximum": 0 },
         "stackable": { "type": "boolean" },
         "stack_ceiling": { "const": 200 },
         "usage_class": {

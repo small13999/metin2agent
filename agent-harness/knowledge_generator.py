@@ -387,31 +387,86 @@ def read_inputs(normalized: dict[str, Any], base_dir: Path) -> list[dict[str, An
 # ---------------------------------------------------------------------------
 # Parsers.
 # ---------------------------------------------------------------------------
-def _parse_int(token: str, label: str, minimum: int | None = None) -> int:
+def _parse_int(token: str, label: str, minimum: int | None = None,
+               maximum: int | None = None,
+               enum_names: dict[tuple[str, int], str] | None = None,
+               domain: str | None = None) -> int:
+    """Parse one decimal value, or resolve an exact symbolic enum token.
+
+    Exact r40250 text proto rows carry either decimal values or declared
+    enum symbols (ITEM_*, USE_*, APPLY_*). A symbol resolves through the
+    'domain index symbol' extraction to its unique numeric index; decimal
+    input stays accepted unchanged. Unknown or ambiguous symbols fail
+    closed.
+    """
     text = token.strip()
     if text == "":
         return 0
-    try:
-        value = int(text, 10)
-    except ValueError as exc:
-        raise ParseError(f"{label} is not an integer: {token!r}", "invalid_integer") from exc
+    if enum_names is not None and domain is not None:
+        value = _resolve_enum_index(text, label, enum_names, domain)
+    else:
+        try:
+            value = int(text, 10)
+        except ValueError as exc:
+            raise ParseError(f"{label} is not an integer: {token!r}", "invalid_integer") from exc
     if minimum is not None and value < minimum:
         raise ParseError(f"{label} below minimum {minimum}: {value}", "out_of_range")
+    if maximum is not None and value > maximum:
+        raise ParseError(f"{label} above maximum {maximum}: {value}", "out_of_range")
     return value
 
 
+def _resolve_enum_index(token: str, label: str,
+                        enum_names: dict[tuple[str, int], str],
+                        domain: str) -> int:
+    """Resolve one field token through the declared extraction table.
+
+    Decimal values pass through untouched; otherwise the token must be a
+    declared symbol of exactly one index in ``domain``.
+    """
+    if re.fullmatch(r"-?[0-9]+", token):
+        return int(token, 10)
+    matches = sorted(index for (dom, index), symbol in enum_names.items()
+                     if dom == domain and symbol == token)
+    if not matches:
+        raise ParseError(
+            f"{label} has an unknown {domain} symbol: {token!r}", "unknown_symbol")
+    if len(matches) > 1:
+        raise AmbiguityError(
+            f"{label} symbol {token!r} maps to several {domain} indices "
+            f"{matches}; the extraction must be one-to-one", "ambiguous_symbol")
+    return matches[0]
+
+
+FLAG_FIELD_NONE_SENTINEL = "NONE"
+
+
 def decode_token_field(raw: str, table_name: str) -> tuple[list[str], int]:
-    """Decode a '+'-joined parser token column into (raw tokens, decoded bits)."""
+    """Decode one flag column into (raw tokens, decoded bits).
+
+    Exact r40250 ProtoReader rows join tokens with `` | `` while the
+    synthetic extracts use ``+``; both separators are accepted, never
+    mixed. A bare ``NONE`` sentinel (or an empty/``0`` field) decodes to
+    no tokens and zero bits. Anything else fails closed.
+    """
     text = raw.strip()
-    if text in ("", "0"):
+    if text in ("", "0", FLAG_FIELD_NONE_SENTINEL):
         return [], 0
+    if "|" in text and "+" in text:
+        raise ParseError(
+            f"mixed flag separators in {table_name} column: {raw!r}", "mixed_flag_separators")
+    separator = "|" if "|" in text else "+"
     table = PARSER_TOKEN_TABLES[table_name]
     tokens: list[str] = []
     bits = 0
-    for token in text.split("+"):
+    for token in text.split(separator):
         token = token.strip()
         if not token:
-            continue
+            raise ParseError(
+                f"empty {table_name} parser token in {raw!r}", "empty_flag_token")
+        if token == FLAG_FIELD_NONE_SENTINEL:
+            raise ParseError(
+                f"NONE must be the only {table_name} parser token", "combined_none_sentinel")
         if token not in table:
             raise ParseError(
                 f"unknown {table_name} parser token: {token!r}", "unknown_token")
@@ -621,15 +676,24 @@ def _combined_class(hp: bool, sp: bool, suffix: str) -> str:
 def _normalize_item(row: dict[str, Any], names: dict[int, str],
                     enum_names: dict[tuple[str, int], str]) -> dict[str, Any]:
     fields = row["fields"]
-    type_value = _parse_int(fields[COL_TYPE], "item type", minimum=0)
-    subtype_value = _parse_int(fields[COL_SUBTYPE], "item subtype", minimum=0)
+    type_value = _parse_int(fields[COL_TYPE], "item type", minimum=0,
+                            enum_names=enum_names, domain="item_type")
+    subtype_value: int | None = None
     type_symbol = enum_names.get(("item_type", type_value))
     if ("item_type", type_value) not in enum_names:
         raise ParseError(
             f"item type {type_value} (line {row['lineno']}) is absent from the "
             "exact apply/type extraction", "unknown_item_type")
+    size_value = _parse_int(fields[COL_SIZE], "size", minimum=0)
+    if size_value == 0 and type_symbol != "ITEM_NONE":
+        raise ParseError(
+            f"size zero is reserved for ITEM_NONE on line {row['lineno']}",
+            "out_of_range",
+        )
     subtype_symbol = None
     if type_symbol == "ITEM_USE":
+        subtype_value = _parse_int(fields[COL_SUBTYPE], "item subtype", minimum=0,
+                                   enum_names=enum_names, domain="item_use_subtype")
         if ("item_use_subtype", subtype_value) not in enum_names:
             raise ParseError(
                 f"item use subtype {subtype_value} (line {row['lineno']}) is absent "
@@ -659,7 +723,8 @@ def _normalize_item(row: dict[str, Any], names: dict[int, str],
     for slot, (index_col, value_col) in enumerate(
             ((COL_APPLY_0, COL_APPLY_VALUE_0), (COL_APPLY_1, COL_APPLY_VALUE_1),
              (COL_APPLY_2, COL_APPLY_VALUE_2))):
-        index = _parse_int(fields[index_col], f"apply {slot} index", minimum=0)
+        index = _parse_int(fields[index_col], f"apply {slot} index", minimum=0,
+                           enum_names=enum_names, domain="apply")
         if index not in {i for (domain, i) in enum_names if domain == "apply"}:
             raise ParseError(
                 f"apply index {index} (line {row['lineno']}) is absent from the exact "
@@ -680,17 +745,24 @@ def _normalize_item(row: dict[str, Any], names: dict[int, str],
     stackable = bool(stack_tokens.intersection(flag_tokens)) and "ANTI_STACK" not in anti_tokens
 
     items = []
+    source_name = fields[COL_NAME].strip()
     for vnum in range(row["first"], row["last"] + 1):
-        if vnum not in names:
-            raise ParseError(
-                f"vnum {vnum} (line {row['lineno']}) has no locale name", "missing_locale_name")
+        locale_name = names.get(vnum)
+        if locale_name is None:
+            if type_symbol == "ITEM_DS" and row["last"] > row["first"] and source_name:
+                locale_name = source_name
+            else:
+                raise ParseError(
+                    f"vnum {vnum} (line {row['lineno']}) has no locale name",
+                    "missing_locale_name",
+                )
         record = {
             "vnum": vnum,
             "vnum_range": [row["first"], row["last"]] if row["last"] > row["first"] else None,
-            "source_name": fields[COL_NAME].strip(),
-            "locale_name": names[vnum],
+            "source_name": source_name,
+            "locale_name": locale_name,
             "item_type": {"symbol": type_symbol, "value": type_value},
-            "size": _parse_int(fields[COL_SIZE], "size", minimum=1),
+            "size": size_value,
             "anti_flags": {"raw_tokens": anti_tokens, "decoded_bits": anti_bits},
             "flags": {"raw_tokens": flag_tokens, "decoded_bits": flag_bits},
             "wear_flags": {"raw_tokens": wear_tokens, "decoded_bits": wear_bits},
@@ -706,12 +778,16 @@ def _normalize_item(row: dict[str, Any], names: dict[int, str],
             "sockets": [0, 0, 0],
             "specular": _parse_int(fields[COL_SPECULAR], "specular", minimum=0),
             "gain_socket_pct": _parse_int(fields[COL_GAIN_SOCKET_PCT], "socket gain", minimum=0),
-            "addon_type": _parse_int(fields[COL_ADDON_TYPE], "addon type", minimum=0),
+            "addon_type": _parse_int(
+                fields[COL_ADDON_TYPE], "addon type", minimum=-1, maximum=0
+            ),
             "stackable": stackable,
             "stack_ceiling": STACK_CEILING,
             "usage_class": usage_class,
         }
         if subtype_symbol is not None:
+            if subtype_value is None:
+                raise AssertionError("ITEM_USE subtype value was not resolved")
             record["subtype"] = {"symbol": subtype_symbol, "value": subtype_value}
         items.append(record)
     return {"items": items}
