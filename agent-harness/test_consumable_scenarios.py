@@ -109,7 +109,6 @@ class FakeBackend:
         self.knowledge_loaded = False
         self.hp_recovery = 0
         self.sp_recovery = 0
-        self.queued_hp_recovery = False
         # Exact-data affect fixture: administrative setup seeds one affect
         # row per affect case.  Ordinary bad affects (poison/fire/stun/slow)
         # drive add_remove + expiry; a persistent type 500..599 row drives
@@ -301,16 +300,16 @@ class FakeBackend:
         if usage_class is None:
             return self._affect_use(vnum, cell, source)
         resource = usage_class[:2]
-        full = self.verifier_state[resource] >= self.verifier_state[f"max_{resource}"]
-        if full:
+        maximum = self.verifier_state[f"max_{resource}"]
+        if usage_class.endswith("delayed"):
+            # Exact full-resource precheck: the queued accumulator counts
+            # toward the maximum, so a saturated resource rejects pre-send.
+            if self.verifier_state[resource] + getattr(
+                self, f"{resource}_recovery"
+            ) >= maximum:
+                return self.result(False, "resource_full", accepted=False)
+        elif self.verifier_state[resource] >= maximum:
             return self.result(False, "resource_full", accepted=False)
-        if usage_class.endswith("delayed") and resource == "hp" and self.queued_hp_recovery:
-            # Queued-recovery/full-resource semantics accept the packet, then
-            # the server rejects the second queued delayed use.
-            self.queued_hp_recovery = False
-            return self.result(
-                False, "resource_full", accepted=True, packets=[{"name": "use_item"}]
-            )
         source["count"] -= 1
         if source["count"] <= 0:
             self.inventory.pop(cell)
@@ -324,19 +323,32 @@ class FakeBackend:
             "hp_delayed": ("hp", "hp_delayed_stacks"),
             "sp_delayed": ("sp", "sp_delayed_stacks"),
         }[usage_class]
+        before = self.verifier_state[resource]
+        settle = None
         if usage_class in ("hp_nodelay", "sp_nodelay"):
-            self.verifier_state[resource] = min(
-                self.verifier_state[resource] + 50, self.verifier_state[f"max_{resource}"]
-            )
+            self.verifier_state[resource] = min(before + 50, maximum)
         else:
-            accumulator = f"{resource}_recovery"
-            setattr(self, accumulator, getattr(self, accumulator) + 400)
-            if usage_class == "hp_delayed":
-                self.queued_hp_recovery = True
+            # Exact single-use cooldown semantics: each accepted use queues
+            # one recovery unit capped at the remaining deficit, and the
+            # bounded settle observes part of that queue applying before
+            # the action returns (preserved runs: hp 200->250->300).
+            queued = getattr(self, f"{resource}_recovery")
+            queued = min(queued + 300, maximum - before)
+            drained = min(queued, 50)
+            setattr(self, f"{resource}_recovery", queued - drained)
+            self.verifier_state[resource] = before + drained
+            settle = {
+                "point": resource,
+                "before": before,
+                "peak": self.verifier_state[resource],
+                "observed": True,
+                "interrupted": None,
+                "elapsed_ms": 900,
+            }
         self.verifier_state[counter[1]] -= 1
         result = self.result(True, "completed", accepted=True, usage_class=usage_class)
-        if usage_class in ("hp_delayed", "sp_delayed"):
-            result["settle"] = {"reported": True, "accumulator_field": f"{resource}_recovery"}
+        if settle is not None:
+            result["settle"] = settle
         return result
 
     def _affect_use(self, vnum, cell, source):
@@ -434,11 +446,6 @@ class FakeBackend:
 
     def wait_ticks(self, ticks):
         for _ in range(ticks):
-            if self.queued_hp_recovery:
-                self.verifier_state["hp"] = min(
-                    self.verifier_state["hp"] + 200, self.verifier_state["max_hp"]
-                )
-                self.queued_hp_recovery = False
             if self.affect_active and not self.verifier_state.get("dead"):
                 # Death is packet-driven on the client-visible collection;
                 # no remove arrives, so the duration freezes while dead.
@@ -740,27 +747,43 @@ class CaseSemanticsTests(RunnerHarness):
             self.backends["stale_consumable_handle"].verifier_state["hp_stacks"], 9
         )
 
-    def test_nodelay_reuse_boundary_allows_back_to_back_use(self):
+    def test_nodelay_reuse_boundary_uses_two_instant_units_exactly(self):
         bundle = self.run_ok("nodelay_reuse_boundary")
         reasons = [
             row
             for row in self.read_json(bundle, "assertions.json")["player_assertions"]
             if row["kind"] == "action_terminal_reason"
         ]
-        self.assertGreaterEqual(len(reasons), 2)
+        # Exactly two completed client-visible uses, no drain action.
+        self.assertEqual(len(reasons), 2)
         self.assertTrue(all(row["passed"] for row in reasons))
-        self.assertEqual(
-            self.backends["nodelay_reuse_boundary"].verifier_state["hp_stacks"], 8
-        )
+        backend = self.backends["nodelay_reuse_boundary"]
+        self.assertEqual(backend.verifier_state["hp_stacks"], 8)
 
-    def test_delayed_recovery_boundary_rejects_queued_then_settles(self):
+    def test_delayed_recovery_boundary_completes_two_settled_single_uses(self):
         bundle = self.run_ok("delayed_recovery_boundary")
-        self.assert_player_kinds(
-            bundle,
-            "queued_recovery_boundary",
-            "delayed_settle_reported",
-            "action_terminal_reason",
-        )
+        assertions = self.read_json(bundle, "assertions.json")["player_assertions"]
+        settles = [
+            row
+            for row in assertions
+            if row["kind"] == "delayed_settle_reported"
+        ]
+        # Two successful single-uses each carry the exact preserved settle
+        # payload with a real observed transition -- never a renamed marker.
+        self.assertEqual(len(settles), 2)
+        self.assertTrue(all(row["passed"] for row in settles))
+        for row in settles:
+            self.assertIn("observed': True", row["detail"])
+            self.assertNotIn("reported", row["detail"])
+        # The saturated third attempt is rejected before send.
+        rejections = [
+            row
+            for row in assertions
+            if row["kind"] == "pre_send_rejection" and "resource_full" in row["detail"]
+        ]
+        self.assertEqual(len(rejections), 1)
+        self.assertTrue(rejections[0]["passed"])
+        # Stack delta equals exactly the two completed uses.
         self.assertEqual(
             self.backends["delayed_recovery_boundary"].verifier_state["hp_delayed_stacks"], 3
         )

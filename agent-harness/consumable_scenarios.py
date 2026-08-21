@@ -447,30 +447,44 @@ def _stale_consumable_rejected(result: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+#: Complete bounded settle evidence attached to a completed delayed use:
+#: the exact ``semantic_consumables._observe_settle`` payload fields.
+_SETTLE_FIELDS = frozenset(
+    {"point", "before", "peak", "observed", "interrupted", "elapsed_ms"}
+)
+
+
+def _plain_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _delayed_settle_reported(result: Mapping[str, Any]) -> dict[str, Any]:
+    """A completed delayed use carries real settle evidence.
+
+    The preserved live runs attach the complete bounded payload
+    ``{point, before, peak, observed, interrupted, elapsed_ms}`` with
+    ``observed=True`` -- the queued recovery demonstrably reached HP/SP.
+    The mechanical claim is that observed transition plus the intact
+    shape, never a renamed marker such as ``reported``.
+    """
     settle = result.get("settle")
-    passed = isinstance(settle, Mapping) and settle.get("reported") is True
-    return {"kind": "delayed_settle_reported", "passed": passed, "detail": f"settle={settle!r}"}
-
-
-def _queued_recovery_boundary(result: Mapping[str, Any]) -> dict[str, Any]:
-    """Queued-recovery/full-resource server semantics reject a second delayed use."""
-    packets = result.get("packet_summaries")
     passed = (
-        result.get("ok") is False
-        and result.get("terminal_reason") == "resource_full"
-        and result.get("accepted_intent") is True
-        and isinstance(packets, list)
-        and len(packets) > 0
+        isinstance(settle, Mapping)
+        and set(map(str, settle)) == _SETTLE_FIELDS
+        and isinstance(settle.get("point"), str)
+        and bool(settle.get("point"))
+        and _plain_int(settle.get("before"))
+        and _plain_int(settle.get("peak"))
+        and settle["peak"] >= settle["before"]
+        and settle.get("observed") is True
+        and (
+            settle.get("interrupted") is None
+            or isinstance(settle.get("interrupted"), str)
+        )
+        and _plain_int(settle.get("elapsed_ms"))
+        and settle["elapsed_ms"] >= 0
     )
-    return {
-        "kind": "queued_recovery_boundary",
-        "passed": passed,
-        "detail": (
-            f"ok={result.get('ok')!r} reason={result.get('terminal_reason')!r} "
-            f"accepted={result.get('accepted_intent')!r} packets={packets!r}"
-        ),
-    }
+    return {"kind": "delayed_settle_reported", "passed": passed, "detail": f"settle={settle!r}"}
 
 
 def _recovery_terminal(result: Mapping[str, Any], reason: str) -> dict[str, Any]:
@@ -842,27 +856,29 @@ def _case_stale_consumable_handle(ctx: _CaseContext) -> dict[str, Any]:
 
 
 def _case_nodelay_reuse_boundary(ctx: _CaseContext) -> dict[str, Any]:
-    # Drain the resource with one delayed unit plus its recovery tick so the
-    # no-delay reuse boundary below is actually reachable.
-    drain = ctx.use(handle=_handle(ctx.before, "inventory", 2))
-    ctx.backend.wait_ticks(1)
-    drained = ctx.snap()
-    first = ctx.use(handle=_handle(drained, "inventory", 0))
+    """Two exact normal no-delay uses back to back from the initial vitals.
+
+    The delayed drain the earlier revision performed queues recovery and
+    trips the server's full-resource precheck before any instant use, so
+    it is gone: the NORMAL fixture starts below its maximum, which makes
+    two consecutive instant uses naturally attainable.  Expectations are
+    observed deltas only -- the second use may cap at max_hp and the stack
+    must drop by exactly the two completed uses.
+    """
+    first = ctx.use(handle=_handle(ctx.before, "inventory", 0))
     mid = ctx.snap()
     second = ctx.use(handle=_handle(mid, "inventory", 0))
     after = ctx.snap()
     mid_hp = _point(mid, "hp")
     ctx.assertions.extend(
         [
-            _action_ok(drain),
-            _delayed_settle_reported(drain),
             _action_ok(first),
-            _action_ok(second),
             evaluate_assertion(
                 "player_point_threshold",
-                {"field": "hp", "minimum": _point(drained, "hp") + 1},
+                {"field": "hp", "minimum": _point(ctx.before, "hp") + 1},
                 after=mid,
             ),
+            _action_ok(second),
             evaluate_assertion(
                 "player_point_threshold", {"field": "hp", "minimum": mid_hp + 1}, after=after
             ),
@@ -881,33 +897,27 @@ def _case_nodelay_reuse_boundary(ctx: _CaseContext) -> dict[str, Any]:
 
 
 def _case_delayed_recovery_boundary(ctx: _CaseContext) -> dict[str, Any]:
+    """Two successful single-use settles at the delayed cooldown boundary.
+
+    Preserved live evidence shows each completed delayed use carries its
+    own settle payload (the queued recovery applies within that action's
+    bounded observation), so the boundary is exercised by exactly two
+    completed client-visible uses; a third attempt at the saturated
+    resource is then typed resource_full.  No threshold may demand a value
+    above the server maximum.
+    """
     first = ctx.use(handle=_handle(ctx.before, "inventory", 2))
     mid = ctx.snap()
-    boundary = ctx.use(handle=_handle(mid, "inventory", 2))
-    ctx.backend.wait_ticks(2)
-    settled = ctx.snap()
-    third = ctx.use(handle=_handle(settled, "inventory", 2))
+    second = ctx.use(handle=_handle(mid, "inventory", 2))
+    third = ctx.use(handle=_handle(mid, "inventory", 2))
     after = ctx.snap()
     ctx.assertions.extend(
         [
             _action_ok(first),
             _delayed_settle_reported(first),
-            evaluate_assertion(
-                "player_point_threshold", {"field": "hp_recovery", "minimum": 1}, after=mid
-            ),
-            _queued_recovery_boundary(boundary),
-            _action_ok(third),
-            evaluate_assertion(
-                "player_point_threshold",
-                {"field": "hp_recovery", "minimum": _point(settled, "hp_recovery") + 1},
-                after=after,
-            ),
-            evaluate_assertion(
-                "item_count_changed",
-                {"window": "inventory", "cell": 2, "from": 5, "to": 3},
-                before=ctx.before,
-                after=after,
-            ),
+            _action_ok(second),
+            _delayed_settle_reported(second),
+            _rejection(third, "resource_full"),
         ]
     )
     ctx.persist_and_resume()
