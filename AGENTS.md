@@ -97,6 +97,16 @@ Use `blocked` or `not_exercised` when a prerequisite was not exercised. Never co
 
 The owned exact r40250 client and server source is authoritative for packet layouts, feature flags, window enums, sizes, and validation paths. Record source paths and fingerprints, not proprietary source. Never guess packet fields or generic Metin2 layouts. Update the source-generated protocol manifest when supporting a packet.
 
+## Subagent-first lead orchestration
+
+Lead work is subagent-first. Sol defaults to architecture, decomposition, review, integration, environment, and evidence. Task agents own implementation and tests. Sol decomposes the work itself, hands every task agent a complete self-contained slice with its requirements, frozen interfaces, and acceptance criteria, and does not substitute generic planning for that decomposition.
+
+A failed task triggers a focused revision to the same agent first; if the workstream still fails, Sol narrows the remaining scope into a recovery task. Sol does not take over whole failed workstreams.
+
+Core work receives an independent subagent review before integration. Task outputs arrive as inspectable commits or isolated diffs, and stay untrusted until reviewed like any other subagent output.
+
+Final reports include authorship and delegation metrics. Non-documentation implementation and test lines must be at least 80% ox/task-agent-authored; Sol contributes no more than 20% of those lines and no more than 500 such lines. Every major effort includes at least six accepted write tasks and at least two accepted review or test tasks. Task-agent authorship is preserved: Sol touches delegated code only to integrate it or to apply the revision and recovery path above.
+
 ## Agent operating rules
 
 - Read this file once before work.
