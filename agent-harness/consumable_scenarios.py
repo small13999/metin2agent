@@ -24,11 +24,11 @@ server MUST NOT import it (DEVELOPMENT-TOOLKIT.md, trust architecture).
 from __future__ import annotations
 
 import copy
+import hashlib
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
-
 from evidence import EvidenceBundle, REQUIRED_FILES, new_bundle
 from scenario import Scenario, evaluate_assertion
 from trace_session import TraceSessionError
@@ -82,6 +82,42 @@ _AFFECT_GRANT_CASES = frozenset(
 #: Client-visible affect wire fields (exact r40250 GC headers 126/127).
 _AFFECT_FIELDS = ("type", "apply_on", "apply_value", "flag", "duration", "sp_cost")
 
+#: Stable allowlisted error codes for unexpected backend failures.  Raw
+#: exception text never enters evidence; only the class name maps onto one
+#: of these codes (CAI-TB-012).
+ENVIRONMENT_ERROR_CODES = {
+    "OSError": "environment_io_error",
+    "TimeoutError": "environment_timeout",
+    "PermissionError": "environment_permission",
+    "KeyError": "environment_missing_state",
+    "ValueError": "environment_invalid_value",
+    "TypeError": "environment_invalid_type",
+    "RuntimeError": "environment_runtime_failure",
+}
+
+
+def _typed_environment_code(error: BaseException) -> str:
+    """Map an unexpected backend failure onto a stable allowlisted code.
+    Subclasses resolve through the MRO so a derived error still lands on
+    its base family's code."""
+    for klass in type(error).__mro__:
+        code = ENVIRONMENT_ERROR_CODES.get(klass.__name__)
+        if code is not None:
+            return code
+    return "environment_unexpected_error"
+
+
+def _fixture_correlation(namespace: Mapping[str, str]) -> str:
+    """Hashed fixture correlation; raw login/character never enter evidence
+    (mirrors ``trace_session.hash_correlation``)."""
+    raw = ":".join(
+        (
+            str(namespace.get("login", "?")),
+            str(namespace.get("character", "?")),
+        )
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
 
 def profile_for(scenario_id: str) -> str:
     """Return the declared naturally attainable fixture profile."""
@@ -95,7 +131,13 @@ def profile_for(scenario_id: str) -> str:
 
 
 def fixture_specs_for(scenario_id: str) -> list[dict[str, Any]]:
-    """Return the exact naturally attainable seed records for one case."""
+    """Return the exact naturally attainable seed records for one case.
+
+    Specs carry semantic usage/affect classes only; the backend resolves
+    each class to an exact item privately through its configured static
+    knowledge during ``administrative_setup``.  No potion or affect vnum
+    ever appears in this vocabulary (CAI-TB-008).
+    """
     if scenario_id not in SCENARIO_IDS:
         raise ConsumableScenarioError(
             "scenario_unknown", f"unknown consumable scenario: {scenario_id}"
@@ -105,22 +147,26 @@ def fixture_specs_for(scenario_id: str) -> list[dict[str, Any]]:
     if scenario_id == "reserve_floor":
         # Exactly the protected candidate count: recovery must stop without
         # consuming the final protected stack.
-        return [{"window": "inventory", "cell": 0, "vnum": 27001, "count": 1}]
+        return [
+            {"window": "inventory", "cell": 0, "usage_class": "hp_nodelay", "count": 1}
+        ]
     if scenario_id == "stale_consumable_handle":
         # A single unit: the first successful use empties the cell, so the
         # retained handle is genuinely stale on the second attempt.
-        return [{"window": "inventory", "cell": 0, "vnum": 27001, "count": 1}]
+        return [
+            {"window": "inventory", "cell": 0, "usage_class": "hp_nodelay", "count": 1}
+        ]
     specs = [
-        {"window": "inventory", "cell": 0, "vnum": 27001, "count": 10},
-        {"window": "inventory", "cell": 1, "vnum": 27004, "count": 10},
-        {"window": "inventory", "cell": 2, "vnum": 27002, "count": 5},
-        {"window": "inventory", "cell": 3, "vnum": 27005, "count": 5},
+        {"window": "inventory", "cell": 0, "usage_class": "hp_nodelay", "count": 10},
+        {"window": "inventory", "cell": 1, "usage_class": "sp_nodelay", "count": 10},
+        {"window": "inventory", "cell": 2, "usage_class": "hp_delayed", "count": 5},
+        {"window": "inventory", "cell": 3, "usage_class": "sp_delayed", "count": 5},
     ]
     if scenario_id == "affect_add_remove":
-        specs.append({"window": "inventory", "cell": 6, "vnum": 27006, "count": 1})
-        specs.append({"window": "inventory", "cell": 7, "vnum": 27007, "count": 1})
+        specs.append({"window": "inventory", "cell": 6, "affect_class": "grant_affect", "count": 1})
+        specs.append({"window": "inventory", "cell": 7, "affect_class": "dispel_affect", "count": 1})
     elif scenario_id in _AFFECT_GRANT_CASES:
-        specs.append({"window": "inventory", "cell": 6, "vnum": 27006, "count": 1})
+        specs.append({"window": "inventory", "cell": 6, "affect_class": "grant_affect", "count": 1})
     return specs
 
 
@@ -136,7 +182,14 @@ class ConsumableScenarioError(RuntimeError):
 
 
 class ConsumableBackend(Protocol):
-    """Host-bound Lab operations required by the deterministic runner."""
+    """Host-bound Lab operations required by the deterministic runner.
+
+    ``verifier_summary`` returns an allowlisted, bounded check payload
+    (schema_version, provenance label, named counter/state fields).  Raw
+    verifier snapshots -- rows carrying player/account/item database
+    identifiers -- stay backend-private and are never returned across
+    this boundary or written into an evidence bundle (CAI-TB-009).
+    """
 
     def setup(self, profile: str) -> Mapping[str, Any]: ...
 
@@ -162,7 +215,7 @@ class ConsumableBackend(Protocol):
 
     def warp(self, destination: int) -> Mapping[str, Any]: ...
 
-    def verifier_snapshot(self) -> Mapping[str, Any]: ...
+    def verifier_summary(self) -> Mapping[str, Any]: ...
 
     def client_trace_summary(self) -> Mapping[str, Any]: ...
 
@@ -228,7 +281,7 @@ class CallbackConsumableBackend:
     def warp(self, destination: int) -> Mapping[str, Any]:
         return self.warp_call(destination)
 
-    def verifier_snapshot(self) -> Mapping[str, Any]:
+    def verifier_summary(self) -> Mapping[str, Any]:
         return self.verifier_call()
 
     def client_trace_summary(self) -> Mapping[str, Any]:
@@ -649,7 +702,7 @@ def _case_knowledge_generation_load(ctx: _CaseContext) -> dict[str, Any]:
     return after
 
 
-def _case_delayed_use(cell: int, vnum: int, field: str, counter: str):
+def _case_delayed_use(cell: int, field: str, counter: str):
     def handler(ctx: _CaseContext) -> dict[str, Any]:
         result = ctx.use(handle=_handle(ctx.before, "inventory", cell))
         after = ctx.snap()
@@ -964,7 +1017,7 @@ def _case_consumable_restart_persistence(ctx: _CaseContext) -> dict[str, Any]:
             _action_ok(result),
             evaluate_assertion(
                 "item_exists",
-                {"window": "inventory", "cell": 0, "vnum": 27001, "count": 9},
+                {"window": "inventory", "cell": 0, "count": 9},
                 after=after,
             ),
             _session_generations(mid, after, changed=True),
@@ -987,8 +1040,8 @@ def _case_consumable_restart_persistence(ctx: _CaseContext) -> dict[str, Any]:
 #: scenario_id -> case handler returning the post-action canonical snapshot.
 CASE_HANDLERS: dict[str, Callable[[_CaseContext], dict[str, Any]]] = {
     "knowledge_generation_load": _case_knowledge_generation_load,
-    "hp_delayed_use": _case_delayed_use(2, 27002, "hp_recovery", "hp_delayed_stacks"),
-    "sp_delayed_use": _case_delayed_use(3, 27005, "sp_recovery", "sp_delayed_stacks"),
+    "hp_delayed_use": _case_delayed_use(2, "hp_recovery", "hp_delayed_stacks"),
+    "sp_delayed_use": _case_delayed_use(3, "sp_recovery", "sp_delayed_stacks"),
     "hp_full_reject": _case_full_reject(0, ["hp_stacks", "hp_delayed_stacks"]),
     "sp_full_reject": _case_full_reject(1, ["sp_stacks", "sp_delayed_stacks"]),
     "stale_consumable_handle": _case_stale_consumable_handle,
@@ -1007,6 +1060,86 @@ CASE_HANDLERS: dict[str, Callable[[_CaseContext], dict[str, Any]]] = {
 
 
 # --- Runner -------------------------------------------------------------------
+
+
+def _typed_error_detail(error: BaseException) -> str:
+    """Bounded typed detail: exception class name only.  Message text may
+    carry paths, credentials, or SQL fragments, so it is never serialized
+    into evidence (CAI-TB-012)."""
+    return type(error).__name__
+
+
+_LOGICAL_SETUP_KEYS = ("profile", "inventory_records", "knowledge_status")
+_LOGICAL_TRACE_KEYS = ("status", "events", "lanes", "fresh", "run_id", "lane_ids")
+
+
+def _logical_setup_summary(setup: Mapping[str, Any]) -> dict[str, Any]:
+    """Allowlisted setup summary; drops host paths and private identifiers."""
+    return {key: setup[key] for key in _LOGICAL_SETUP_KEYS if key in setup}
+
+
+def _logical_trace_handles(summary: Mapping[str, Any]) -> dict[str, Any]:
+    """Logical trace handles only; never filesystem paths (CAI-TB-010)."""
+    handles = {key: summary[key] for key in _LOGICAL_TRACE_KEYS if key in summary}
+    lanes = summary.get("lanes")
+    if isinstance(lanes, list):
+        handles["lanes"] = [
+            lane.get("lane_id") if isinstance(lane, Mapping) else lane for lane in lanes
+        ]
+    return handles
+
+
+#: Keys allowed in a backend verifier summary.  Everything else -- raw
+#: rows, player/account identifiers, host paths, SQL fragments -- is
+#: rejected before any bundle write (CAI-TB-009).
+_VERIFIER_SUMMARY_KEYS = frozenset(
+    {
+        "schema_version",
+        "provenance",
+        "captured_at_utc",
+        "state",
+        "checks",
+    }
+)
+_VERIFIER_FORBIDDEN_KEY_MARKERS = ("id", "pid", "account", "player", "email", "path", "sql")
+
+
+def _sanitize_verifier_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
+    """Allowlist one backend verifier summary; fail closed on raw shapes."""
+    if not isinstance(summary, Mapping):
+        raise ConsumableScenarioError(
+            "verifier_summary_invalid",
+            "verifier summary must be an object",
+            failure_kind="implementation_defect",
+        )
+    unknown = sorted(str(key) for key in summary if key not in _VERIFIER_SUMMARY_KEYS)
+    if unknown:
+        raise ConsumableScenarioError(
+            "verifier_summary_invalid",
+            f"verifier summary rejects fields {unknown}",
+            failure_kind="implementation_defect",
+        )
+    state = summary.get("state")
+    if state is not None:
+        if not isinstance(state, Mapping):
+            raise ConsumableScenarioError(
+                "verifier_summary_invalid",
+                "verifier summary state must be an object of named counters",
+                failure_kind="implementation_defect",
+            )
+        leaked = sorted(
+            str(key)
+            for key in state
+            if any(marker in str(key).lower() for marker in _VERIFIER_FORBIDDEN_KEY_MARKERS)
+        )
+        if leaked:
+            raise ConsumableScenarioError(
+                "verifier_summary_leak",
+                f"verifier summary state carries identifier-shaped fields {leaked}",
+                failure_kind="implementation_defect",
+            )
+    return dict(summary)
+
 
 def _summarize_failures(
     failed_player: list[dict[str, Any]], failed_verifier: list[dict[str, Any]]
@@ -1038,10 +1171,9 @@ class ConsumableScenarioRunner:
     ) -> None:
         self.backend_factory = backend_factory
         self.evidence_root = Path(evidence_root)
-        self.namespace = {
-            "login": str(namespace.get("login", "?")),
-            "character": str(namespace.get("character", "?")),
-        }
+        # Hashed fixture correlation; raw login/character stay in the
+        # caller's scope and never enter evidence (CAI-TB-009).
+        self.correlation = _fixture_correlation(namespace)
 
     def run_all(self) -> dict[str, Any]:
         results = [self.run_one(scenario_id) for scenario_id in SCENARIO_IDS]
@@ -1061,28 +1193,34 @@ class ConsumableScenarioRunner:
         backend = self.backend_factory(scenario_id)
         run_id = f"consumables-{scenario_id}-{uuid.uuid4().hex}"
         bundle = new_bundle(self.evidence_root / run_id)
-        scenario = Scenario(bundle, self.namespace)
+        scenario = Scenario(bundle, {"fixture_correlation": self.correlation})
         failure_kind: str | None = None
         failure_detail: str | None = None
         assertions: list[dict[str, Any]] = []
         verifier_checks: list[dict[str, Any]] = []
         before: dict[str, Any] = {}
         after: dict[str, Any] = {}
-        verifier_before: dict[str, Any] = {}
-        verifier_after: dict[str, Any] = {}
+        verifier_summary_before: dict[str, Any] = {}
+        verifier_summary_after: dict[str, Any] = {}
         actions: list[dict[str, Any]] = []
         setup: Mapping[str, Any] = {}
+        traces: Mapping[str, Any] = {}
 
         try:
             scenario.begin()
             profile = profile_for(scenario_id)
+            # Static knowledge resolves privately inside administrative_setup
+            # (CAI-TB-008): the backend loads its configured artifact here;
+            # only a bounded load summary is ever surfaced.
             setup = scenario.admin_operation(
                 "consumable_fixture_setup", backend.setup, profile
             )
-            scenario.admin_operation("trace_lanes_allocate", backend.allocate_traces)
-            verifier_before = dict(
+            traces = scenario.admin_operation(
+                "trace_lanes_allocate", backend.allocate_traces
+            )
+            verifier_summary_before = _sanitize_verifier_summary(
                 scenario.verifier_operation(
-                    "verifier_snapshot_before", backend.verifier_snapshot
+                    "verifier_summary_before", backend.verifier_summary
                 )
             )
             bundle.write(
@@ -1090,9 +1228,10 @@ class ConsumableScenarioRunner:
                 {
                     "run_id": run_id,
                     "scenario_id": scenario_id,
-                    "fixture": dict(self.namespace),
+                    "fixture_correlation": self.correlation,
                     "profile": profile,
-                    "setup": dict(setup),
+                    "setup": _logical_setup_summary(setup),
+                    "traces": _logical_trace_handles(traces),
                     # Conservative capability labeling until real-backend runs.
                     "live_claim_status": "not_yet_run",
                     "graphical_dimension": "not_exercised",
@@ -1103,25 +1242,25 @@ class ConsumableScenarioRunner:
             before = dict(backend.snapshot())
             bundle.write("player-before.json", before)
             scenario.enter_phase("player_actions")
-            after, actions, assertions, specs = self._execute(scenario_id, backend, before, verifier_before)
+            after, actions, assertions, specs = self._execute(scenario_id, backend, before, verifier_summary_before)
             bundle.write("player-after.json", after)
             self._write_logs(bundle, actions)
             scenario.enter_phase("player_session_close")
             backend.close_session()
             scenario.enter_phase("verifier_checks")
-            verifier_after = dict(
+            verifier_summary_after = _sanitize_verifier_summary(
                 scenario.verifier_operation(
-                    "verifier_snapshot_after", backend.verifier_snapshot
+                    "verifier_summary_after", backend.verifier_summary
                 )
             )
-            bundle.write("verifier-before.json", verifier_before)
-            bundle.write("verifier-after.json", verifier_after)
+            bundle.write("verifier-before.json", verifier_summary_before)
+            bundle.write("verifier-after.json", verifier_summary_after)
             verifier_checks = [
                 evaluate_assertion(
                     spec["kind"],
                     spec,
-                    verifier_before=verifier_before,
-                    verifier_after=verifier_after,
+                    verifier_before=verifier_summary_before,
+                    verifier_after=verifier_summary_after,
                 )
                 for spec in specs
             ]
@@ -1131,29 +1270,30 @@ class ConsumableScenarioRunner:
                 assertions,
                 verifier_checks,
             )
-            bundle.write("client-trace-summary.json", dict(backend.client_trace_summary()))
-            bundle.write("server-trace-summary.json", dict(backend.server_trace_summary()))
+            bundle.write("client-trace-summary.json", _logical_trace_handles(dict(backend.client_trace_summary())))
+            bundle.write("server-trace-summary.json", _logical_trace_handles(dict(backend.server_trace_summary())))
             failure_kind, failure_detail = self._classify(
                 assertions, verifier_checks, failure_kind, failure_detail
             )
         except ConsumableScenarioError as error:
             failure_kind = error.failure_kind
-            failure_detail = f"{error.code}: {error}"
+            failure_detail = f"{error.code}: {_typed_error_detail(error)}"
         except TraceSessionError as error:
             failure_kind = "trace_defect"
-            failure_detail = f"trace_session.{error.code}: {error}"
+            failure_detail = f"trace_session.{error.code}: {_typed_error_detail(error)}"
         except Exception as error:  # noqa: BLE001 - preserve classified failed evidence
             failure_kind = "environment_defect"
-            failure_detail = f"{type(error).__name__}: {error}"
+            failure_detail = f"{_typed_environment_code(error)}: {_typed_error_detail(error)}"
         finally:
             self._complete_failure_artifacts(
                 bundle,
                 run_id=run_id,
                 scenario_id=scenario_id,
+                correlation=self.correlation,
                 before=before,
                 after=after,
-                verifier_before=verifier_before,
-                verifier_after=verifier_after,
+                verifier_before=verifier_summary_before,
+                verifier_after=verifier_summary_after,
                 actions=actions,
                 assertions=assertions,
                 verifier_checks=verifier_checks,
@@ -1165,7 +1305,10 @@ class ConsumableScenarioRunner:
             except Exception as error:  # noqa: BLE001 - cleanup failure is evidence
                 if failure_kind is None:
                     failure_kind = "environment_defect"
-                    failure_detail = f"cleanup failed: {type(error).__name__}: {error}"
+                    failure_detail = (
+                        f"cleanup_failed:{_typed_environment_code(error)}:"
+                        f"{_typed_error_detail(error)}"
+                    )
             result = scenario.finish(
                 success=failure_kind is None,
                 failure_kind=failure_kind,
@@ -1177,7 +1320,7 @@ class ConsumableScenarioRunner:
             "run_id": run_id,
             "success": bool(result["success"]),
             "failure": result.get("failure"),
-            "bundle": str(bundle.run_dir),
+            "run_handle": f"consumable-run:{run_id}",
         }
 
     def _execute(
@@ -1199,8 +1342,6 @@ class ConsumableScenarioRunner:
         )
         after = handler(ctx)
         return after, ctx.actions, ctx.assertions, ctx.specs
-
-
 
 
     @staticmethod
@@ -1290,6 +1431,7 @@ class ConsumableScenarioRunner:
         *,
         run_id: str,
         scenario_id: str,
+        correlation: str,
         before: Mapping[str, Any],
         after: Mapping[str, Any],
         verifier_before: Mapping[str, Any],
@@ -1303,6 +1445,7 @@ class ConsumableScenarioRunner:
             "manifest.json": {
                 "run_id": run_id,
                 "scenario_id": scenario_id,
+                "fixture_correlation": correlation,
                 "live_claim_status": "not_yet_run",
                 "graphical_dimension": "not_exercised",
             },

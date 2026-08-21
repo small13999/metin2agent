@@ -24,6 +24,7 @@ if str(TEST_DIR) not in sys.path:
     sys.path.insert(0, str(TEST_DIR))
 
 from evidence import REQUIRED_FILES  # noqa: E402
+import consumable_scenarios  # noqa: E402
 from consumable_scenarios import (  # noqa: E402
     CASE_HANDLERS,
     DEATH_PROFILE,
@@ -33,6 +34,9 @@ from consumable_scenarios import (  # noqa: E402
     SCENARIO_IDS,
     ConsumableScenarioError,
     ConsumableScenarioRunner,
+    _sanitize_verifier_summary,
+    _typed_environment_code,
+    _typed_error_detail,
     fixture_specs_for,
     profile_for,
 )
@@ -114,14 +118,25 @@ class FakeBackend:
             self.verifier_state["sp"] = self.verifier_state["max_sp"]
         if scenario_id == "reserve_floor":
             self.verifier_state["hp"] = 50
+        # The backend resolves each semantic class to an exact item
+        # privately through its configured knowledge (CAI-TB-008); the
+        # mapping below is backend-private and never enters evidence.
+        class_vnum = {
+            "hp_nodelay": 27001,
+            "sp_nodelay": 27004,
+            "hp_delayed": 27002,
+            "sp_delayed": 27005,
+        }
+        affect_class_vnum = {"grant_affect": 27006, "dispel_affect": 27007}
         for spec in fixture_specs_for(scenario_id):
+            vnum = spec.get("vnum") or class_vnum.get(
+                spec.get("usage_class"), affect_class_vnum.get(spec.get("affect_class"))
+            )
             self.inventory[spec["cell"]] = item(
-                spec["window"], spec["cell"], spec["vnum"], spec["count"]
+                spec["window"], spec["cell"], vnum, spec["count"]
             )
         if profile_for(scenario_id) == FULL_PROFILE:
-            filler = {
-                cell: item("inventory", cell, 27003) for cell in range(90)
-            }
+            filler = {cell: item("inventory", cell, 27003) for cell in range(90)}
             filler.update(self.inventory)
             self.inventory = filler
 
@@ -398,7 +413,8 @@ class FakeBackend:
 
     # -- verifier plane and traces -------------------------------------------
 
-    def verifier_snapshot(self):
+    def verifier_summary(self):
+        # Allowlisted summary only: named counters, no rows, no identifiers.
         return {
             "schema_version": 1,
             "provenance": "verifier_only",
@@ -473,7 +489,8 @@ class RunnerHarness(unittest.TestCase):
     def run_ok(self, scenario_id, defects=None) -> Path:
         summary = self.runner(defects).run_one(scenario_id)
         self.assertTrue(summary["success"], msg=summary.get("failure"))
-        return Path(summary["bundle"])
+        self.assertIn("run_handle", summary)
+        return self.only_bundle()
 
     def assert_player_kinds(self, bundle: Path, *kinds):
         assertions = self.read_json(bundle, "assertions.json")
@@ -531,9 +548,12 @@ class ContractTests(RunnerHarness):
         reserve = fixture_specs_for("reserve_floor")
         self.assertEqual([spec["count"] for spec in reserve], [1])
         add_remove = fixture_specs_for("affect_add_remove")
-        self.assertEqual([spec["vnum"] for spec in add_remove][-2:], [27006, 27007])
+        self.assertEqual(
+            [spec["affect_class"] for spec in add_remove[-2:]],
+            ["grant_affect", "dispel_affect"],
+        )
         expiry = fixture_specs_for("affect_expiry")
-        self.assertNotIn(27007, [spec["vnum"] for spec in expiry])
+        self.assertNotIn("dispel_affect", [spec.get("affect_class") for spec in expiry])
 
     def test_unknown_scenario_is_rejected_before_backend_creation(self):
         created = []
@@ -555,8 +575,10 @@ class HappyPathTests(RunnerHarness):
         ]
         self.assertEqual(failures, [], msg=json.dumps(failures, indent=1))
         self.assertEqual((summary["passed"], summary["failed"], summary["total"]), (17, 0, 17))
-        for entry in summary["results"]:
-            bundle = Path(entry["bundle"])
+        for entry, bundle in zip(
+            summary["results"], sorted(child for child in self.root.iterdir() if child.is_dir())
+        ):
+            self.assertEqual(entry["run_handle"], f"consumable-run:{entry['run_id']}")
             self.assertEqual(
                 sorted(path.name for path in bundle.iterdir()), sorted(REQUIRED_FILES)
             )
@@ -768,7 +790,7 @@ class FailurePathTests(RunnerHarness):
         summary = self.runner(defects).run_one(scenario_id)
         self.assertFalse(summary["success"])
         self.assertIsNotNone(summary["failure"])
-        return Path(summary["bundle"]), summary
+        return self.only_bundle(), summary
 
     def test_failed_player_transition_preserves_bundle_and_classification(self):
         bundle, summary = self._run_failed(
@@ -791,8 +813,8 @@ class FailurePathTests(RunnerHarness):
                 super().__init__(scenario_id)
                 self.snapshots_taken = 0
 
-            def verifier_snapshot(self):
-                payload = super().verifier_snapshot()
+            def verifier_summary(self):
+                payload = super().verifier_summary()
                 self.snapshots_taken += 1
                 if self.snapshots_taken >= 2:
                     payload["state"]["hp_delayed_stacks"] = 99
@@ -813,7 +835,7 @@ class FailurePathTests(RunnerHarness):
         self.backends.update(holder)
         self.assertFalse(summary["success"])
         self.assertEqual(summary["failure"]["kind"], "implementation_defect")
-        assertions = self.read_json(Path(summary["bundle"]), "assertions.json")
+        assertions = self.read_json(self.only_bundle(), "assertions.json")
         failed_verifier = [row for row in assertions["verifier_checks"] if not row["passed"]]
         self.assertEqual(len(failed_verifier), 1)
         detail = assertions["runner_failure"]
@@ -837,8 +859,9 @@ class FailurePathTests(RunnerHarness):
         bundle, summary = self._run_failed(
             "stale_consumable_handle", {"stale_consumable_handle": "cleanup_fails"}
         )
+        self.assertIn("cleanup_failed", summary["failure"]["detail"])
+        self.assertIn("environment_runtime_failure", summary["failure"]["detail"])
         self.assertEqual(summary["failure"]["kind"], "environment_defect")
-        self.assertIn("cleanup failed", summary["failure"]["detail"])
         self.assertTrue(self.backends["stale_consumable_handle"].cleaned)
         self.assertTrue(self.read_json(bundle, "result.json")["failure"])
 
@@ -855,8 +878,7 @@ class FailurePathTests(RunnerHarness):
 class LeakageTests(RunnerHarness):
     def test_no_privileged_material_enters_any_artifact(self):
         summary = self.runner().run_one("autohunt_recovery")
-        self.assertTrue(summary["success"], msg=summary.get("failure"))
-        bundle = Path(summary["bundle"])
+        bundle = self.only_bundle()
         forbidden = ("[redacted:", "password", "sql", "raw_packet", "verifier_telemetry")
         for artifact in sorted(bundle.iterdir()):
             text = artifact.read_text(encoding="utf-8").lower()
@@ -879,6 +901,98 @@ class LeakageTests(RunnerHarness):
         for scenario_id in SCENARIO_IDS:
             self.assertIn(scenario_id, CASE_HANDLERS)
 
+
+class BoundaryAdversarialTests(RunnerHarness):
+    """Adversarial coverage for CAI-TB-008/009/010/012."""
+
+    POTION_VNUMS = (27001, 27002, 27004, 27005, 27006, 27007, 27003)
+
+    def _artifact_texts(self, bundle: Path) -> dict[str, str]:
+        return {
+            artifact.name: artifact.read_text(encoding="utf-8")
+            for artifact in sorted(bundle.iterdir())
+        }
+
+    def test_no_potion_or_affect_vnums_in_runner_vocabulary(self):
+        # The runner module itself must not embed potion/affect vnums.
+        source = Path(consumable_scenarios.__file__).read_text(encoding="utf-8")
+        for vnum in self.POTION_VNUMS:
+            self.assertNotIn(str(vnum), source, msg=f"runner embeds vnum {vnum}")
+
+    def test_fixture_specs_carry_semantic_classes_only(self):
+        for scenario_id in SCENARIO_IDS:
+            for spec in fixture_specs_for(scenario_id):
+                self.assertNotIn("vnum", spec, msg=f"{scenario_id}: {spec}")
+                self.assertTrue(
+                    "usage_class" in spec or "affect_class" in spec,
+                    msg=f"{scenario_id}: {spec} lacks a semantic class",
+                )
+
+    def test_raw_verifier_shaped_input_is_rejected_fail_closed(self):
+        raw_snapshot = {
+            "schema_version": 1,
+            "provenance": "verifier_only",
+            "rows": [
+                {"item_id": 424242, "owner_id": 17, "account_id": 3, "char_id": 9},
+            ],
+            "state": {"player_id": 5},
+        }
+        for payload in (
+            raw_snapshot,
+            {"state": {"item_id": 1}},
+            {"state": {"host_path": "/var/lib/mysql"}},
+            {"raw_rows": []},
+            "not-an-object",
+        ):
+            with self.assertRaises(ConsumableScenarioError) as caught:
+                _sanitize_verifier_summary(payload)
+            self.assertIn(
+                caught.exception.code,
+                {"verifier_summary_invalid", "verifier_summary_leak"},
+            )
+
+    def test_allowlisted_verifier_summary_passes_sanitizer(self):
+        clean = {
+            "schema_version": 1,
+            "provenance": "verifier_only",
+            "captured_at_utc": "2026-08-21T12:00:01Z",
+            "state": {"hp_stacks": 9, "yang": 1000},
+        }
+        self.assertEqual(_sanitize_verifier_summary(clean), clean)
+
+    def test_unexpected_errors_map_to_typed_codes_without_message_text(self):
+        class HostileError(RuntimeError):
+            def __str__(self):
+                return "/secret/host/path password=hunter2 SELECT * FROM player"
+
+        error = HostileError("boom")
+        code = _typed_environment_code(error)
+        detail = _typed_error_detail(error)
+        self.assertEqual(code, "environment_runtime_failure")
+        self.assertEqual(detail, "HostileError")
+        self.assertNotIn("password", detail)
+        self.assertNotIn("/", detail)
+
+    def test_results_and_manifests_expose_logical_handles_not_paths(self):
+        summary = self.runner().run_one("affect_add_remove")
+        self.assertTrue(summary["success"], msg=summary.get("failure"))
+        self.assertNotIn("bundle", summary)
+        self.assertTrue(summary["run_handle"].startswith("consumable-run:"))
+        for name, text in self._artifact_texts(self.only_bundle()).items():
+            self.assertNotIn(str(self.root), text, msg=f"{name} leaks the host root")
+            self.assertNotIn("/tmp/", text, msg=f"{name} leaks a filesystem path")
+
+    def test_manifest_carries_hashed_correlation_not_login_or_character(self):
+        self.run_ok("reserve_floor")
+        manifest = self.read_json(self.only_bundle(), "manifest.json")
+        setup = self.read_json(self.only_bundle(), "setup.json")
+        result = self.read_json(self.only_bundle(), "result.json")
+        for artifact in (manifest, setup, result):
+            blob = json.dumps(artifact)
+            self.assertNotIn("m2l0123456789", blob)
+            self.assertNotIn("M2L0123456789", blob)
+        self.assertEqual(manifest["fixture_correlation"], self.runner().correlation)
+        self.assertRegex(manifest["fixture_correlation"], r"^[0-9a-f]{16}$")
 
 if __name__ == "__main__":
     unittest.main()
