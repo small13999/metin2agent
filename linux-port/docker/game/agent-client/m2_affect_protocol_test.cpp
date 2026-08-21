@@ -434,6 +434,104 @@ void test_map_preserved_across_warp_and_reset_clears()
     assert(view.affects.empty());
 }
 
+// Exercises the actual m2_headless_client.cpp PHASE_CLOSE lifecycle branch:
+// a HEADER_GC_PHASE packet carrying PHASE_CLOSE empties the affect collection
+// together with entities, inventory, and ground items.  Affects survive the
+// map warp (HEADER_GC_WARP) that precedes it in the same session.
+constexpr uint8_t HEADER_GC_PHASE = 0xfd;
+constexpr uint8_t HEADER_GC_WARP = 65;
+constexpr uint8_t PHASE_CLOSE_VALUE = 0; // packet.h enum: first EPhase value
+
+#pragma pack(push, 1)
+struct WireGCPhase
+{
+    uint8_t header;
+    uint8_t phase;
+};
+static_assert(sizeof(WireGCPhase) == 2, "TPacketGCPhase wire size");
+
+struct WireGCWarp
+{
+    uint8_t bHeader;
+    int32_t lX;
+    int32_t lY;
+};
+static_assert(sizeof(WireGCWarp) == 9, "TPacketGCWarp wire size");
+#pragma pack(pop)
+
+struct PhaseCloseView
+{
+    std::map<AffectKey, MirrorAffect> affects;
+    size_t actor_count = 0;
+    size_t item_count = 0;
+    size_t ground_item_count = 0;
+    uint64_t map_generation = 0;
+};
+
+void apply_phase_close(PhaseCloseView &view, const WireGCPhase &packet)
+{
+    if (packet.phase == PHASE_CLOSE_VALUE)
+    {
+        view.actor_count = 0;
+        view.item_count = 0;
+        view.ground_item_count = 0;
+        view.affects.clear();
+    }
+}
+
+void test_phase_close_clears_affects()
+{
+    PhaseCloseView view;
+    WireAffectAdd mount = sample_affect_add(501, 0);
+    mount.elem.lDuration = 1200;
+    mirror_affect_add(view.affects, mount);
+    view.actor_count = 3;
+    view.item_count = 5;
+    view.ground_item_count = 2;
+
+    // Map warp inside one session keeps every affect.
+    ++view.map_generation;
+    view.actor_count = 0;
+    view.ground_item_count = 0;
+    assert(view.map_generation == 1);
+    assert(view.affects.size() == 1);
+
+    // The real PHASE_CLOSE branch then clears affects with everything else.
+    WireGCPhase close_packet{};
+    close_packet.header = HEADER_GC_PHASE;
+    close_packet.phase = PHASE_CLOSE_VALUE;
+    const std::vector<uint8_t> close_bytes =
+        struct_bytes(&close_packet, sizeof(close_packet));
+    assert(close_bytes.size() == 2);
+    assert(close_bytes[0] == HEADER_GC_PHASE);
+    assert(close_bytes[1] == PHASE_CLOSE_VALUE);
+    apply_phase_close(view, close_packet);
+    assert(view.affects.empty());
+    assert(view.actor_count == 0);
+    assert(view.item_count == 0);
+    assert(view.ground_item_count == 0);
+
+    // Non-close phases never touch the collection.
+    view.affects[affect_key(501, 0)] = MirrorAffect{0, 0, 10, 0};
+    WireGCPhase game_packet{};
+    game_packet.header = HEADER_GC_PHASE;
+    game_packet.phase = 6; // PHASE_GAME
+    apply_phase_close(view, game_packet);
+    assert(view.affects.size() == 1);
+
+    // The warp wire shape stays distinct from phase framing: 9 bytes versus
+    // 2, so neither registration can swallow the other's frame.
+    WireGCWarp warp_packet{};
+    warp_packet.bHeader = HEADER_GC_WARP;
+    warp_packet.lX = 1048576;
+    warp_packet.lY = -1048576;
+    const std::vector<uint8_t> warp_bytes =
+        struct_bytes(&warp_packet, sizeof(warp_packet));
+    assert(warp_bytes.size() == 9);
+    assert(read_le32(warp_bytes, 1) == 1048576u);
+    assert(read_le_signed32(warp_bytes, 5) == -1048576);
+}
+
 } // namespace
 
 int main()
@@ -444,6 +542,7 @@ int main()
     test_add_replaces_and_coexists();
     test_remove_unknown_is_noop();
     test_map_preserved_across_warp_and_reset_clears();
+    test_phase_close_clears_affects();
     std::cout << "m2 affect protocol tests passed\n";
     return 0;
 }

@@ -1608,6 +1608,7 @@ private:
                 view_.actors.clear();
                 view_.items.clear();
                 view_.ground_items.clear();
+                view_.affects.clear();
             }
             return;
         }
