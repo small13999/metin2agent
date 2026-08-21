@@ -1,7 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "agent-harness/static_knowledge.schema.json",
-  "title": "Static knowledge artifact (schema v1)",
   "description": "Normalized private static knowledge generated from exact r40250 item proto/name extracts, C++ point/affect enum definitions, and effective build features. Raw parser tokens and parser-decoded bits are preserved side by side; HP/SP delayed/nodelay/continue facts are normalized from item-type/subtype symbols and value columns, never vnum sets. Logical paths are relative identifiers; host paths, raw private rows, source text, packet payloads, and secrets are prohibited.",
   "type": "object",
   "additionalProperties": false,
@@ -22,7 +20,7 @@
       "additionalProperties": false,
       "required": ["kind", "generator_version", "created_at", "digest"],
       "properties": {
-        "kind": { "const": "static_knowledge" },
+        "kind": { "const": "metin2_static_knowledge" },
         "generator_version": { "type": "string", "minLength": 1 },
         "created_at": {
           "type": "string",
@@ -93,7 +91,7 @@
     "logicalPath": {
       "type": "string",
       "minLength": 1,
-      "pattern": "^(?!/)(?!~)(?![A-Za-z]:)[^\\\\]+$/",
+      "pattern": "^[^/~:][^\\\\:]*$",
       "description": "Relative logical identifier; never a host path."
     },
     "inputEntry": {
@@ -271,7 +269,7 @@
       "additionalProperties": false,
       "required": ["symbol", "value"],
       "properties": {
-        "symbol": { "type": "string", "minLength": 1 },
+        "symbol": { "type": ["string", "null"], "minLength": 1 },
         "value": { "type": "integer", "minimum": 0 }
       }
     },

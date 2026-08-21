@@ -33,9 +33,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import jsonschema  # noqa: E402
+
 import knowledge_generator as kg  # noqa: E402
 
 FIXTURES = HERE / "fixtures" / "knowledge"
+SCHEMA = json.loads((HERE / "static_knowledge.schema.json").read_text(encoding="utf-8"))
 
 BASE_SPEC = {
     "provenance": {
@@ -192,6 +195,26 @@ class ValidGenerationTests(GenerationTestCase):
             self.assertNotIn(":", entry["path"])
         self.assertEqual(provenance["features"]["LC_IsYMIR"], "false")
         self.assertEqual(provenance["abi"], "-m32 packed")
+
+    def test_generated_artifact_matches_shipped_schema(self):
+        jsonschema.validate(self.artifact, SCHEMA)
+
+    def test_written_artifact_file_matches_shipped_schema(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "artifact.json"
+            kg.generate(copy.deepcopy(BASE_SPEC), FIXTURES, out)
+            jsonschema.validate(json.loads(out.read_text(encoding="utf-8")), SCHEMA)
+
+    def test_schema_kind_const_matches_generator_and_runtime(self):
+        const = SCHEMA["properties"]["artifact"]["properties"]["kind"]["const"]
+        self.assertEqual(const, kg.ARTIFACT_KIND)
+        self.assertEqual(const, "metin2_static_knowledge")
+
+    def test_artifact_with_wrong_kind_fails_schema_validation(self):
+        mismatched = copy.deepcopy(self.artifact)
+        mismatched["artifact"]["kind"] = "static_knowledge"
+        with self.assertRaises(jsonschema.ValidationError):
+            jsonschema.validate(mismatched, SCHEMA)
 
 
 class DeterminismTests(GenerationTestCase):
