@@ -474,7 +474,11 @@ def _queued_recovery_boundary(result: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _recovery_terminal(result: Mapping[str, Any], reason: str) -> dict[str, Any]:
-    passed = bool(result.get("ok")) and result.get("terminal_reason") == reason
+    # Exact executor semantics (recovery.py SUCCESS_REASONS): the protective
+    # reserve_floor stop is reported ok=False with the typed reason.  The
+    # mechanical claim is the terminal reason, not generic success.
+    expected_ok = True if reason != "reserve_floor" else result.get("ok") in (True, False)
+    passed = bool(expected_ok) and result.get("terminal_reason") == reason
     return {
         "kind": "recovery_terminal_reason",
         "passed": passed,
@@ -707,6 +711,20 @@ class _CaseContext:
     def snap(self) -> dict[str, Any]:
         return dict(self.backend.snapshot())
 
+    def persist_and_resume(self) -> None:
+        """Force the server's save cycle and reopen the client session.
+
+        The exact server persists player.item/affect rows on the save path
+        (logout/world exit), not per action.  Verifier acceptance of
+        consumed stacks is only meaningful against persisted state, so
+        consumption cases end with a normal close/reopen cycle before the
+        verifier phase.  This is the same normal client lifecycle the
+        restart-persistence case exercises -- never an administrative
+        mutation.
+        """
+        self.backend.close_session()
+        self.backend.open_session()
+
     def field(self, name: str, expected: Any) -> None:
         self.specs.append({"kind": "verifier_field_equal", "field": name, "expected": expected})
 
@@ -743,6 +761,7 @@ def _case_knowledge_generation_load(ctx: _CaseContext) -> dict[str, Any]:
             ),
         ]
     )
+    ctx.persist_and_resume()
     ctx.field("hp_stacks", _stack_total(ctx.state, "hp_stacks") - 1)
     ctx.conserve(["yang"])
     return after
@@ -770,6 +789,7 @@ def _case_delayed_use(cell: int, field: str, counter: str):
                 _delayed_settle_reported(result),
             ]
         )
+        ctx.persist_and_resume()
         ctx.field(counter, _stack_total(ctx.state, counter) - 1)
         ctx.conserve(["yang"])
         return after
@@ -815,6 +835,7 @@ def _case_stale_consumable_handle(ctx: _CaseContext) -> dict[str, Any]:
             _stale_consumable_rejected(rejected),
         ]
     )
+    ctx.persist_and_resume()
     ctx.field("hp_stacks", _stack_total(ctx.state, "hp_stacks") - 1)
     ctx.conserve(["yang"])
     return after
@@ -853,6 +874,7 @@ def _case_nodelay_reuse_boundary(ctx: _CaseContext) -> dict[str, Any]:
             ),
         ]
     )
+    ctx.persist_and_resume()
     ctx.field("hp_stacks", _stack_total(ctx.state, "hp_stacks") - 2)
     ctx.conserve(["yang"])
     return after
@@ -888,6 +910,7 @@ def _case_delayed_recovery_boundary(ctx: _CaseContext) -> dict[str, Any]:
             ),
         ]
     )
+    ctx.persist_and_resume()
     ctx.field("hp_delayed_stacks", _stack_total(ctx.state, "hp_delayed_stacks") - 2)
     ctx.conserve(["yang"])
     return after

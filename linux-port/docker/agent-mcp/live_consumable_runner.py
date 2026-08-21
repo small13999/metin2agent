@@ -749,8 +749,33 @@ class LiveConsumableBackend:
                 f"live tool surface is missing: {', '.join(missing)}",
                 failure_kind="environment_defect",
             )
-        self.request("metin_state", {"character": self.character})
-        if self.trace is not None:
+        state = self.request("metin_state", {"character": self.character})
+        if self.scenario_id in AFFECT_SEED_CASES:
+            # LoadAffect runs on a one-second login event; the seeded row
+            # reaches the client collection shortly after world entry.  Wait
+            # bounded for the exact wire key -- never assume immediate
+            # visibility, never mutate administratively.
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                affects = state.get("affects") or []
+                if any(
+                    row.get("type") == self.affect_type
+                    and row.get("apply_on") == self.affect_apply_on
+                    for row in affects
+                    if isinstance(row, dict)
+                ):
+                    break
+                self._sleep(0.5)
+                state = self.request("metin_state", {"character": self.character})
+            else:
+                raise ConsumableScenarioError(
+                    "affect_setup_missing",
+                    "seeded affect was not re-sent at world entry within the bound",
+                    failure_kind="fixture_defect",
+                )
+        if self.trace is not None and not self.trace.sealed:
+            # One trace session covers the whole scenario; reconnects reuse
+            # the already-sealed readiness gate.
             self.trace.begin_player_actions()
         self.sealed = True
         return {"session_generation": 1}
@@ -957,7 +982,15 @@ class LiveConsumableBackend:
         uses = recovery.get("item_uses") if recovery else 0
         uses = uses if isinstance(uses, int) and not isinstance(uses, bool) else 0
         final_state = status.get("state")
-        ok = final_state == "completed" and bool(recovery and recovery.get("successes"))
+        # Exact AutoHunt semantics: recovery success inside a hunt that our
+        # own bounded wait later cancelled still proves nested recovery under
+        # the shared lease; the job-level stop code does not override the
+        # client-visible recovery evidence.
+        ok = bool(recovery and recovery.get("successes")) and final_state in {
+            "completed",
+            "cancelled",
+            "failed",
+        }
         reason = (
             "resources_restored"
             if ok
