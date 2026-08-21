@@ -1,0 +1,8 @@
+VNUM	LOCALE_NAME
+27001	Red Potion(S)
+27004	Blue Potion(S)
+71018	Vitality Herb
+50613	Wild Ginseng
+10	Sword+0
+11	Sword+1
+12	Sword+2

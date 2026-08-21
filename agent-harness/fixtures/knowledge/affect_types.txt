@@ -1,0 +1,9 @@
+// exact affect.h EAffectTypes extraction (synthetic fixture)
+AFFECT_NONE = 0,
+AFFECT_SLOW = 1,
+AFFECT_POISON = 2,
+AFFECT_BLEEDING = 7,
+AFFECT_FAINT = 9,
+AFFECT_BLOCK_CHAT = 253,
+AFFECT_REVIVE_INVISIBLE = 500,
+AFFECT_MAX_NUM = 1000,

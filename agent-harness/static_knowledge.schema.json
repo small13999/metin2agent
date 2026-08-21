@@ -1,0 +1,293 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "agent-harness/static_knowledge.schema.json",
+  "title": "Static knowledge artifact (schema v1)",
+  "description": "Normalized private static knowledge generated from exact r40250 item proto/name extracts, C++ point/affect enum definitions, and effective build features. Raw parser tokens and parser-decoded bits are preserved side by side; HP/SP delayed/nodelay/continue facts are normalized from item-type/subtype symbols and value columns, never vnum sets. Logical paths are relative identifiers; host paths, raw private rows, source text, packet payloads, and secrets are prohibited.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "artifact",
+    "provenance",
+    "items",
+    "points",
+    "affect_types",
+    "affect_bits",
+    "extensions"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "artifact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "generator_version", "created_at", "digest"],
+      "properties": {
+        "kind": { "const": "static_knowledge" },
+        "generator_version": { "type": "string", "minLength": 1 },
+        "created_at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        },
+        "digest": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_category", "locale", "abi", "features",
+        "input_manifest", "fingerprints"
+      ],
+      "properties": {
+        "source_category": { "type": "string", "minLength": 1 },
+        "locale": { "type": "string", "minLength": 1 },
+        "abi": { "type": "string", "minLength": 1 },
+        "source_tree_sha256": { "$ref": "#/$defs/nullableSha256" },
+        "source_patch_sha256": { "$ref": "#/$defs/nullableSha256" },
+        "features": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "input_manifest": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/inputEntry" }
+        },
+        "fingerprints": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["build_fingerprint"],
+          "properties": {
+            "build_fingerprint": { "$ref": "#/$defs/sha256" },
+            "input_manifest_digest": { "$ref": "#/$defs/sha256" }
+          }
+        }
+      }
+    },
+    "items": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[0-9]+$" },
+      "additionalProperties": { "$ref": "#/$defs/itemRecord" }
+    },
+    "points": { "$ref": "#/$defs/enumEntries" },
+    "affect_types": { "$ref": "#/$defs/enumEntries" },
+    "affect_bits": { "$ref": "#/$defs/enumEntries" },
+    "extensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mobs", "skills", "quests", "shops", "navigation"],
+      "properties": {
+        "mobs": { "const": {} },
+        "skills": { "const": {} },
+        "quests": { "const": {} },
+        "shops": { "const": {} },
+        "navigation": { "const": {} }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "nullableSha256": {
+      "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/sha256" }]
+    },
+    "logicalPath": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!~)(?![A-Za-z]:)[^\\\\]+$/",
+      "description": "Relative logical identifier; never a host path."
+    },
+    "inputEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "category", "size", "sha256", "encoding"],
+      "properties": {
+        "path": { "$ref": "#/$defs/logicalPath" },
+        "category": { "type": "string", "minLength": 1 },
+        "size": { "type": "integer", "minimum": 0 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "encoding": { "type": "string", "minLength": 1 }
+      }
+    },
+    "tokenBits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["raw_tokens", "decoded_bits"],
+      "properties": {
+        "raw_tokens": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "decoded_bits": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "limitEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slot", "type_symbol", "type_value", "value"],
+      "properties": {
+        "slot": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "type_symbol": { "type": "string", "minLength": 1 },
+        "type_value": { "type": "integer", "minimum": 0 },
+        "value": { "type": "integer" }
+      }
+    },
+    "applyEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["slot", "apply_index", "apply_symbol", "point_symbol", "value"],
+      "properties": {
+        "slot": { "type": "integer", "minimum": 0, "maximum": 2 },
+        "apply_index": { "type": "integer", "minimum": 0 },
+        "apply_symbol": { "type": "string", "minLength": 1 },
+        "point_symbol": { "anyOf": [{ "type": "null" }, { "type": "string", "minLength": 1 }] },
+        "value": { "type": "integer" }
+      }
+    },
+    "usageFacts": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mechanism", "hp", "sp"],
+          "properties": {
+            "mechanism": { "enum": ["delayed", "nodelay"] },
+            "hp": { "$ref": "#/$defs/resourceFact" },
+            "sp": { "$ref": "#/$defs/resourceFact" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mechanism", "hp", "sp"],
+          "properties": {
+            "mechanism": { "const": "continue" },
+            "hp": { "type": "null" },
+            "sp": { "type": "null" }
+          }
+        }
+      ]
+    },
+    "resourceFact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["absolute", "percent"],
+      "properties": {
+        "absolute": { "type": "integer", "minimum": 0 },
+        "percent": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "itemRecord": {
+      "type": "object",
+      "required": [
+        "vnum", "vnum_range", "source_name", "locale_name", "item_type",
+        "subtype", "size", "anti_flags", "flags", "wear_flags",
+        "immune_flags", "gold", "shop_buy_price", "refined_vnum",
+        "refine_set", "magic_pct", "limits", "applies", "values",
+        "sockets", "specular", "gain_socket_pct", "addon_type",
+        "stackable", "stack_ceiling", "usage_class", "usage_facts"
+      ],
+      "properties": {
+        "vnum": { "type": "integer", "minimum": 1 },
+        "vnum_range": {
+          "anyOf": [
+            { "type": "null" },
+            {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": { "type": "integer", "minimum": 1 }
+            }
+          ]
+        },
+        "source_name": { "type": "string" },
+        "locale_name": { "type": "string", "minLength": 1 },
+        "item_type": { "$ref": "#/$defs/symbolValue" },
+        "subtype": {
+          "anyOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/symbolValue" }
+          ]
+        },
+        "size": { "type": "integer", "minimum": 1 },
+        "anti_flags": { "$ref": "#/$defs/tokenBits" },
+        "flags": { "$ref": "#/$defs/tokenBits" },
+        "wear_flags": { "$ref": "#/$defs/tokenBits" },
+        "immune_flags": { "$ref": "#/$defs/tokenBits" },
+        "gold": { "type": "integer", "minimum": 0 },
+        "shop_buy_price": { "type": "integer", "minimum": 0 },
+        "refined_vnum": { "type": "integer", "minimum": 0 },
+        "refine_set": { "type": "integer", "minimum": 0 },
+        "magic_pct": { "type": "integer" },
+        "limits": {
+          "type": "array",
+          "maxItems": 2,
+          "items": { "$ref": "#/$defs/limitEntry" }
+        },
+        "applies": {
+          "type": "array",
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/applyEntry" }
+        },
+        "values": {
+          "type": "array",
+          "minItems": 6,
+          "maxItems": 6,
+          "items": { "type": "integer" }
+        },
+        "sockets": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 3,
+          "items": { "type": "integer", "minimum": 0 }
+        },
+        "specular": { "type": "integer", "minimum": 0 },
+        "gain_socket_pct": { "type": "integer", "minimum": 0 },
+        "addon_type": { "type": "integer", "minimum": 0 },
+        "stackable": { "type": "boolean" },
+        "stack_ceiling": { "const": 200 },
+        "usage_class": {
+          "anyOf": [
+            { "type": "null" },
+            {
+              "type": "string",
+              "enum": [
+                "hp_recovery_delayed", "sp_recovery_delayed",
+                "hp_sp_recovery_delayed", "hp_instant", "sp_instant",
+                "hp_sp_instant", "recovery_continue"
+              ]
+            }
+          ]
+        },
+        "usage_facts": {
+          "anyOf": [
+            { "type": "null" }, { "$ref": "#/$defs/usageFacts" }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "symbolValue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["symbol", "value"],
+      "properties": {
+        "symbol": { "type": "string", "minLength": 1 },
+        "value": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "enumEntries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["symbol", "value"],
+        "properties": {
+          "symbol": { "type": "string", "minLength": 1 },
+          "value": { "type": "integer" },
+          "explicit_assignment": { "type": "boolean" },
+          "sentinel": { "type": "boolean" }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}

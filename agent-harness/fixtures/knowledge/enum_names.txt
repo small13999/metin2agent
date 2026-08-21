@@ -1,0 +1,14 @@
+# domain index symbol -- extraction lines from the exact ProtoReader.cpp maps
+item_type 0 ITEM_NONE
+item_type 1 ITEM_WEAPON
+item_type 3 ITEM_QUEST
+item_type 10 ITEM_ARMOR
+item_type 18 ITEM_USE
+apply 0 APPLY_NONE
+item_use_subtype 0 USE_NONE
+item_use_subtype 18 USE_POTION
+item_use_subtype 19 USE_POTION_NODELAY
+item_use_subtype 20 USE_POTION_CONTINUE
+apply 1 APPLY_MAX_HP
+apply 2 APPLY_MAX_SP
+apply 72 APPLY_STR
