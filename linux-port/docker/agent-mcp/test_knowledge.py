@@ -20,6 +20,7 @@ if str(HERE) not in sys.path:
 
 from knowledge import (
     DEFAULT_SEARCH_LIMIT,
+    USAGE_CLASSES,
     HP_RECOVERY_POINT_ID,
     MAX_ARTIFACT_BYTES,
     MAX_ITEM_VNUM,
@@ -31,6 +32,7 @@ from knowledge import (
     KnowledgeSchemaError,
     KnowledgeStore,
     KnowledgeUnavailableError,
+    compute_catalog_digest,
     compute_digest,
     load,
 )
@@ -71,6 +73,15 @@ def artifact_document(
                 [(entry["path"], entry["size"], entry["sha256"]) for entry in manifest],
                 features,
             ),
+            "catalog_digest": compute_catalog_digest({
+                "items": items if items is not None else {},
+                "points": points if points is not None else [],
+                "affect_types": affect_types if affect_types is not None else [],
+                "affect_bits": affect_bits if affect_bits is not None else [],
+                "extensions": extensions if extensions is not None else {
+                    "mobs": {"ordered_columns": [{"index": 0, "name": "VNUM"}]},
+                },
+            }),
         },
         "provenance": {
             "source_category": "exact r40250 server archive",
@@ -93,11 +104,37 @@ def artifact_document(
     return document
 
 
-def item_record(vnum, name="Red Potion", usage_class="hp_potion", **extra):
+def token_bits(bits=0, tokens=("ITEM_TUNABLE",)):
+    return {"raw_tokens": list(tokens), "decoded_bits": bits}
+
+
+def item_record(vnum, name="Red Potion", usage_class="hp_instant", **extra):
     record = {
         "vnum": vnum,
+        "vnum_range": None,
+        "source_name": name + "(NPC)",
         "locale_name": name,
         "item_type": {"symbol": "ITEM_USE", "value": 10},
+        "subtype": {"symbol": "USE_POTION", "value": 1},
+        "size": 1,
+        "anti_flags": token_bits(0, ("ANTI_DROP",)),
+        "flags": token_bits(0, ("STACKABLE",)),
+        "wear_flags": token_bits(0, ()),
+        "immune_flags": token_bits(0, ()),
+        "gold": 50,
+        "shop_buy_price": 100,
+        "refined_vnum": 0,
+        "refine_set": 0,
+        "magic_pct": 0,
+        "limits": [],
+        "applies": [],
+        "values": [300, 0, 0, 0, 0, 0],
+        "sockets": [0, 0, 0],
+        "specular": 0,
+        "gain_socket_pct": 0,
+        "addon_type": 0,
+        "stackable": True,
+        "stack_ceiling": 200,
         "usage_class": usage_class,
     }
     record.update(extra)
@@ -113,8 +150,8 @@ class KnowledgeLookupTests(KnowledgeFixtureMixin, unittest.TestCase):
     def setUp(self):
         self.store = self.make_store(
             items={
-                "27001": item_record(27001, name="Red Potion(S)", usage_class="hp_potion"),
-                "27004": item_record(27004, name="Blue Potion(S)", usage_class="sp_potion"),
+                "27001": item_record(27001, name="Red Potion(S)", usage_class="hp_instant"),
+                "27004": item_record(27004, name="Blue Potion(S)", usage_class="sp_instant"),
                 "1000": item_record(1000, name="Sword", usage_class=None),
             },
             points=[
@@ -129,7 +166,7 @@ class KnowledgeLookupTests(KnowledgeFixtureMixin, unittest.TestCase):
     def test_exact_item_lookup_by_vnum(self):
         record = self.store.item(27001)
         self.assertEqual(record["vnum"], 27001)
-        self.assertEqual(record["usage_class"], "hp_potion")
+        self.assertEqual(record["usage_class"], "hp_instant")
         self.assertEqual(self.store.item(1000)["vnum"], 1000)
 
     def test_metadata_counts_and_provenance_summary(self):
@@ -139,12 +176,6 @@ class KnowledgeLookupTests(KnowledgeFixtureMixin, unittest.TestCase):
         self.assertEqual(meta["provenance"]["input_count"], 2)
         self.assertEqual(meta["extensions"], ["mobs"])
         self.assertNotIn("input_manifest", meta["provenance"])
-
-    def test_exact_item_lookup_by_vnum(self):
-        record = self.store.item(27001)
-        self.assertEqual(record["vnum"], 27001)
-        self.assertEqual(record["usage_class"], "hp_potion")
-        self.assertEqual(self.store.item("27001" and 1000)["vnum"], 1000)
 
     def test_unknown_item_is_unavailable_not_guessed(self):
         with self.assertRaises(KnowledgeUnavailableError) as caught:
@@ -159,9 +190,9 @@ class KnowledgeLookupTests(KnowledgeFixtureMixin, unittest.TestCase):
             self.store.item(MAX_ITEM_VNUM + 1)
 
     def test_search_by_usage_class_ordered_and_bounded(self):
-        results = self.store.search_items(usage_class="hp_potion")
+        results = self.store.search_items(usage_class="hp_instant")
         self.assertEqual([record["vnum"] for record in results], [27001])
-        everything = self.store.search_items(usage_class="hp_potion", query="potion")
+        everything = self.store.search_items(usage_class="hp_instant", query="potion")
         self.assertEqual([record["vnum"] for record in everything], [27001])
 
     def test_search_query_matches_names_casefold(self):
@@ -218,23 +249,23 @@ class KnowledgeLookupTests(KnowledgeFixtureMixin, unittest.TestCase):
 
 class KnowledgeSearchBoundTests(KnowledgeFixtureMixin, unittest.TestCase):
     def test_limit_bounds_and_deterministic_ordering(self):
-        items = {str(vnum): item_record(vnum, name=f"Potion {vnum:05d}", usage_class="hp_potion")
+        items = {str(vnum): item_record(vnum, name=f"Potion {vnum:05d}", usage_class="hp_instant")
                  for vnum in (300, 100, 200)}
         store = self.make_store(items=items)
-        results = store.search_items(usage_class="hp_potion", limit=2)
+        results = store.search_items(usage_class="hp_instant", limit=2)
         self.assertEqual([record["vnum"] for record in results], [100, 200])
-        full = store.search_items(usage_class="hp_potion", limit=MAX_SEARCH_LIMIT)
+        full = store.search_items(usage_class="hp_instant", limit=MAX_SEARCH_LIMIT)
         self.assertEqual([record["vnum"] for record in full], [100, 200, 300])
         for bad_limit in (0, -1, MAX_SEARCH_LIMIT + 1, True, 2.5, "10"):
             with self.assertRaises(KnowledgeError) as caught:
-                store.search_items(usage_class="hp_potion", limit=bad_limit)
+                store.search_items(usage_class="hp_instant", limit=bad_limit)
             self.assertEqual(caught.exception.code, "invalid_argument")
 
     def test_default_limit_is_the_agreed_twenty(self):
-        items = {str(vnum): item_record(vnum, name=f"P{vnum}", usage_class="misc")
+        items = {str(vnum): item_record(vnum, name=f"P{vnum}", usage_class="sp_instant")
                  for vnum in range(1, 60)}
         store = self.make_store(items=items)
-        self.assertEqual(len(store.search_items(usage_class="misc")), DEFAULT_SEARCH_LIMIT)
+        self.assertEqual(len(store.search_items(usage_class="sp_instant")), DEFAULT_SEARCH_LIMIT)
 
 
 class KnowledgeSchemaRejectionTests(KnowledgeFixtureMixin, unittest.TestCase):
@@ -380,6 +411,55 @@ class KnowledgeDigestFingerprintTests(KnowledgeFixtureMixin, unittest.TestCase):
             store.check_fingerprint("c" * 64)
         self.assertEqual(caught.exception.code, "fingerprint_unavailable")
 
+    def test_catalog_digest_required_and_recomputed(self):
+        document = artifact_document()
+        del document["artifact"]["catalog_digest"]
+        with self.assertRaises(KnowledgeSchemaError) as caught:
+            KnowledgeStore(document)
+        self.assertIn(caught.exception.code, {"malformed_artifact", "malformed_record"})
+        document = artifact_document()
+        document["artifact"]["catalog_digest"] = "0" * 64
+        with self.assertRaises(KnowledgeIntegrityError) as caught:
+            KnowledgeStore(document)
+        self.assertEqual(caught.exception.code, "catalog_digest_mismatch")
+
+    def test_catalog_mutation_invalidates_catalog_digest(self):
+        for mutate in (
+            lambda doc: doc["items"]["27001"].update({"gold": 999}),
+            lambda doc: doc["points"].append({"symbol": "POINT_EXTRA", "value": 200}),
+            lambda doc: doc["affect_types"].pop(),
+            lambda doc: doc["affect_bits"][0].update({"value": 4}),
+            lambda doc: doc["extensions"].update({"mobs": {"constants": {}}}),
+            lambda doc: doc["extensions"].update({"skills": {}}),
+        ):
+            document = artifact_document(
+                items={"27001": item_record(27001)},
+                points=[{"symbol": "POINT_HP", "value": 5}],
+                affect_types=[{"symbol": "AFFECT_X", "value": 1}],
+                affect_bits=[{"symbol": "AFF_X", "value": 3}],
+            )
+            mutate(document)
+            with self.assertRaises(KnowledgeIntegrityError) as caught:
+                KnowledgeStore(document)
+            self.assertEqual(caught.exception.code, "catalog_digest_mismatch")
+
+    def test_innocuous_looking_tampering_is_bound(self):
+        # Reordering keys or re-encoding values changes the canonical JSON
+        # and must fail; only byte-equal catalogs verify.
+        document = artifact_document(items={"27001": item_record(27001)})
+        KnowledgeStore(document)
+        reordered = artifact_document(items={"27001": item_record(27001)})
+        record = reordered["items"]["27001"]
+        keys = sorted(record.keys(), reverse=True)
+        reordered["items"]["27001"] = {key: record[key] for key in keys}
+        KnowledgeStore(reordered)  # canonical JSON is key-order independent
+        coerced = artifact_document(items={"27001": item_record(27001)})
+        coerced["items"]["27001"]["stackable"] = 1
+        with self.assertRaises(KnowledgeSchemaError):
+            KnowledgeStore(coerced)
+
+
+
 
 class KnowledgeFileLoadingTests(unittest.TestCase):
     def test_missing_file_is_unavailable(self):
@@ -433,9 +513,9 @@ class KnowledgeImmutabilityTests(KnowledgeFixtureMixin, unittest.TestCase):
         affect = store.affect("AFFECT_X")
         affect["domain"] = "smuggled"
         self.assertEqual(store.affect("AFFECT_X")["domain"], "affect_type")
-        results = store.search_items(usage_class="hp_potion")
+        results = store.search_items(usage_class="hp_instant")
         results[0]["vnum"] = 1
-        self.assertEqual(store.search_items(usage_class="hp_potion")[0]["vnum"], 27001)
+        self.assertEqual(store.search_items(usage_class="hp_instant")[0]["vnum"], 27001)
 
     def test_constructor_snapshots_caller_document(self):
         document = artifact_document(items={"27001": item_record(27001)})

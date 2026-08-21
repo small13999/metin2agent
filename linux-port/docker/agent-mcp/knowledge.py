@@ -66,6 +66,18 @@ MAX_EXTENSION_SECTIONS = 32
 MAX_RECORD_KEYS = 128
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
 
+# Exact-source record bounds (common/length.h, common/item_length.h).
+ITEM_VALUES_MAX_NUM = 6
+ITEM_LIMIT_MAX_NUM = 2
+ITEM_APPLY_MAX_NUM = 3
+SOCKET_COUNT = 3
+STACK_CEILING = 200
+MAX_NAME_LENGTH = 64
+MAX_RAW_TOKENS = 32
+MAX_FLAG_BITS = 2**64 - 1
+SIGNED_32_MIN = -(2**31)
+SIGNED_32_MAX = 2**31 - 1
+
 # Exact-source bounds (common/length.h, game/src/packet.h): item vnums and
 # affect type/bit values travel as DWORD wire values; POINT_MAX_NUM=255
 # bounds point identifiers exclusively.
@@ -78,8 +90,99 @@ MAX_AFFECT_VALUE = 0xFFFFFFFF
 HP_RECOVERY_POINT_ID = 35
 SP_RECOVERY_POINT_ID = 36
 
+# Frozen normalized semantic consumable vocabulary (generator contract).
+USAGE_CLASSES = frozenset(
+    {
+        "hp_recovery_delayed",
+        "sp_recovery_delayed",
+        "hp_sp_recovery_delayed",
+        "hp_instant",
+        "sp_instant",
+        "hp_sp_instant",
+        "recovery_continue",
+    }
+)
+
 # Ordered item-record string fields scanned by search_items queries.
-NAME_FIELDS = ("locale_name", "source_name", "name")
+NAME_FIELDS = ("locale_name", "source_name")
+
+# Closed item-record allowlist; every generated field must be declared here
+# and unknown nested fields are rejected (boundary review CAI-TB-002).
+ITEM_FIELDS = frozenset(
+    {
+        "vnum",
+        "vnum_range",
+        "source_name",
+        "locale_name",
+        "item_type",
+        "subtype",
+        "size",
+        "anti_flags",
+        "flags",
+        "wear_flags",
+        "immune_flags",
+        "gold",
+        "shop_buy_price",
+        "refined_vnum",
+        "refine_set",
+        "magic_pct",
+        "limits",
+        "applies",
+        "values",
+        "sockets",
+        "specular",
+        "gain_socket_pct",
+        "addon_type",
+        "stackable",
+        "stack_ceiling",
+        "usage_class",
+    }
+)
+_ITEM_REQUIRED_FIELDS = ITEM_FIELDS - {"subtype"}
+_ITEM_NON_NEGATIVE_INTS = (
+    "gold",
+    "shop_buy_price",
+    "refined_vnum",
+    "refine_set",
+    "magic_pct",
+    "specular",
+    "gain_socket_pct",
+    "addon_type",
+)
+_FLAG_SETS = ("anti_flags", "flags", "wear_flags", "immune_flags")
+
+# Explicit allowlisted player-facing DTO projections; raw records never
+# cross the public boundary.
+_ITEM_DTO_FIELDS = (
+    "vnum",
+    "vnum_range",
+    "locale_name",
+    "source_name",
+    "item_type",
+    "subtype",
+    "size",
+    "values",
+    "limits",
+    "applies",
+    "sockets",
+    "stackable",
+    "stack_ceiling",
+    "usage_class",
+)
+_POINT_DTO_FIELDS = ("symbol", "value")
+_AFFECT_DTO_FIELDS = ("symbol", "value")
+
+# Catalog sections bound by artifact.catalog_digest, in generator order.
+_CATALOG_DIGEST_SECTIONS = ("items", "points", "affect_types", "affect_bits", "extensions")
+
+# Schema-only extension sections; this tranche publishes no records.
+EXTENSION_SECTIONS = {
+    "mobs": frozenset({"ordered_columns", "parser_symbol_maps", "constants"}),
+    "skills": frozenset(),
+    "quests": frozenset(),
+    "shops": frozenset(),
+    "navigation": frozenset(),
+}
 
 _TOP_LEVEL_SECTIONS = frozenset(
     {
@@ -93,7 +196,7 @@ _TOP_LEVEL_SECTIONS = frozenset(
         "extensions",
     }
 )
-_ARTIFACT_FIELDS = frozenset({"kind", "generator_version", "created_at", "digest"})
+_ARTIFACT_FIELDS = frozenset({"kind", "generator_version", "created_at", "digest", "catalog_digest"})
 _PROVENANCE_SUMMARY_FIELDS = ("source_category", "locale", "abi")
 _HEX64 = re.compile(r"\A[0-9a-fA-F]{64}\Z")
 _SYMBOL = re.compile(r"\A[A-Za-z0-9_]{1,64}\Z")
@@ -258,6 +361,16 @@ class KnowledgeStore:
             _section(document, "affect_bits"), "affect_bits", MAX_AFFECT_VALUE
         )
         self._extension_names = self._validate_extensions(document)
+        self._verify_catalog_digest(
+            self._artifact["catalog_digest"],
+            {
+                "items": document["items"],
+                "points": document["points"],
+                "affect_types": document["affect_types"],
+                "affect_bits": document["affect_bits"],
+                "extensions": document.get("extensions", {}),
+            },
+        )
 
     # -- loading ---------------------------------------------------------
 
@@ -307,8 +420,6 @@ class KnowledgeStore:
                 declared=declared.lower(),
             )
 
-    # -- public read-only API ---------------------------------------------
-
     def metadata(self) -> dict[str, Any]:
         """Bounded artifact/provenance summary; never raw records."""
         return copy.deepcopy(
@@ -336,7 +447,7 @@ class KnowledgeStore:
         record = self._items.get(vnum)
         if record is None:
             raise KnowledgeUnavailableError("unknown_item", "no item fact for vnum", vnum=vnum)
-        return copy.deepcopy(record)
+        return _projected(record, _ITEM_DTO_FIELDS)
 
     def search_items(
         self,
@@ -375,7 +486,7 @@ class KnowledgeStore:
                 continue
             if needle is not None and not _matches_query(record, needle):
                 continue
-            results.append(copy.deepcopy(record))
+            results.append(_projected(record, _ITEM_DTO_FIELDS))
             if len(results) >= limit:
                 break
         return results
@@ -385,7 +496,7 @@ class KnowledgeStore:
         record = self._numeric_lookup(id_or_name, self._points_by_value, self._points_by_symbol, MAX_POINT_ID)
         if record is None:
             raise KnowledgeUnavailableError("unknown_point", "no point definition", identifier=id_or_name)
-        return copy.deepcopy(record)
+        return {field: copy.deepcopy(record[field]) for field in _POINT_DTO_FIELDS}
 
     def affect(self, id_or_name: int | str) -> dict[str, Any]:
         """Exact affect lookup across the separate type and bit namespaces."""
@@ -423,7 +534,7 @@ class KnowledgeStore:
                 domains=sorted(domain for domain, _ in candidates),
             )
         domain, record = candidates[0]
-        result = copy.deepcopy(record)
+        result = {field: copy.deepcopy(record[field]) for field in _AFFECT_DTO_FIELDS}
         result["domain"] = domain
         return result
 
@@ -467,11 +578,25 @@ class KnowledgeStore:
         validated: dict[str, Any] = {
             "kind": KnowledgeStore._require_kind(artifact.get("kind")),
             "digest": _require_hex64(artifact.get("digest"), "artifact.digest"),
+            "catalog_digest": _require_hex64(
+                artifact.get("catalog_digest"), "artifact.catalog_digest"
+            ),
         }
         for optional in ("generator_version", "created_at"):
             if optional in artifact:
                 validated[optional] = _require_text(artifact[optional], f"artifact.{optional}", 64)
         return validated
+
+    @staticmethod
+    def _verify_catalog_digest(declared: str, sections: Mapping[str, Any]) -> None:
+        computed = compute_catalog_digest(sections)
+        if computed != declared.lower():
+            raise KnowledgeIntegrityError(
+                "catalog_digest_mismatch",
+                "recomputed catalog digest does not match the declared catalog_digest",
+                declared=declared.lower(),
+                computed=computed,
+            )
 
     @staticmethod
     def _validate_provenance(
@@ -555,18 +680,99 @@ class KnowledgeStore:
             key_vnum = int(key)
             _require_mapping(record, f"items.{key}")
             _reject_forbidden(record)
-            if len(record.keys()) > MAX_RECORD_KEYS:
+            unknown = sorted(str(field) for field in record.keys() if field not in ITEM_FIELDS)
+            if unknown:
                 raise KnowledgeSchemaError(
-                    "malformed_record", "item record exceeds the bounded field count", key=key
+                    "unknown_field", "unknown item record fields", key=key, fields=unknown
+                )
+            missing = sorted(_ITEM_REQUIRED_FIELDS - set(record.keys()))
+            if missing:
+                raise KnowledgeSchemaError(
+                    "malformed_record", "missing required item fields", key=key, fields=missing
                 )
             vnum = record.get("vnum")
-            if not _is_int(vnum) or vnum != key_vnum or not 0 <= vnum <= MAX_ITEM_VNUM:
+            if not _is_int(vnum) or vnum != key_vnum or not 1 <= vnum <= MAX_ITEM_VNUM:
                 raise KnowledgeSchemaError(
                     "malformed_record", "item record vnum must match its canonical key", key=key
                 )
+            vnum_range = record.get("vnum_range")
+            if vnum_range is not None:
+                if (
+                    not isinstance(vnum_range, list)
+                    or len(vnum_range) != 2
+                    or not all(_is_int(bound) and 1 <= bound <= MAX_ITEM_VNUM for bound in vnum_range)
+                ):
+                    raise KnowledgeSchemaError(
+                        "malformed_record", "item vnum_range must be null or two in-range integers", key=key
+                    )
+            for text_field in ("source_name", "locale_name"):
+                value = record.get(text_field)
+                if not isinstance(value, str) or not 1 <= len(value) <= MAX_NAME_LENGTH:
+                    raise KnowledgeSchemaError(
+                        "malformed_record", f"items.{key}.{text_field} must be a string of length 1..{MAX_NAME_LENGTH}", key=key
+                    )
+            KnowledgeStore._validate_symbol_value(record.get("item_type"), f"items.{key}.item_type")
+            subtype = record.get("subtype")
+            if subtype is not None:
+                KnowledgeStore._validate_symbol_value(subtype, f"items.{key}.subtype")
+            size = record.get("size")
+            if not _is_int(size) or not 1 <= size <= 255:
+                raise KnowledgeSchemaError("malformed_record", "item size must be an integer in [1, 255]", key=key)
+            for flag_set in _FLAG_SETS:
+                KnowledgeStore._validate_token_bits(record.get(flag_set), f"items.{key}.{flag_set}")
+            for int_field in _ITEM_NON_NEGATIVE_INTS:
+                value = record.get(int_field)
+                if not _is_int(value) or value < 0:
+                    raise KnowledgeSchemaError(
+                        "malformed_record", f"items.{key}.{int_field} must be a non-negative integer", key=key
+                    )
+            limits = record.get("limits")
+            if not isinstance(limits, list) or len(limits) > ITEM_LIMIT_MAX_NUM:
+                raise KnowledgeSchemaError(
+                    "malformed_record", f"item limits must be an array of at most {ITEM_LIMIT_MAX_NUM} entries", key=key
+                )
+            for entry in limits:
+                KnowledgeStore._validate_limit_entry(entry, key)
+            applies = record.get("applies")
+            if not isinstance(applies, list) or len(applies) > ITEM_APPLY_MAX_NUM:
+                raise KnowledgeSchemaError(
+                    "malformed_record", f"item applies must be an array of at most {ITEM_APPLY_MAX_NUM} entries", key=key
+                )
+            for entry in applies:
+                KnowledgeStore._validate_apply_entry(entry, key)
+            values = record.get("values")
+            if (
+                not isinstance(values, list)
+                or len(values) != ITEM_VALUES_MAX_NUM
+                or not all(_is_int(component) and SIGNED_32_MIN <= component <= SIGNED_32_MAX for component in values)
+            ):
+                raise KnowledgeSchemaError(
+                    "malformed_record",
+                    f"item values must be exactly {ITEM_VALUES_MAX_NUM} signed 32-bit integers",
+                    key=key,
+                )
+            sockets = record.get("sockets")
+            if (
+                not isinstance(sockets, list)
+                or len(sockets) != SOCKET_COUNT
+                or not all(_is_int(socket) and 0 <= socket <= SIGNED_32_MAX for socket in sockets)
+            ):
+                raise KnowledgeSchemaError(
+                    "malformed_record", f"item sockets must be exactly {SOCKET_COUNT} non-negative integers", key=key
+                )
+            stackable = record.get("stackable")
+            if not isinstance(stackable, bool):
+                raise KnowledgeSchemaError("malformed_record", "item stackable must be boolean", key=key)
+            ceiling = record.get("stack_ceiling")
+            if ceiling != STACK_CEILING:
+                raise KnowledgeSchemaError(
+                    "malformed_record", f"item stack_ceiling must be {STACK_CEILING}", key=key
+                )
             usage_class = record.get("usage_class")
-            if usage_class is not None:
-                _require_text(usage_class, f"items.{key}.usage_class", MAX_USAGE_CLASS_LENGTH)
+            if usage_class is not None and usage_class not in USAGE_CLASSES:
+                raise KnowledgeSchemaError(
+                    "unknown_usage_class", "item usage_class outside the frozen vocabulary", key=key
+                )
             validated[vnum] = dict(record)
         return validated
 
@@ -585,6 +791,13 @@ class KnowledgeStore:
         for record in records:
             _require_mapping(record, domain)
             _reject_forbidden(record)
+            if set(record.keys()) != {"symbol", "value"}:
+                raise KnowledgeSchemaError(
+                    "unknown_field",
+                    f"{domain} entries must be exactly {{symbol, value}}",
+                    domain=domain,
+                    fields=sorted(str(field) for field in record.keys()),
+                )
             symbol = _require_text(record.get("symbol"), f"{domain}.symbol", MAX_SYMBOL_LENGTH)
             if not _SYMBOL.match(symbol):
                 raise KnowledgeSchemaError(
@@ -606,7 +819,7 @@ class KnowledgeStore:
                 raise KnowledgeIntegrityError(
                     "duplicate_key", f"duplicate {domain} value", domain=domain, key=value
                 )
-            entry = dict(record)
+            entry = {"symbol": symbol, "value": value}
             by_symbol[symbol] = entry
             by_value[value] = entry
         return by_value, by_symbol
@@ -614,9 +827,8 @@ class KnowledgeStore:
     @staticmethod
     def _validate_extensions(document: Mapping[str, Any]) -> tuple[str, ...]:
         extensions = document.get("extensions")
-        if extensions is None:
-            return ()
-        _require_mapping(extensions, "extensions")
+        if not isinstance(extensions, Mapping):
+            raise KnowledgeSchemaError("malformed_artifact", "extensions must be a JSON object")
         if len(extensions) > MAX_EXTENSION_SECTIONS:
             raise KnowledgeSchemaError(
                 "malformed_artifact", "extensions exceed the bounded section count", limit=MAX_EXTENSION_SECTIONS
@@ -625,7 +837,114 @@ class KnowledgeStore:
             _require_text(name, "extensions section name", MAX_SYMBOL_LENGTH)
             _require_mapping(section, f"extensions.{name}")
             _reject_forbidden(section)
+            allowed = EXTENSION_SECTIONS.get(name)
+            if allowed is None:
+                raise KnowledgeSchemaError(
+                    "unknown_field", "unknown extension section", section=name
+                )
+            unknown = sorted(str(key) for key in section.keys() if key not in allowed)
+            if unknown:
+                raise KnowledgeSchemaError(
+                    "unknown_field", f"unknown fields in extensions.{name}", fields=unknown
+                )
         return tuple(sorted(str(name) for name in extensions.keys()))
+
+    @staticmethod
+    def _validate_symbol_value(value: Any, where: str) -> None:
+        if not isinstance(value, Mapping):
+            raise KnowledgeSchemaError("malformed_record", f"{where} must be a JSON object", record=where)
+        if set(value.keys()) - {"symbol", "value"}:
+            raise KnowledgeSchemaError(
+                "unknown_field", f"{where} allows only symbol/value fields", record=where
+            )
+        if "symbol" not in value or "value" not in value:
+            raise KnowledgeSchemaError("malformed_record", f"{where} requires symbol and value", record=where)
+        symbol = value["symbol"]
+        if symbol is not None and (not isinstance(symbol, str) or not 1 <= len(symbol) <= MAX_SYMBOL_LENGTH):
+            raise KnowledgeSchemaError(
+                "malformed_record", f"{where}.symbol must be a string of length 1..{MAX_SYMBOL_LENGTH} or null"
+            )
+        numeric = value["value"]
+        if not _is_int(numeric) or not 0 <= numeric <= 255:
+            raise KnowledgeSchemaError(
+                "malformed_record", f"{where}.value must be an integer in [0, 255]"
+            )
+
+    @staticmethod
+    def _validate_token_bits(value: Any, where: str) -> None:
+        if not isinstance(value, Mapping):
+            raise KnowledgeSchemaError("malformed_record", f"{where} must be a JSON object", record=where)
+        if set(value.keys()) != {"raw_tokens", "decoded_bits"}:
+            raise KnowledgeSchemaError(
+                "unknown_field", f"{where} must be exactly {{raw_tokens, decoded_bits}}"
+            )
+        tokens = value["raw_tokens"]
+        if (
+            not isinstance(tokens, list)
+            or len(tokens) > MAX_RAW_TOKENS
+            or not all(isinstance(token, str) and 1 <= len(token) <= MAX_SYMBOL_LENGTH for token in tokens)
+        ):
+            raise KnowledgeSchemaError(
+                "malformed_record",
+                f"{where}.raw_tokens must be at most {MAX_RAW_TOKENS} strings of length 1..{MAX_SYMBOL_LENGTH}",
+            )
+        bits = value["decoded_bits"]
+        if not _is_int(bits) or not 0 <= bits <= MAX_FLAG_BITS:
+            raise KnowledgeSchemaError(
+                "malformed_record", f"{where}.decoded_bits must be an integer in [0, 2^64-1]"
+            )
+
+    @staticmethod
+    def _validate_limit_entry(entry: Any, key: str) -> None:
+        _require_mapping(entry, f"items.{key} limit entry")
+        _reject_forbidden(entry)
+        unknown = sorted(str(field) for field in entry.keys() if field not in {"slot", "type_symbol", "type_value", "value"})
+        if unknown:
+            raise KnowledgeSchemaError("unknown_field", "unknown limit entry fields", key=key, fields=unknown)
+        missing = {"slot", "type_symbol", "type_value", "value"} - set(entry.keys())
+        if missing:
+            raise KnowledgeSchemaError("malformed_record", "missing limit entry fields", key=key, fields=sorted(missing))
+        slot = entry["slot"]
+        if not _is_int(slot) or not 0 <= slot <= ITEM_LIMIT_MAX_NUM - 1:
+            raise KnowledgeSchemaError("malformed_record", "limit slot must be an integer in [0, 1]", key=key)
+        type_symbol = entry["type_symbol"]
+        if not isinstance(type_symbol, str) or not 1 <= len(type_symbol) <= MAX_SYMBOL_LENGTH:
+            raise KnowledgeSchemaError("malformed_record", "limit type_symbol must be a bounded string", key=key)
+        type_value = entry["type_value"]
+        if not _is_int(type_value) or not 0 <= type_value <= 255:
+            raise KnowledgeSchemaError("malformed_record", "limit type_value must be an integer in [0, 255]", key=key)
+        value = entry["value"]
+        if not _is_int(value) or not SIGNED_32_MIN <= value <= SIGNED_32_MAX:
+            raise KnowledgeSchemaError("malformed_record", "limit value must be a signed 32-bit integer", key=key)
+
+    @staticmethod
+    def _validate_apply_entry(entry: Any, key: str) -> None:
+        _require_mapping(entry, f"items.{key} apply entry")
+        _reject_forbidden(entry)
+        allowed = {"slot", "apply_index", "apply_symbol", "point_symbol", "value"}
+        unknown = sorted(str(field) for field in entry.keys() if field not in allowed)
+        if unknown:
+            raise KnowledgeSchemaError("unknown_field", "unknown apply entry fields", key=key, fields=unknown)
+        missing = allowed - set(entry.keys())
+        if missing:
+            raise KnowledgeSchemaError("malformed_record", "missing apply entry fields", key=key, fields=sorted(missing))
+        slot = entry["slot"]
+        if not _is_int(slot) or not 0 <= slot <= ITEM_APPLY_MAX_NUM - 1:
+            raise KnowledgeSchemaError("malformed_record", "apply slot must be an integer in [0, 2]", key=key)
+        apply_index = entry["apply_index"]
+        if not _is_int(apply_index) or not 0 <= apply_index <= ITEM_APPLY_MAX_NUM - 1:
+            raise KnowledgeSchemaError("malformed_record", "apply_index must be an integer in [0, 2]", key=key)
+        apply_symbol = entry["apply_symbol"]
+        if not isinstance(apply_symbol, str) or not 1 <= len(apply_symbol) <= MAX_SYMBOL_LENGTH:
+            raise KnowledgeSchemaError("malformed_record", "apply_symbol must be a bounded string", key=key)
+        point_symbol = entry["point_symbol"]
+        if point_symbol is not None and (
+            not isinstance(point_symbol, str) or not 1 <= len(point_symbol) <= MAX_SYMBOL_LENGTH
+        ):
+            raise KnowledgeSchemaError("malformed_record", "point_symbol must be a bounded string or null", key=key)
+        value = entry["value"]
+        if not _is_int(value) or not SIGNED_32_MIN <= value <= SIGNED_32_MAX:
+            raise KnowledgeSchemaError("malformed_record", "apply value must be a signed 32-bit integer", key=key)
 
     # -- lookups -------------------------------------------------------------
 
@@ -647,6 +966,24 @@ class KnowledgeStore:
         raise KnowledgeError(
             "invalid_argument", "point identifier must be an integer or symbolic name", identifier=id_or_name
         )
+
+
+
+def _projected(record: Mapping[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+    """Explicit allowlisted projection; raw records never cross the boundary."""
+    return {field: copy.deepcopy(record[field]) for field in fields if field in record}
+
+
+def compute_catalog_digest(sections: Mapping[str, Any]) -> str:
+    """SHA-256 of canonical JSON over exactly the normalized catalog sections.
+
+    Must stay byte-identical to the generator recipe: json.dumps with
+    sort_keys=True, separators=(",", ":"), ensure_ascii=True over
+    {"items", "points", "affect_types", "affect_bits", "extensions"}.
+    """
+    catalog = {name: sections[name] for name in _CATALOG_DIGEST_SECTIONS if name in sections}
+    canonical = json.dumps(catalog, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _matches_query(record: Mapping[str, Any], needle: str) -> bool:
