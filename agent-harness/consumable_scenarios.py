@@ -1,0 +1,1354 @@
+#!/usr/bin/env python3
+"""Deterministic consumable/affect/recovery scenarios over a Lab backend.
+
+Table-driven runner for the Core Adventuring I live case suite
+(KNOWLEDGE-RECOVERY-ARCHITECTURE.md, "Lab acceptance").  The runner owns
+phase ordering, immutable evidence, mechanical assertions, and failure
+classification; the injected backend owns environment-specific fixture,
+trace, client-session, semantic-action, and verifier operations.  No
+privileged operation is exposed to the player session, no verifier fact
+ever completes a player action, and static knowledge (artifact path,
+build fingerprint, potion semantics) comes only from the backend's
+explicitly configured load -- never embedded here.
+
+Every case pairs player-visible transition assertions (evaluated in the
+player phases) with separately stored verifier-plane checks (evaluated
+only in ``verifier_checks``).  Bundles are labeled ``not_yet_run``:
+coverage here is fully synthetic until operated against the real Lab,
+and no graphical dimension is claimed anywhere.
+
+This module belongs to the host-side Development Lab.  The player MCP
+server MUST NOT import it (DEVELOPMENT-TOOLKIT.md, trust architecture).
+"""
+
+from __future__ import annotations
+
+import copy
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping, Protocol
+
+from evidence import EvidenceBundle, REQUIRED_FILES, new_bundle
+from scenario import Scenario, evaluate_assertion
+from trace_session import TraceSessionError
+
+SCENARIO_IDS = (
+    "knowledge_generation_load",
+    "hp_delayed_use",
+    "sp_delayed_use",
+    "hp_full_reject",
+    "sp_full_reject",
+    "stale_consumable_handle",
+    "nodelay_reuse_boundary",
+    "delayed_recovery_boundary",
+    "reserve_floor",
+    "out_of_consumables",
+    "affect_add_remove",
+    "affect_expiry",
+    "affect_death",
+    "affect_map_preserve",
+    "affect_reconnect_reset",
+    "autohunt_recovery",
+    "consumable_restart_persistence",
+)
+
+NORMAL_PROFILE = "consumable_nodelay"
+DELAYED_PROFILE = "consumable_delayed"
+FULL_PROFILE = "consumable_full"
+DEATH_PROFILE = "consumable_affect_death"
+
+_DELAYED_CASES = frozenset(
+    {
+        "hp_delayed_use",
+        "sp_delayed_use",
+        "delayed_recovery_boundary",
+        "reserve_floor",
+        "autohunt_recovery",
+    }
+)
+_FULL_CASES = frozenset({"hp_full_reject", "sp_full_reject"})
+_DEATH_CASES = frozenset({"affect_death"})
+_AFFECT_GRANT_CASES = frozenset(
+    {
+        "affect_add_remove",
+        "affect_expiry",
+        "affect_death",
+        "affect_map_preserve",
+        "affect_reconnect_reset",
+    }
+)
+
+#: Client-visible affect wire fields (exact r40250 GC headers 126/127).
+_AFFECT_FIELDS = ("type", "apply_on", "apply_value", "flag", "duration", "sp_cost")
+
+
+def profile_for(scenario_id: str) -> str:
+    """Return the declared naturally attainable fixture profile."""
+    if scenario_id in _FULL_CASES:
+        return FULL_PROFILE
+    if scenario_id in _DEATH_CASES:
+        return DEATH_PROFILE
+    if scenario_id in _DELAYED_CASES:
+        return DELAYED_PROFILE
+    return NORMAL_PROFILE
+
+
+def fixture_specs_for(scenario_id: str) -> list[dict[str, Any]]:
+    """Return the exact naturally attainable seed records for one case."""
+    if scenario_id not in SCENARIO_IDS:
+        raise ConsumableScenarioError(
+            "scenario_unknown", f"unknown consumable scenario: {scenario_id}"
+        )
+    if scenario_id == "out_of_consumables":
+        return []
+    if scenario_id == "reserve_floor":
+        # Exactly the protected candidate count: recovery must stop without
+        # consuming the final protected stack.
+        return [{"window": "inventory", "cell": 0, "vnum": 27001, "count": 1}]
+    if scenario_id == "stale_consumable_handle":
+        # A single unit: the first successful use empties the cell, so the
+        # retained handle is genuinely stale on the second attempt.
+        return [{"window": "inventory", "cell": 0, "vnum": 27001, "count": 1}]
+    specs = [
+        {"window": "inventory", "cell": 0, "vnum": 27001, "count": 10},
+        {"window": "inventory", "cell": 1, "vnum": 27004, "count": 10},
+        {"window": "inventory", "cell": 2, "vnum": 27002, "count": 5},
+        {"window": "inventory", "cell": 3, "vnum": 27005, "count": 5},
+    ]
+    if scenario_id == "affect_add_remove":
+        specs.append({"window": "inventory", "cell": 6, "vnum": 27006, "count": 1})
+        specs.append({"window": "inventory", "cell": 7, "vnum": 27007, "count": 1})
+    elif scenario_id in _AFFECT_GRANT_CASES:
+        specs.append({"window": "inventory", "cell": 6, "vnum": 27006, "count": 1})
+    return specs
+
+
+class ConsumableScenarioError(RuntimeError):
+    """Stable runner failure carrying its remediation layer."""
+
+    def __init__(
+        self, code: str, message: str, *, failure_kind: str = "implementation_defect"
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.failure_kind = failure_kind
+
+
+class ConsumableBackend(Protocol):
+    """Host-bound Lab operations required by the deterministic runner."""
+
+    def setup(self, profile: str) -> Mapping[str, Any]: ...
+
+    def allocate_traces(self) -> Mapping[str, Any]: ...
+
+    def open_session(self) -> Mapping[str, Any]: ...
+
+    def close_session(self) -> Mapping[str, Any]: ...
+
+    def snapshot(self) -> Mapping[str, Any]: ...
+
+    def load_static_knowledge(self) -> Mapping[str, Any]: ...
+
+    def use_consumable(self, **arguments: Any) -> Mapping[str, Any]: ...
+
+    def recovery_run(self, *, owner: str, timeout: float) -> Mapping[str, Any]: ...
+
+    def autohunt_cycle(self, *, owner: str, timeout: float) -> Mapping[str, Any]: ...
+
+    def revive(self, *, owner: str, timeout: float) -> Mapping[str, Any]: ...
+
+    def wait_ticks(self, ticks: int) -> Mapping[str, Any]: ...
+
+    def warp(self, destination: int) -> Mapping[str, Any]: ...
+
+    def verifier_snapshot(self) -> Mapping[str, Any]: ...
+
+    def client_trace_summary(self) -> Mapping[str, Any]: ...
+
+    def server_trace_summary(self) -> Mapping[str, Any]: ...
+
+    def cleanup(self) -> Mapping[str, Any]: ...
+
+
+@dataclass
+class CallbackConsumableBackend:
+    """Concrete adapter for a Lab controller and MCP session callables."""
+
+    setup_call: Callable[[str], Mapping[str, Any]]
+    allocate_traces_call: Callable[[], Mapping[str, Any]]
+    open_call: Callable[[], Mapping[str, Any]]
+    close_call: Callable[[], Mapping[str, Any]]
+    snapshot_call: Callable[[], Mapping[str, Any]]
+    knowledge_call: Callable[[], Mapping[str, Any]]
+    action_call: Callable[..., Mapping[str, Any]]
+    recovery_call: Callable[..., Mapping[str, Any]]
+    autohunt_call: Callable[..., Mapping[str, Any]]
+    revive_call: Callable[..., Mapping[str, Any]]
+    wait_ticks_call: Callable[[int], Mapping[str, Any]]
+    warp_call: Callable[[int], Mapping[str, Any]]
+    verifier_call: Callable[[], Mapping[str, Any]]
+    client_trace_call: Callable[[], Mapping[str, Any]]
+    server_trace_call: Callable[[], Mapping[str, Any]]
+    cleanup_call: Callable[[], Mapping[str, Any]]
+
+    def setup(self, profile: str) -> Mapping[str, Any]:
+        return self.setup_call(profile)
+
+    def allocate_traces(self) -> Mapping[str, Any]:
+        return self.allocate_traces_call()
+
+    def open_session(self) -> Mapping[str, Any]:
+        return self.open_call()
+
+    def close_session(self) -> Mapping[str, Any]:
+        return self.close_call()
+
+    def snapshot(self) -> Mapping[str, Any]:
+        return self.snapshot_call()
+
+    def load_static_knowledge(self) -> Mapping[str, Any]:
+        return self.knowledge_call()
+
+    def use_consumable(self, **arguments: Any) -> Mapping[str, Any]:
+        return self.action_call(**arguments)
+
+    def recovery_run(self, **arguments: Any) -> Mapping[str, Any]:
+        return self.recovery_call(**arguments)
+
+    def autohunt_cycle(self, **arguments: Any) -> Mapping[str, Any]:
+        return self.autohunt_call(**arguments)
+
+    def revive(self, **arguments: Any) -> Mapping[str, Any]:
+        return self.revive_call(**arguments)
+
+    def wait_ticks(self, ticks: int) -> Mapping[str, Any]:
+        return self.wait_ticks_call(ticks)
+
+    def warp(self, destination: int) -> Mapping[str, Any]:
+        return self.warp_call(destination)
+
+    def verifier_snapshot(self) -> Mapping[str, Any]:
+        return self.verifier_call()
+
+    def client_trace_summary(self) -> Mapping[str, Any]:
+        return self.client_trace_call()
+
+    def server_trace_summary(self) -> Mapping[str, Any]:
+        return self.server_trace_call()
+
+    def cleanup(self) -> Mapping[str, Any]:
+        return self.cleanup_call()
+
+
+# --- Snapshot helpers ---------------------------------------------------------
+
+
+def _record(snapshot: Mapping[str, Any], window: str, cell: int) -> Mapping[str, Any] | None:
+    records = snapshot.get(window)
+    if not isinstance(records, list):
+        return None
+    for candidate in records:
+        if not isinstance(candidate, Mapping):
+            continue
+        handle = candidate.get("handle")
+        if (
+            isinstance(handle, Mapping)
+            and handle.get("window") == window
+            and handle.get("cell") == cell
+        ):
+            return candidate
+    return None
+
+
+def _handle(snapshot: Mapping[str, Any], window: str, cell: int) -> dict[str, Any]:
+    record = _record(snapshot, window, cell)
+    handle = record.get("handle") if record is not None else None
+    if not isinstance(handle, Mapping):
+        raise ConsumableScenarioError(
+            "fixture_missing_item",
+            f"fixture has no client-visible item at {window}[{cell}]",
+            failure_kind="fixture_defect",
+        )
+    return dict(handle)
+
+
+def _items_without_handles(snapshot: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    result: dict[str, list[dict[str, Any]]] = {}
+    for window in ("inventory", "equipment"):
+        normalized = []
+        for raw in snapshot.get(window, []):
+            if not isinstance(raw, Mapping):
+                continue
+            record = {
+                key: copy.deepcopy(value)
+                for key, value in raw.items()
+                if key not in {"handle", "provenance"}
+            }
+            handle = raw.get("handle")
+            if isinstance(handle, Mapping):
+                record["cell"] = handle.get("cell")
+            normalized.append(record)
+        result[window] = sorted(
+            normalized, key=lambda value: (value.get("cell", -1), value.get("vnum", -1))
+        )
+    return result
+
+
+def _affects(snapshot: Mapping[str, Any]) -> list[dict[str, Any]]:
+    rows = snapshot.get("affects")
+    normalized = []
+    if isinstance(rows, list):
+        for raw in rows:
+            if not isinstance(raw, Mapping):
+                continue
+            record = {name: raw.get(name) for name in _AFFECT_FIELDS}
+            record["generation"] = raw.get("generation")
+            normalized.append(record)
+    return sorted(normalized, key=lambda row: (row.get("type", -1), row.get("apply_on", -1)))
+
+
+def _points(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    player = snapshot.get("player")
+    names = ("hp", "max_hp", "sp", "max_sp", "hp_recovery", "sp_recovery", "dead")
+    if not isinstance(player, Mapping):
+        return {name: None for name in names}
+    return {name: player.get(name) for name in names}
+
+
+def _point(snapshot: Mapping[str, Any], name: str) -> int:
+    player = snapshot.get("player")
+    value = player.get(name) if isinstance(player, Mapping) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _stack_total(state: Mapping[str, Any], name: str) -> int:
+    value = state.get(name)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+# --- Assertion builders (consumable vocabulary; no graphical claims) ----------
+
+
+def _action_ok(result: Mapping[str, Any], expected_reason: str = "completed") -> dict[str, Any]:
+    passed = bool(result.get("ok")) and result.get("terminal_reason") == expected_reason
+    return {
+        "kind": "action_terminal_reason",
+        "passed": passed,
+        "detail": (
+            f"ok={result.get('ok')!r} reason={result.get('terminal_reason')!r}; "
+            f"expected {expected_reason}"
+        ),
+    }
+
+
+def _rejection(result: Mapping[str, Any], reason: str) -> dict[str, Any]:
+    packets = result.get("packet_summaries")
+    passed = (
+        result.get("ok") is False
+        and result.get("terminal_reason") == reason
+        and result.get("accepted_intent") is False
+        and packets == []
+    )
+    return {
+        "kind": "pre_send_rejection",
+        "passed": passed,
+        "detail": (
+            f"ok={result.get('ok')!r} reason={result.get('terminal_reason')!r} "
+            f"accepted={result.get('accepted_intent')!r} packets={packets!r}"
+        ),
+    }
+
+
+def _resources_unchanged(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+    passed = _points(before) == _points(after)
+    return {
+        "kind": "resources_unchanged",
+        "passed": passed,
+        "detail": f"player points {_points(before)!r} -> {_points(after)!r}",
+    }
+
+
+def _stale_consumable_rejected(result: Mapping[str, Any]) -> dict[str, Any]:
+    reasons = {"invalid_handle", "item_lost", "item_replaced", "source_changed"}
+    passed = (
+        result.get("ok") is False
+        and result.get("accepted_intent") is False
+        and result.get("terminal_reason") in reasons
+        and result.get("packet_summaries") == []
+    )
+    return {
+        "kind": "stale_consumable_rejected",
+        "passed": passed,
+        "detail": (
+            f"ok={result.get('ok')!r} reason={result.get('terminal_reason')!r} "
+            f"accepted={result.get('accepted_intent')!r}"
+        ),
+    }
+
+
+def _delayed_settle_reported(result: Mapping[str, Any]) -> dict[str, Any]:
+    settle = result.get("settle")
+    passed = isinstance(settle, Mapping) and settle.get("reported") is True
+    return {"kind": "delayed_settle_reported", "passed": passed, "detail": f"settle={settle!r}"}
+
+
+def _queued_recovery_boundary(result: Mapping[str, Any]) -> dict[str, Any]:
+    """Queued-recovery/full-resource server semantics reject a second delayed use."""
+    packets = result.get("packet_summaries")
+    passed = (
+        result.get("ok") is False
+        and result.get("terminal_reason") == "resource_full"
+        and result.get("accepted_intent") is True
+        and isinstance(packets, list)
+        and len(packets) > 0
+    )
+    return {
+        "kind": "queued_recovery_boundary",
+        "passed": passed,
+        "detail": (
+            f"ok={result.get('ok')!r} reason={result.get('terminal_reason')!r} "
+            f"accepted={result.get('accepted_intent')!r} packets={packets!r}"
+        ),
+    }
+
+
+def _recovery_terminal(result: Mapping[str, Any], reason: str) -> dict[str, Any]:
+    passed = bool(result.get("ok")) and result.get("terminal_reason") == reason
+    return {
+        "kind": "recovery_terminal_reason",
+        "passed": passed,
+        "detail": (
+            f"ok={result.get('ok')!r} reason={result.get('terminal_reason')!r}; "
+            f"expected {reason}"
+        ),
+    }
+
+
+def _recovery_counters_bounded(
+    result: Mapping[str, Any], *, min_uses: int, max_uses: int
+) -> dict[str, Any]:
+    uses = result.get("uses")
+    passed = (
+        isinstance(uses, int)
+        and not isinstance(uses, bool)
+        and min_uses <= uses <= max_uses
+        and isinstance(result.get("transitions"), list)
+    )
+    return {
+        "kind": "recovery_counters_bounded",
+        "passed": passed,
+        "detail": f"uses={uses!r} bounds=[{min_uses}, {max_uses}]",
+    }
+
+
+def _no_suitable_item_typed(result: Mapping[str, Any]) -> dict[str, Any]:
+    passed = (
+        result.get("terminal_reason") == "no_suitable_item"
+        and result.get("uses") == 0
+        and result.get("packet_summaries") == []
+    )
+    return {
+        "kind": "no_suitable_item_typed",
+        "passed": passed,
+        "detail": (
+            f"reason={result.get('terminal_reason')!r} uses={result.get('uses')!r} "
+            f"packets={result.get('packet_summaries')!r}"
+        ),
+    }
+
+
+def _static_knowledge_loaded(load: Mapping[str, Any]) -> dict[str, Any]:
+    digest = load.get("digest")
+    passed = (
+        load.get("status") == "loaded"
+        and load.get("fingerprint_matched") is True
+        and isinstance(digest, str)
+        and len(digest) == 64
+    )
+    return {
+        "kind": "static_knowledge_loaded",
+        "passed": passed,
+        "detail": (
+            f"status={load.get('status')!r} "
+            f"fingerprint_matched={load.get('fingerprint_matched')!r}"
+        ),
+    }
+
+
+def _knowledge_class_resolved(result: Mapping[str, Any]) -> dict[str, Any]:
+    usage_class = result.get("usage_class")
+    passed = isinstance(usage_class, str) and bool(usage_class)
+    return {
+        "kind": "knowledge_class_resolved",
+        "passed": passed,
+        "detail": f"usage_class={usage_class!r} (resolved from configured knowledge)",
+    }
+
+
+def _affect_visible(
+    snapshot: Mapping[str, Any], key: tuple[int, int], present: bool
+) -> dict[str, Any]:
+    found = [
+        row for row in _affects(snapshot) if (row.get("type"), row.get("apply_on")) == key
+    ]
+    passed = bool(found) is present
+    label = "affect_added_visible" if present else "affect_removed_visible"
+    return {
+        "kind": label,
+        "passed": passed,
+        "detail": (
+            f"affect {key}: {'present' if found else 'absent'}; "
+            f"expected {'present' if present else 'absent'}"
+        ),
+    }
+
+
+def _affect_duration_countdown(
+    before: Mapping[str, Any], after: Mapping[str, Any], key: tuple[int, int]
+) -> dict[str, Any]:
+    def duration(snapshot: Mapping[str, Any]) -> int | None:
+        for row in _affects(snapshot):
+            if (row.get("type"), row.get("apply_on")) == key:
+                value = row.get("duration")
+                return value if isinstance(value, int) and not isinstance(value, bool) else None
+        return None
+
+    old, new = duration(before), duration(after)
+    return {
+        "kind": "affect_duration_countdown",
+        "passed": old is not None and new is not None and new < old,
+        "detail": f"affect {key} duration {old!r}->{new!r}",
+    }
+
+
+def _affects_preserved(label: str, before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "kind": label,
+        "passed": _affects(before) == _affects(after),
+        "detail": f"affect collection compared across {label}",
+    }
+
+
+def _affect_collection_reset(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    rows = _affects(snapshot)
+    return {
+        "kind": "affect_collection_reset_on_new_session",
+        "passed": not rows,
+        "detail": f"affect records after new session: {len(rows)}",
+    }
+
+
+def _session_generations(
+    before: Mapping[str, Any], after: Mapping[str, Any], *, changed: bool
+) -> dict[str, Any]:
+    old, new = before.get("session_generation"), after.get("session_generation")
+    return {
+        "kind": "session_generation_advanced" if changed else "session_generation_unchanged",
+        "passed": ((old != new) is changed),
+        "detail": f"session_generation {old!r}->{new!r}",
+    }
+
+
+def _inventory_unchanged(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "kind": "inventory_unchanged",
+        "passed": _items_without_handles(before) == _items_without_handles(after),
+        "detail": "client-visible inventory/equipment unchanged",
+    }
+
+
+def _nested_recovery_single_lease(result: Mapping[str, Any], owner: str) -> dict[str, Any]:
+    passed = (
+        result.get("nested_recovery") is True
+        and result.get("lease_owner") == owner
+        and result.get("competing_controller") is False
+    )
+    return {
+        "kind": "nested_recovery_single_lease",
+        "passed": passed,
+        "detail": (
+            f"nested={result.get('nested_recovery')!r} "
+            f"lease_owner={result.get('lease_owner')!r}"
+        ),
+    }
+
+
+def _player_dead_observed(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    player = snapshot.get("player")
+    dead = player.get("dead") if isinstance(player, Mapping) else None
+    return {"kind": "player_dead_observed", "passed": dead is True, "detail": f"player.dead={dead!r}"}
+
+
+# --- Case context and table-driven case handlers ------------------------------
+
+
+@dataclass
+class _CaseContext:
+    """Per-run carrier shared by every case handler."""
+
+    backend: ConsumableBackend
+    before: dict[str, Any]
+    state: Mapping[str, Any]
+    owner: str
+    actions: list[dict[str, Any]] = field(default_factory=list)
+    assertions: list[dict[str, Any]] = field(default_factory=list)
+    specs: list[dict[str, Any]] = field(default_factory=list)
+
+    def use(self, **arguments: Any) -> dict[str, Any]:
+        result = dict(self.backend.use_consumable(**arguments))
+        self.actions.append(result)
+        return result
+
+    def call(self, name: str, **arguments: Any) -> dict[str, Any]:
+        result = dict(getattr(self.backend, name)(**arguments))
+        self.actions.append(result)
+        return result
+
+    def snap(self) -> dict[str, Any]:
+        return dict(self.backend.snapshot())
+
+    def field(self, name: str, expected: Any) -> None:
+        self.specs.append({"kind": "verifier_field_equal", "field": name, "expected": expected})
+
+    def conserve(self, names: list[str]) -> None:
+        self.specs.append({"kind": "verifier_conserved", "fields": list(names)})
+
+
+def _case_knowledge_generation_load(ctx: _CaseContext) -> dict[str, Any]:
+    load = dict(ctx.backend.load_static_knowledge())
+    ctx.actions.append(
+        {
+            "kind": "static_knowledge_load",
+            "status": load.get("status"),
+            "fingerprint_matched": load.get("fingerprint_matched"),
+            "digest": load.get("digest"),
+        }
+    )
+    ctx.assertions.append(_static_knowledge_loaded(load))
+    result = ctx.use(handle=_handle(ctx.before, "inventory", 0))
+    after = ctx.snap()
+    baseline = _point(ctx.before, "hp")
+    ctx.assertions.extend(
+        [
+            _action_ok(result),
+            _knowledge_class_resolved(result),
+            evaluate_assertion(
+                "item_count_changed",
+                {"window": "inventory", "cell": 0, "from": 10, "to": 9},
+                before=ctx.before,
+                after=after,
+            ),
+            evaluate_assertion(
+                "player_point_threshold", {"field": "hp", "minimum": baseline + 1}, after=after
+            ),
+        ]
+    )
+    ctx.field("hp_stacks", _stack_total(ctx.state, "hp_stacks") - 1)
+    ctx.conserve(["yang"])
+    return after
+
+
+def _case_delayed_use(cell: int, vnum: int, field: str, counter: str):
+    def handler(ctx: _CaseContext) -> dict[str, Any]:
+        result = ctx.use(handle=_handle(ctx.before, "inventory", cell))
+        after = ctx.snap()
+        accumulator = _point(ctx.before, field)
+        ctx.assertions.extend(
+            [
+                _action_ok(result),
+                evaluate_assertion(
+                    "item_count_changed",
+                    {"window": "inventory", "cell": cell, "from": 5, "to": 4},
+                    before=ctx.before,
+                    after=after,
+                ),
+                evaluate_assertion(
+                    "player_point_threshold",
+                    {"field": field, "minimum": accumulator + 1},
+                    after=after,
+                ),
+                _delayed_settle_reported(result),
+            ]
+        )
+        ctx.field(counter, _stack_total(ctx.state, counter) - 1)
+        ctx.conserve(["yang"])
+        return after
+
+    return handler
+
+
+def _case_full_reject(cell: int, counters: list[str]):
+    def handler(ctx: _CaseContext) -> dict[str, Any]:
+        result = ctx.use(handle=_handle(ctx.before, "inventory", cell))
+        after = ctx.snap()
+        ctx.assertions.extend(
+            [
+                _rejection(result, "resource_full"),
+                _resources_unchanged(ctx.before, after),
+                evaluate_assertion(
+                    "item_count_changed",
+                    {"window": "inventory", "cell": cell, "from": 10, "to": 10},
+                    before=ctx.before,
+                    after=after,
+                ),
+            ]
+        )
+        ctx.conserve(["yang"] + counters)
+        return after
+
+    return handler
+
+
+def _case_stale_consumable_handle(ctx: _CaseContext) -> dict[str, Any]:
+    stale = _handle(ctx.before, "inventory", 0)
+    first = ctx.use(handle=stale)
+    rejected = ctx.use(handle=stale)
+    after = ctx.snap()
+    ctx.assertions.extend(
+        [
+            _action_ok(first),
+            evaluate_assertion(
+                "item_absent",
+                {"window": "inventory", "cell": 0},
+                after=after,
+            ),
+            _stale_consumable_rejected(rejected),
+        ]
+    )
+    ctx.field("hp_stacks", _stack_total(ctx.state, "hp_stacks") - 1)
+    ctx.conserve(["yang"])
+    return after
+
+
+def _case_nodelay_reuse_boundary(ctx: _CaseContext) -> dict[str, Any]:
+    # Drain the resource with one delayed unit plus its recovery tick so the
+    # no-delay reuse boundary below is actually reachable.
+    drain = ctx.use(handle=_handle(ctx.before, "inventory", 2))
+    ctx.backend.wait_ticks(1)
+    drained = ctx.snap()
+    first = ctx.use(handle=_handle(drained, "inventory", 0))
+    mid = ctx.snap()
+    second = ctx.use(handle=_handle(mid, "inventory", 0))
+    after = ctx.snap()
+    mid_hp = _point(mid, "hp")
+    ctx.assertions.extend(
+        [
+            _action_ok(drain),
+            _delayed_settle_reported(drain),
+            _action_ok(first),
+            _action_ok(second),
+            evaluate_assertion(
+                "player_point_threshold",
+                {"field": "hp", "minimum": _point(drained, "hp") + 1},
+                after=mid,
+            ),
+            evaluate_assertion(
+                "player_point_threshold", {"field": "hp", "minimum": mid_hp + 1}, after=after
+            ),
+            evaluate_assertion(
+                "item_count_changed",
+                {"window": "inventory", "cell": 0, "from": 10, "to": 8},
+                before=ctx.before,
+                after=after,
+            ),
+        ]
+    )
+    ctx.field("hp_stacks", _stack_total(ctx.state, "hp_stacks") - 2)
+    ctx.conserve(["yang"])
+    return after
+
+
+def _case_delayed_recovery_boundary(ctx: _CaseContext) -> dict[str, Any]:
+    first = ctx.use(handle=_handle(ctx.before, "inventory", 2))
+    mid = ctx.snap()
+    boundary = ctx.use(handle=_handle(mid, "inventory", 2))
+    ctx.backend.wait_ticks(2)
+    settled = ctx.snap()
+    third = ctx.use(handle=_handle(settled, "inventory", 2))
+    after = ctx.snap()
+    ctx.assertions.extend(
+        [
+            _action_ok(first),
+            _delayed_settle_reported(first),
+            evaluate_assertion(
+                "player_point_threshold", {"field": "hp_recovery", "minimum": 1}, after=mid
+            ),
+            _queued_recovery_boundary(boundary),
+            _action_ok(third),
+            evaluate_assertion(
+                "player_point_threshold",
+                {"field": "hp_recovery", "minimum": _point(settled, "hp_recovery") + 1},
+                after=after,
+            ),
+            evaluate_assertion(
+                "item_count_changed",
+                {"window": "inventory", "cell": 2, "from": 5, "to": 3},
+                before=ctx.before,
+                after=after,
+            ),
+        ]
+    )
+    ctx.field("hp_delayed_stacks", _stack_total(ctx.state, "hp_delayed_stacks") - 2)
+    ctx.conserve(["yang"])
+    return after
+
+
+def _case_reserve_floor(ctx: _CaseContext) -> dict[str, Any]:
+    result = ctx.call("recovery_run", owner=ctx.owner, timeout=30.0)
+    after = ctx.snap()
+    ctx.assertions.extend(
+        [
+            _recovery_terminal(result, "reserve_floor"),
+            _recovery_counters_bounded(result, min_uses=0, max_uses=0),
+            _inventory_unchanged(ctx.before, after),
+        ]
+    )
+    ctx.field("hp_stacks", _stack_total(ctx.state, "hp_stacks"))
+    ctx.conserve(["yang"])
+    return after
+
+
+def _case_out_of_consumables(ctx: _CaseContext) -> dict[str, Any]:
+    result = ctx.call("recovery_run", owner=ctx.owner, timeout=30.0)
+    after = ctx.snap()
+    visible = after.get("inventory") or []
+    ctx.assertions.extend(
+        [
+            _no_suitable_item_typed(result),
+            _recovery_counters_bounded(result, min_uses=0, max_uses=0),
+            {
+                "kind": "inventory_empty",
+                "passed": visible == [],
+                "detail": f"visible inventory records={len(visible)}",
+            },
+        ]
+    )
+    ctx.conserve(["yang", "hp_stacks", "sp_stacks", "hp_delayed_stacks", "sp_delayed_stacks"])
+    return after
+
+
+def _case_affect_add_remove(ctx: _CaseContext) -> dict[str, Any]:
+    grant = ctx.use(handle=_handle(ctx.before, "inventory", 6))
+    mid = ctx.snap()
+    remove = ctx.use(handle=_handle(mid, "inventory", 7))
+    after = ctx.snap()
+    ctx.assertions.extend(
+        [
+            _action_ok(grant),
+            _affect_visible(mid, (1, 2), present=True),
+            _action_ok(remove),
+            _affect_visible(after, (1, 2), present=False),
+        ]
+    )
+    # Explicit dispel removes the authoritative row: net zero.
+    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks"))
+    ctx.conserve(["yang"])
+    return after
+
+
+def _case_affect_expiry(ctx: _CaseContext) -> dict[str, Any]:
+    grant = ctx.use(handle=_handle(ctx.before, "inventory", 6))
+    mid = ctx.snap()
+    ctx.backend.wait_ticks(1)
+    drained = ctx.snap()
+    ctx.backend.wait_ticks(1)
+    after = ctx.snap()
+    ctx.assertions.extend(
+        [
+            _action_ok(grant),
+            _affect_visible(mid, (1, 2), present=True),
+            _affect_duration_countdown(mid, drained, (1, 2)),
+            _affect_visible(after, (1, 2), present=False),
+        ]
+    )
+    # Natural expiry removes the authoritative row: net zero.
+    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks"))
+    ctx.conserve(["yang"])
+    return after
+
+
+def _case_affect_death(ctx: _CaseContext) -> dict[str, Any]:
+    grant = ctx.use(handle=_handle(ctx.before, "inventory", 6))
+    mid = ctx.snap()
+    ctx.backend.kill_player()
+    dead = ctx.snap()
+    revive_result = ctx.call("revive", owner=ctx.owner, timeout=30.0)
+    after = ctx.snap()
+    ctx.assertions.extend(
+        [
+            _action_ok(grant),
+            _affect_visible(mid, (1, 2), present=True),
+            _player_dead_observed(dead),
+            _affects_preserved("affects_preserved_through_death", mid, dead),
+            _action_ok(revive_result, "revived"),
+            _affect_visible(after, (1, 2), present=True),
+        ]
+    )
+    # Death is packet-driven on the client collection; the server row survives.
+    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks") + 1)
+    ctx.conserve(["yang"])
+    return after
+
+
+def _case_affect_map_preserve(ctx: _CaseContext) -> dict[str, Any]:
+    grant = ctx.use(handle=_handle(ctx.before, "inventory", 6))
+    mid = ctx.snap()
+    ctx.backend.warp(41)
+    after = ctx.snap()
+    ctx.assertions.extend(
+        [
+            _action_ok(grant),
+            _affect_visible(mid, (1, 2), present=True),
+            evaluate_assertion("map_generation_changed", {}, before=mid, after=after),
+            _affects_preserved("affects_preserved_across_warp", mid, after),
+            _session_generations(mid, after, changed=False),
+        ]
+    )
+    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks") + 1)
+    ctx.conserve(["yang"])
+    return after
+
+
+def _case_affect_reconnect_reset(ctx: _CaseContext) -> dict[str, Any]:
+    grant = ctx.use(handle=_handle(ctx.before, "inventory", 6))
+    mid = ctx.snap()
+    ctx.backend.close_session()
+    ctx.backend.open_session()
+    after = ctx.snap()
+    ctx.assertions.extend(
+        [
+            _action_ok(grant),
+            _affect_visible(mid, (1, 2), present=True),
+            _session_generations(mid, after, changed=True),
+            _affect_collection_reset(after),
+        ]
+    )
+    # The client-visible collection resets with the new session; the
+    # authoritative row persists server-side.
+    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks") + 1)
+    ctx.conserve(["yang"])
+    return after
+
+
+def _case_autohunt_recovery(ctx: _CaseContext) -> dict[str, Any]:
+    result = ctx.call("autohunt_cycle", owner=ctx.owner, timeout=60.0)
+    after = ctx.snap()
+    uses = result.get("uses")
+    uses = uses if isinstance(uses, int) and not isinstance(uses, bool) else 0
+    ctx.assertions.extend(
+        [
+            _recovery_terminal(result, "resources_restored"),
+            _recovery_counters_bounded(result, min_uses=1, max_uses=64),
+            _nested_recovery_single_lease(result, ctx.owner),
+            evaluate_assertion(
+                "player_point_threshold",
+                {"field": "hp", "minimum": _point(ctx.before, "hp") + 1},
+                after=after,
+            ),
+        ]
+    )
+    ctx.field("hp_delayed_stacks", _stack_total(ctx.state, "hp_delayed_stacks") - uses)
+    ctx.conserve(["yang"])
+    return after
+
+
+def _case_consumable_restart_persistence(ctx: _CaseContext) -> dict[str, Any]:
+    result = ctx.use(handle=_handle(ctx.before, "inventory", 0))
+    mid = ctx.snap()
+    ctx.backend.close_session()
+    ctx.backend.open_session()
+    after = ctx.snap()
+    ctx.assertions.extend(
+        [
+            _action_ok(result),
+            evaluate_assertion(
+                "item_exists",
+                {"window": "inventory", "cell": 0, "vnum": 27001, "count": 9},
+                after=after,
+            ),
+            _session_generations(mid, after, changed=True),
+            {
+                "kind": "restart_persistence",
+                "passed": _items_without_handles(mid) == _items_without_handles(after),
+                "detail": (
+                    "session_generation "
+                    f"{mid.get('session_generation')!r}->{after.get('session_generation')!r}; "
+                    "visible items preserved"
+                ),
+            },
+        ]
+    )
+    ctx.field("hp_stacks", _stack_total(ctx.state, "hp_stacks") - 1)
+    ctx.conserve(["yang"])
+    return after
+
+
+#: scenario_id -> case handler returning the post-action canonical snapshot.
+CASE_HANDLERS: dict[str, Callable[[_CaseContext], dict[str, Any]]] = {
+    "knowledge_generation_load": _case_knowledge_generation_load,
+    "hp_delayed_use": _case_delayed_use(2, 27002, "hp_recovery", "hp_delayed_stacks"),
+    "sp_delayed_use": _case_delayed_use(3, 27005, "sp_recovery", "sp_delayed_stacks"),
+    "hp_full_reject": _case_full_reject(0, ["hp_stacks", "hp_delayed_stacks"]),
+    "sp_full_reject": _case_full_reject(1, ["sp_stacks", "sp_delayed_stacks"]),
+    "stale_consumable_handle": _case_stale_consumable_handle,
+    "nodelay_reuse_boundary": _case_nodelay_reuse_boundary,
+    "delayed_recovery_boundary": _case_delayed_recovery_boundary,
+    "reserve_floor": _case_reserve_floor,
+    "out_of_consumables": _case_out_of_consumables,
+    "affect_add_remove": _case_affect_add_remove,
+    "affect_expiry": _case_affect_expiry,
+    "affect_death": _case_affect_death,
+    "affect_map_preserve": _case_affect_map_preserve,
+    "affect_reconnect_reset": _case_affect_reconnect_reset,
+    "autohunt_recovery": _case_autohunt_recovery,
+    "consumable_restart_persistence": _case_consumable_restart_persistence,
+}
+
+
+# --- Runner -------------------------------------------------------------------
+
+def _summarize_failures(
+    failed_player: list[dict[str, Any]], failed_verifier: list[dict[str, Any]]
+) -> str | None:
+    """One-line remediation summary across both evidence planes."""
+    parts = []
+    if failed_player:
+        parts.append(
+            "player: "
+            + "; ".join(item.get("detail", "assertion failed") for item in failed_player)
+        )
+    if failed_verifier:
+        parts.append(
+            "verifier: "
+            + "; ".join(item.get("detail", "check failed") for item in failed_verifier)
+        )
+    return " | ".join(parts) if parts else None
+
+
+class ConsumableScenarioRunner:
+    """Run the seventeen-case suite with one isolated bundle per case."""
+
+    def __init__(
+        self,
+        *,
+        backend_factory: Callable[[str], ConsumableBackend],
+        evidence_root: Path | str,
+        namespace: Mapping[str, str],
+    ) -> None:
+        self.backend_factory = backend_factory
+        self.evidence_root = Path(evidence_root)
+        self.namespace = {
+            "login": str(namespace.get("login", "?")),
+            "character": str(namespace.get("character", "?")),
+        }
+
+    def run_all(self) -> dict[str, Any]:
+        results = [self.run_one(scenario_id) for scenario_id in SCENARIO_IDS]
+        return {
+            "schema_version": 1,
+            "passed": sum(bool(result["success"]) for result in results),
+            "failed": sum(not bool(result["success"]) for result in results),
+            "total": len(results),
+            "results": results,
+        }
+
+    def run_one(self, scenario_id: str) -> dict[str, Any]:
+        if scenario_id not in SCENARIO_IDS:
+            raise ConsumableScenarioError(
+                "scenario_unknown", f"unknown consumable scenario: {scenario_id}"
+            )
+        backend = self.backend_factory(scenario_id)
+        run_id = f"consumables-{scenario_id}-{uuid.uuid4().hex}"
+        bundle = new_bundle(self.evidence_root / run_id)
+        scenario = Scenario(bundle, self.namespace)
+        failure_kind: str | None = None
+        failure_detail: str | None = None
+        assertions: list[dict[str, Any]] = []
+        verifier_checks: list[dict[str, Any]] = []
+        before: dict[str, Any] = {}
+        after: dict[str, Any] = {}
+        verifier_before: dict[str, Any] = {}
+        verifier_after: dict[str, Any] = {}
+        actions: list[dict[str, Any]] = []
+        setup: Mapping[str, Any] = {}
+
+        try:
+            scenario.begin()
+            profile = profile_for(scenario_id)
+            setup = scenario.admin_operation(
+                "consumable_fixture_setup", backend.setup, profile
+            )
+            scenario.admin_operation("trace_lanes_allocate", backend.allocate_traces)
+            verifier_before = dict(
+                scenario.verifier_operation(
+                    "verifier_snapshot_before", backend.verifier_snapshot
+                )
+            )
+            bundle.write(
+                "manifest.json",
+                {
+                    "run_id": run_id,
+                    "scenario_id": scenario_id,
+                    "fixture": dict(self.namespace),
+                    "profile": profile,
+                    "setup": dict(setup),
+                    # Conservative capability labeling until real-backend runs.
+                    "live_claim_status": "not_yet_run",
+                    "graphical_dimension": "not_exercised",
+                },
+            )
+            scenario.enter_phase("player_session_start")
+            backend.open_session()
+            before = dict(backend.snapshot())
+            bundle.write("player-before.json", before)
+            scenario.enter_phase("player_actions")
+            after, actions, assertions, specs = self._execute(scenario_id, backend, before, verifier_before)
+            bundle.write("player-after.json", after)
+            self._write_logs(bundle, actions)
+            scenario.enter_phase("player_session_close")
+            backend.close_session()
+            scenario.enter_phase("verifier_checks")
+            verifier_after = dict(
+                scenario.verifier_operation(
+                    "verifier_snapshot_after", backend.verifier_snapshot
+                )
+            )
+            bundle.write("verifier-before.json", verifier_before)
+            bundle.write("verifier-after.json", verifier_after)
+            verifier_checks = [
+                evaluate_assertion(
+                    spec["kind"],
+                    spec,
+                    verifier_before=verifier_before,
+                    verifier_after=verifier_after,
+                )
+                for spec in specs
+            ]
+            self._write_assertions(
+                bundle,
+                scenario_id,
+                assertions,
+                verifier_checks,
+            )
+            bundle.write("client-trace-summary.json", dict(backend.client_trace_summary()))
+            bundle.write("server-trace-summary.json", dict(backend.server_trace_summary()))
+            failure_kind, failure_detail = self._classify(
+                assertions, verifier_checks, failure_kind, failure_detail
+            )
+        except ConsumableScenarioError as error:
+            failure_kind = error.failure_kind
+            failure_detail = f"{error.code}: {error}"
+        except TraceSessionError as error:
+            failure_kind = "trace_defect"
+            failure_detail = f"trace_session.{error.code}: {error}"
+        except Exception as error:  # noqa: BLE001 - preserve classified failed evidence
+            failure_kind = "environment_defect"
+            failure_detail = f"{type(error).__name__}: {error}"
+        finally:
+            self._complete_failure_artifacts(
+                bundle,
+                run_id=run_id,
+                scenario_id=scenario_id,
+                before=before,
+                after=after,
+                verifier_before=verifier_before,
+                verifier_after=verifier_after,
+                actions=actions,
+                assertions=assertions,
+                verifier_checks=verifier_checks,
+                failure_detail=failure_detail,
+            )
+            self._advance_to_cleanup(scenario)
+            try:
+                scenario.admin_operation("consumable_fixture_cleanup", backend.cleanup)
+            except Exception as error:  # noqa: BLE001 - cleanup failure is evidence
+                if failure_kind is None:
+                    failure_kind = "environment_defect"
+                    failure_detail = f"cleanup failed: {type(error).__name__}: {error}"
+            result = scenario.finish(
+                success=failure_kind is None,
+                failure_kind=failure_kind,
+                failure_detail=failure_detail,
+            )
+        bundle.require_complete()
+        return {
+            "scenario_id": scenario_id,
+            "run_id": run_id,
+            "success": bool(result["success"]),
+            "failure": result.get("failure"),
+            "bundle": str(bundle.run_dir),
+        }
+
+    def _execute(
+        self,
+        scenario_id: str,
+        backend: ConsumableBackend,
+        before: dict[str, Any],
+        verifier_before: Mapping[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        handler = CASE_HANDLERS.get(scenario_id)
+        if handler is None:  # pragma: no cover - guarded by SCENARIO_IDS validation
+            raise ConsumableScenarioError("scenario_unknown", scenario_id)
+        state = verifier_before.get("state")
+        ctx = _CaseContext(
+            backend=backend,
+            before=before,
+            state=state if isinstance(state, Mapping) else {},
+            owner=f"lab-consumables:{scenario_id}",
+        )
+        after = handler(ctx)
+        return after, ctx.actions, ctx.assertions, ctx.specs
+
+
+
+
+    @staticmethod
+    def _write_assertions(
+        bundle: EvidenceBundle,
+        scenario_id: str,
+        assertions: list[dict[str, Any]],
+        verifier_checks: list[dict[str, Any]],
+    ) -> None:
+        player_passed = sum(bool(item.get("passed")) for item in assertions)
+        verifier_passed = sum(bool(item.get("passed")) for item in verifier_checks)
+        bundle.write(
+            "assertions.json",
+            {
+                "scenario_id": scenario_id,
+                "passed": player_passed + verifier_passed,
+                "failed": (len(assertions) - player_passed)
+                + (len(verifier_checks) - verifier_passed),
+                "total": len(assertions) + len(verifier_checks),
+                # Paired player-visible assertions and verifier-plane
+                # acceptance stay separately stored on purpose.
+                "player_assertions": assertions,
+                "verifier_checks": verifier_checks,
+                "runner_failure": _summarize_failures(
+                    [item for item in assertions if not item.get("passed")],
+                    [item for item in verifier_checks if not item.get("passed")],
+                ),
+            },
+        )
+
+    @staticmethod
+    def _classify(
+        assertions: list[dict[str, Any]],
+        verifier_checks: list[dict[str, Any]],
+        failure_kind: str | None,
+        failure_detail: str | None,
+    ) -> tuple[str | None, str | None]:
+        if failure_kind is not None:
+            return failure_kind, failure_detail
+        failed_player = [item for item in assertions if not item.get("passed")]
+        failed_verifier = [item for item in verifier_checks if not item.get("passed")]
+        if not failed_player and not failed_verifier:
+            return None, None
+        parts = []
+        if failed_player:
+            parts.append(
+                "player: "
+                + "; ".join(item.get("detail", "assertion failed") for item in failed_player)
+            )
+        if failed_verifier:
+            parts.append(
+                "verifier: "
+                + "; ".join(item.get("detail", "check failed") for item in failed_verifier)
+            )
+        return "implementation_defect", " | ".join(parts)
+
+    @staticmethod
+    def _write_logs(bundle: EvidenceBundle, actions: list[dict[str, Any]]) -> None:
+        bundle.ensure_log("actions.jsonl")
+        bundle.ensure_log("deltas.jsonl")
+        for action in actions:
+            bundle.append("actions.jsonl", action)
+            for delta in action.get("deltas", []):
+                if isinstance(delta, dict):
+                    bundle.append("deltas.jsonl", delta)
+
+    @staticmethod
+    def _advance_to_cleanup(scenario: Scenario) -> None:
+        if scenario.phase is None:
+            scenario.begin()
+        while scenario.phase != "cleanup":
+            current = scenario.cursor
+            scenario.enter_phase(
+                (
+                    "administrative_setup",
+                    "player_session_start",
+                    "player_actions",
+                    "player_session_close",
+                    "verifier_checks",
+                    "cleanup",
+                )[current + 1]
+            )
+
+    @staticmethod
+    def _complete_failure_artifacts(
+        bundle: EvidenceBundle,
+        *,
+        run_id: str,
+        scenario_id: str,
+        before: Mapping[str, Any],
+        after: Mapping[str, Any],
+        verifier_before: Mapping[str, Any],
+        verifier_after: Mapping[str, Any],
+        actions: list[dict[str, Any]],
+        assertions: list[dict[str, Any]],
+        verifier_checks: list[dict[str, Any]],
+        failure_detail: str | None,
+    ) -> None:
+        defaults: dict[str, dict[str, Any]] = {
+            "manifest.json": {
+                "run_id": run_id,
+                "scenario_id": scenario_id,
+                "live_claim_status": "not_yet_run",
+                "graphical_dimension": "not_exercised",
+            },
+            "player-before.json": dict(before),
+            "player-after.json": dict(after),
+            "verifier-before.json": dict(verifier_before),
+            "verifier-after.json": dict(verifier_after),
+            "assertions.json": {
+                "scenario_id": scenario_id,
+                "passed": sum(bool(item.get("passed")) for item in assertions)
+                + sum(bool(item.get("passed")) for item in verifier_checks),
+                "failed": sum(not bool(item.get("passed")) for item in assertions)
+                + sum(not bool(item.get("passed")) for item in verifier_checks),
+                "total": len(assertions) + len(verifier_checks),
+                "player_assertions": assertions,
+                "verifier_checks": verifier_checks,
+                "runner_failure": failure_detail,
+            },
+            "client-trace-summary.json": {"status": "unavailable", "reason": failure_detail},
+            "server-trace-summary.json": {"status": "unavailable", "reason": failure_detail},
+        }
+        for name, payload in defaults.items():
+            if not bundle.exists(name):
+                bundle.write(name, payload)
+        ConsumableScenarioRunner._write_logs(bundle, actions)
+        missing_non_result = set(bundle.missing_files()) - {"setup.json", "result.json"}
+        if missing_non_result:
+            raise ConsumableScenarioError(
+                "bundle_incomplete",
+                f"failed to materialize artifacts: {', '.join(sorted(missing_non_result))}",
+                failure_kind="trace_defect",
+            )
+
+
+__all__ = [
+    "CASE_HANDLERS",
+    "CallbackConsumableBackend",
+    "ConsumableBackend",
+    "ConsumableScenarioError",
+    "ConsumableScenarioRunner",
+    "DEATH_PROFILE",
+    "DELAYED_PROFILE",
+    "FULL_PROFILE",
+    "NORMAL_PROFILE",
+    "REQUIRED_FILES",
+    "SCENARIO_IDS",
+    "fixture_specs_for",
+    "profile_for",
+]
