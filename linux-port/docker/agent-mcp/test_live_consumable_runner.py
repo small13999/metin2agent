@@ -718,10 +718,24 @@ class TraceFreshnessTests(unittest.TestCase):
 
     # -- doubles -------------------------------------------------------
 
+    REAL_BOOT_PLAN = (
+        "db|/opt/metin2/var/db|db|15000|db\n"
+        "auth|/opt/metin2/var/auth|auth|11000|auth\n"
+        "ch1-first|/opt/metin2/var/channel1/first|game|13000|game\n"
+        "ch1-game1|/opt/metin2/var/channel1/game1|game|13001|game\n"
+        "ch1-game2|/opt/metin2/var/channel1/game2|game|13002|game\n"
+    )
+
     def _writer_lifecycle_recorder(self):
-        """RecordingRunner answering the current-state preflight (enabled
-        marker found in a core syslog tail) and every stat with 0."""
-        return RecordingRunner(outputs={"AGENT_TRACE enabled": "1"})
+        """RecordingRunner answering every lifecycle command: the boot-plan
+        cat gets the exact real grammar, the trace-env config probe
+        succeeds, and stats answer 0."""
+        return RecordingRunner(
+            outputs={
+                lcr._GAME_CONTAINER_PLAN: self.REAL_BOOT_PLAN,
+                "M2_AGENT_TRACE": "configured",
+            }
+        )
 
     def _factory(self, traces):
         self.backend._trace_factory = lambda **kwargs: (
@@ -763,12 +777,7 @@ class TraceFreshnessTests(unittest.TestCase):
         preflight.  No restart-before-reset, no exec rm, no truncate."""
         traces = []
         self._factory(traces)
-        runner = RecordingRunner(
-            outputs={
-                "AGENT_TRACE enabled": "1",
-                "all cores listening": "",
-            }
-        )
+        runner = self._writer_lifecycle_recorder()
         self.backend._runner = runner
         sizes = iter((0,))
         self.backend._server_trace_size = lambda: next(sizes)
@@ -880,15 +889,15 @@ class TraceFreshnessTests(unittest.TestCase):
             with self.assertRaises(ConsumableScenarioError) as caught:
                 self.backend.allocate_traces()
         self.assertEqual(caught.exception.code, "writer_failed")
-        self.assertIn("never became ready", caught.exception.message)
+        self.assertIn("never became ready", str(caught.exception))
 
-    # -- export --------------------------------------------------------
-
-    def _post_allocation_export_state(self, traces, header_bytes=b'{"kind":"trace_lane_header"}\n'):
+    def _post_allocation_export_state(self, traces):
+        """After the stop/reset/start cycle the GLOBAL lane was deleted,
+        so its size starts at 0; the local run lane still carries its
+        identity header.  Baselines track the global lane."""
         lane_server = traces.lane_dir / "server.jsonl"
-        header_size = lane_server.stat().st_size
-        self.backend.server_start_bytes = header_size
-        self.backend._server_lane_bytes = header_size
+        self.backend.server_start_bytes = 0
+        self.backend._server_lane_bytes = 0
         return lane_server
 
     def test_close_session_exports_current_slice_into_lane(self):
@@ -907,6 +916,7 @@ class TraceFreshnessTests(unittest.TestCase):
                 )
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
+        self.backend._runner = runner
         self.backend._export_volume_file = (
             lambda name, destination: destination.write_bytes(client_payload)
         )
@@ -1036,9 +1046,22 @@ class TraceFreshnessTests(unittest.TestCase):
         fixture.chmod(0o600)
         self.backend._prepare_fixture_file = lambda: fixture
         sessions = []
-        self.backend._session_factory = lambda run_id, resources, **kwargs: (
-            sessions.append(FakeSession()) or sessions[-1]
-        )
+        surface = {
+            "tools": [
+                {"name": name}
+                for name in sorted(
+                    set(live_combo_runner_required_surface())
+                )
+            ]
+        }
+
+        def make_session(run_id, resources, **kwargs):
+            session = FakeSession()
+            session.responses["tools/list"] = surface
+            sessions.append(session)
+            return session
+
+        self.backend._session_factory = make_session
         self.backend.trace = traces
         self.backend.sealed = False
         self.backend.open_session()
