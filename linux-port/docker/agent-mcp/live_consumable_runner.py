@@ -143,6 +143,19 @@ SETUP_POSITION_ROLES = {
 }
 DEFAULT_SETUP_ROLE = "spawn"
 POSITION_COORD_MAX = 2**31 - 1
+#: Scenario ids whose administrative setup seeds exactly one affect row.
+AFFECT_SEED_CASES = frozenset(
+    {
+        "affect_add_remove",
+        "affect_expiry",
+        "affect_death",
+        "affect_map_preserve",
+        "affect_reconnect_reset",
+    }
+)
+#: Bounded client-visible duration (ticks) an ordinary bad affect may carry;
+#: longer rows cannot prove natural expiry inside the sealed player phase.
+AFFECT_DURATION_CEILING = 30
 #: Exact Jinno creation point (server/game/src/start_position.cpp); the
 #: spawn fallback for scenarios without a dedicated combat/transition role.
 FIXTURE_MAP_INDEX = 41
@@ -203,12 +216,9 @@ class LiveConsumableBackend:
         knowledge_spec: pathlib.Path,
         knowledge_base: pathlib.Path,
         knowledge_artifact: pathlib.Path,
-        affect_items: Mapping[str, int],
+        affect_config: Mapping[str, Any],
         portals: Mapping[str, Mapping[str, int]],
         evidence_root: pathlib.Path,
-        kill_command: str | None = None,
-        affect_type: int = 0,
-        affect_apply_on: int = 0,
         sleeper: Callable[[float], None] = time.sleep,
         runner: Any = subprocess.run,
         session_factory: Callable[..., LiveSession] | None = None,
@@ -223,15 +233,15 @@ class LiveConsumableBackend:
         self.knowledge_spec = pathlib.Path(knowledge_spec)
         self.knowledge_base = pathlib.Path(knowledge_base)
         self.knowledge_artifact = pathlib.Path(knowledge_artifact)
-        self.affect_items = dict(affect_items)
-        #: Client-visible GC-126 wire key of the grant item's affect; the
-        #: private configuration supplies (type, apply_on) beside the vnum.
-        self.affect_type = int(affect_type)
-        self.affect_apply_on = int(affect_apply_on)
+        #: Private affect configuration: semantic entries carrying the clear
+        #: item vnum plus full allowlisted seed rows for the ordinary bad
+        #: affect and the persistent (500..599) affect.
+        self.affect_config = dict(affect_config)
+        self.affect_type = 0
+        self.affect_apply_on = 0
         self.affect_cells: set[int] = set()
         self.portals = {str(key): dict(value) for key, value in portals.items()}
         self.evidence_root = pathlib.Path(evidence_root)
-        self.kill_command = kill_command
         self._sleep = sleeper
         self._runner = runner
         self._session_factory = session_factory
@@ -293,38 +303,117 @@ class LiveConsumableBackend:
                     failure_kind="fixture_defect",
                 )
             resolved[scenario_class] = min(int(record["vnum"]) for record in candidates)
-        for affect_class in ("grant_affect", "dispel_affect"):
-            needed = any(
-                spec.get("affect_class") == affect_class
-                for spec in fixture_specs_for(self.scenario_id)
-            )
-            if needed:
-                vnum = self.affect_items.get(affect_class)
-                if not isinstance(vnum, int) or vnum <= 0:
-                    raise ConsumableScenarioError(
-                        "fixture_class_unresolvable",
-                        f"private affect configuration lacks {affect_class}",
-                        failure_kind="fixture_defect",
-                    )
-                resolved[affect_class] = vnum
+        # The clear item resolves through the loaded artifact as an exact
+        # ITEM_USE/USE_CLEAR row; the configured number is never trusted.
+        if any(
+            spec.get("affect_class") == "clear_affect"
+            for spec in fixture_specs_for(self.scenario_id)
+        ):
+            resolved["clear_affect"] = self._resolve_clear_item(store)
         self.resolved = resolved
-        grant_cell = next(
+        clear_cell = next(
             (
                 spec["cell"]
                 for spec in fixture_specs_for(self.scenario_id)
-                if spec.get("affect_class") == "grant_affect"
+                if spec.get("affect_class") == "clear_affect"
             ),
             None,
         )
-        dispel_cell = next(
-            (
-                spec["cell"]
-                for spec in fixture_specs_for(self.scenario_id)
-                if spec.get("affect_class") == "dispel_affect"
-            ),
-            None,
+        self.affect_cells = {clear_cell} if clear_cell is not None else set()
+
+    def _resolve_clear_item(self, store: Any) -> int:
+        """Validate the configured clear vnum against the loaded artifact.
+
+        The record must be an exact ITEM_USE row whose subtype symbol is
+        USE_CLEAR; a mismatched number is a fixture defect, never trusted.
+        """
+        configured = self.affect_config.get("clear_affect")
+        if isinstance(configured, bool) or not isinstance(configured, int) or configured <= 0:
+            raise ConsumableScenarioError(
+                "fixture_class_unresolvable",
+                "private affect configuration lacks an integer clear_affect vnum",
+                failure_kind="fixture_defect",
+            )
+        try:
+            record = store.item(configured)
+        except Exception as error:
+            raise ConsumableScenarioError(
+                "fixture_class_unresolvable",
+                f"configured clear item absent from knowledge artifact: {type(error).__name__}",
+                failure_kind="fixture_defect",
+            ) from error
+        item_type = record.get("item_type")
+        type_symbol = (
+            item_type.get("symbol")
+            if isinstance(item_type, Mapping)
+            else None
         )
-        self.affect_cells = {cell for cell in (grant_cell, dispel_cell) if cell is not None}
+        subtype = record.get("subtype")
+        subtype_symbol = (
+            subtype.get("symbol") if isinstance(subtype, Mapping) else subtype
+        )
+        if type_symbol != "ITEM_USE" or subtype_symbol != "USE_CLEAR":
+            raise ConsumableScenarioError(
+                "fixture_class_unresolvable",
+                "configured clear item is not an exact ITEM_USE/USE_CLEAR row",
+                failure_kind="fixture_defect",
+            )
+        return configured
+
+    def _select_seed_row(self) -> dict[str, Any]:
+        """The allowlisted seed row this scenario requires.
+
+        add_remove/expiry use the ordinary bad affect (type outside
+        500..599); death/map/reconnect use the persistent affect (type
+        inside 500..599).  Classification mismatches are fixture defects.
+        """
+        persistent_cases = {"affect_death", "affect_map_preserve", "affect_reconnect_reset"}
+        wants_persistent = self.scenario_id in persistent_cases
+        entry_name = "persistent_affect" if wants_persistent else "bad_affect"
+        row = self.affect_config.get(entry_name)
+        required = ("type", "apply_on", "apply_value", "flag", "duration", "sp_cost", "remainder")
+        if not isinstance(row, Mapping):
+            raise ConsumableScenarioError(
+                "fixture_class_unresolvable",
+                f"private affect configuration lacks {entry_name}",
+                failure_kind="fixture_defect",
+            )
+        missing = [field for field in required if not isinstance(row.get(field), int) or isinstance(row.get(field), bool)]
+        if missing:
+            raise ConsumableScenarioError(
+                "fixture_class_unresolvable",
+                f"{entry_name} seed row rejects/misses integer fields: {', '.join(missing)}",
+                failure_kind="fixture_defect",
+            )
+        affect_type = int(row["type"])
+        in_persistent_band = 500 <= affect_type < 600
+        if wants_persistent and not in_persistent_band:
+            raise ConsumableScenarioError(
+                "fixture_class_unresolvable",
+                "persistent_affect type must lie inside 500..599",
+                failure_kind="fixture_defect",
+            )
+        if not wants_persistent and in_persistent_band:
+            raise ConsumableScenarioError(
+                "fixture_class_unresolvable",
+                "bad_affect type must lie outside 500..599",
+                failure_kind="fixture_defect",
+            )
+        duration = int(row["duration"])
+        if wants_persistent:
+            if duration <= 0:
+                raise ConsumableScenarioError(
+                    "fixture_class_unresolvable",
+                    "persistent_affect duration must be positive",
+                    failure_kind="fixture_defect",
+                )
+        elif not 0 < duration <= AFFECT_DURATION_CEILING:
+            raise ConsumableScenarioError(
+                "fixture_class_unresolvable",
+                f"bad_affect duration must be within 1..{AFFECT_DURATION_CEILING}",
+                failure_kind="fixture_defect",
+            )
+        return {field: int(row[field]) for field in required}
 
     @staticmethod
     def _single_resource(record: Mapping[str, Any], scenario_class: str) -> bool:
@@ -435,10 +524,26 @@ class LiveConsumableBackend:
             self.db.seed_items(
                 self.identity["login"], self.identity["character"], specs
             )
+        seeded_affect: dict[str, Any] | None = None
+        if self.scenario_id in AFFECT_SEED_CASES:
+            # Clear any stale rows, then seed exactly one allowlisted row for
+            # this scenario's semantic class -- all before session open so
+            # world entry delivers the normal GC affect add.
+            self.db.clear_affects(self.identity["login"], self.identity["character"])
+            row = self._select_seed_row()
+            self.db.seed_affects(self.identity["login"], self.identity["character"], [row])
+            self.affect_type = int(row["type"])
+            self.affect_apply_on = int(row["apply_on"])
+            seeded_affect = {
+                "type": self.affect_type,
+                "apply_on": self.affect_apply_on,
+                "duration": int(row["duration"]),
+            }
         return {
             "profile": profile,
             "inventory_records": len(specs),
             "knowledge_status": {"available": True, "digest": self.knowledge_digest},
+            **({"seeded_affect": seeded_affect} if seeded_affect else {}),
         }
 
     def allocate_traces(self) -> dict[str, Any]:
@@ -822,7 +927,6 @@ class LiveConsumableBackend:
         reached within the bound is a typed failure of this scenario run,
         never an excuse for an out-of-phase mutation.
         """
-        del self.kill_command  # accepted for CLI compatibility; unused by design
         state = self.snapshot()
         player = state.get("player") or {}
         center = {"x": player.get("x", 0), "y": player.get("y", 0)}
@@ -1111,11 +1215,6 @@ def build_parser() -> argparse.ArgumentParser:
     root.add_argument("--knowledge-artifact", type=pathlib.Path, default=DEFAULT_KNOWLEDGE_ARTIFACT)
     root.add_argument("--affect-items", type=pathlib.Path, default=DEFAULT_AFFECT_ITEMS)
     root.add_argument("--portals", type=pathlib.Path, default=DEFAULT_PORTALS)
-    root.add_argument(
-        "--kill-command",
-        default=None,
-        help="administrative death template run in the game container ({character})",
-    )
     root.add_argument("--runtime", choices=("podman", "docker"))
     root.add_argument("--game-host")
     root.add_argument("--network")
@@ -1154,23 +1253,9 @@ def _run(args: argparse.Namespace) -> int:
         or os.environ.get("M2_DATABASE_CONTAINER")
         or resources.database_container
     )
-    affect_raw = _load_json_private(args.affect_items, "affect item configuration")
-    affect_items = {
-        key: value for key, value in affect_raw.items() if isinstance(value, int)
-    }
-    affect_key = affect_raw.get("wire_key")
-    if (
-        not isinstance(affect_key, dict)
-        or not isinstance(affect_key.get("type"), int)
-        or isinstance(affect_key.get("type"), bool)
-        or not isinstance(affect_key.get("apply_on"), int)
-        or isinstance(affect_key.get("apply_on"), bool)
-    ):
-        raise ConsumableScenarioError(
-            "private_file_invalid",
-            "affect item configuration lacks a numeric wire_key",
-            failure_kind="environment_defect",
-        )
+    # Semantic affect configuration: the clear item vnum plus full allowlisted
+    # seed rows; per-scenario selection/validation happens in the backend.
+    affect_config = _load_json_private(args.affect_items, "affect item configuration")
     portals_raw = _load_json_private(args.portals, "portal configuration")
     portals = {
         key: value
@@ -1195,12 +1280,9 @@ def _run(args: argparse.Namespace) -> int:
                 knowledge_spec=args.knowledge_spec,
                 knowledge_base=args.knowledge_base,
                 knowledge_artifact=args.knowledge_artifact,
-                affect_items=affect_items,
                 portals=portals,
                 evidence_root=args.evidence_root,
-                kill_command=args.kill_command,
-                affect_type=affect_key["type"],
-                affect_apply_on=affect_key["apply_on"],
+                affect_config=affect_config,
             ),
             evidence_root=args.evidence_root,
             namespace={

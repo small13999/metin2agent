@@ -129,6 +129,8 @@ class FakeDatabase:
         self.created = []
         self.removed = []
         self.seeded_items = []
+        self.seeded_affects = []
+        self.cleared_affects = False
         self.reset_vitals = []
         self.stack_counts_value = {
             "yang": 1000,
@@ -152,6 +154,13 @@ class FakeDatabase:
         self.seeded_items.extend(specs)
         return len(specs)
 
+    def clear_affects(self, login, character):
+        self.cleared_affects = True
+
+    def seed_affects(self, login, character, rows):
+        self.seeded_affects.extend(rows)
+        return len(rows)
+
     def stack_counts(self, login, character, vnums):
         counts = {k: v for k, v in self.stack_counts_value["item_stacks"].items() if int(k) in set(vnums)}
         return {"yang": 1000, "affects": 1, "item_stacks": counts}
@@ -165,7 +174,17 @@ def make_backend(tmp: Path, scenario="hp_delayed_use", **overrides) -> lcr.LiveC
         knowledge_spec=tmp / "spec.json",
         knowledge_base=tmp / "inputs",
         knowledge_artifact=tmp / "artifact.json",
-        affect_items={"grant_affect": 27006, "dispel_affect": 27007},
+        affect_config={
+            "clear_affect": 71019,
+            "bad_affect": {
+                "type": 2, "apply_on": 1, "apply_value": 20, "flag": 0,
+                "duration": 6, "sp_cost": 0, "remainder": 0,
+            },
+            "persistent_affect": {
+                "type": 510, "apply_on": 1, "apply_value": 0, "flag": 0,
+                "duration": 600, "sp_cost": 0, "remainder": 0,
+            },
+        },
         portals={
             "spawn": {"map_index": 41, "x": 957300, "y": 255200},
             "recovery_combat": {"map_index": 41, "x": 958000, "y": 256000},
@@ -174,7 +193,6 @@ def make_backend(tmp: Path, scenario="hp_delayed_use", **overrides) -> lcr.LiveC
             "41": {"x": 100, "y": 200},
         },
         evidence_root=tmp / "runs",
-        kill_command=None,
     )
     defaults.update(overrides)
     return lcr.LiveConsumableBackend(scenario, **defaults)
@@ -343,6 +361,156 @@ class SetupPositionTests(KnowledgeGenerationTests):
         return backend.db.created[0][1]
 
 
+class AffectSeedTests(KnowledgeGenerationTests):
+    """Exact-data affect seeding: selection, classification, and validation.
+
+    Every test here fails if setup skips ``seed_affects``, selects the wrong
+    semantic row, misclassifies persistence, or trusts a non-USE_CLEAR item.
+    """
+
+    def _backend(self, scenario, **overrides):
+        defaults = dict(
+            scenario=scenario,
+            knowledge_spec=self.spec_path,
+            knowledge_artifact=self.artifact_path,
+        )
+        defaults.update(overrides)
+        return make_backend(self.root, **defaults)
+
+    @staticmethod
+    def _with_clear_item(vnum: int, symbol: str):
+        """Patch KnowledgeStore.load so the configured vnum resolves to an
+        exact ITEM_USE record with the requested subtype symbol.  The shared
+        generator fixtures stay untouched; the store contract is mocked at
+        the boundary the backend actually consumes."""
+
+        class _Store:
+            def __init__(self, configured):
+                self.configured = configured
+
+            def item(self, vnum):
+                if vnum != self.configured:
+                    raise KeyError(vnum)
+                return {
+                    "vnum": vnum,
+                    "item_type": {"symbol": "ITEM_USE", "value": 18},
+                    "subtype": {"symbol": symbol, "value": 21},
+                    "values": [0] * 6,
+                }
+
+            def search_items(self, usage_class=None, query=None, limit=20):
+                # The synthetic artifact's real rows, projected onto the
+                # frozen record shape the backend consumes.
+                real = {
+                    "hp_instant": [27003],
+                    "sp_instant": [27006],
+                    "hp_recovery_delayed": [27001],
+                    "sp_recovery_delayed": [27004],
+                }.get(usage_class or "", [])
+                return [
+                    {
+                        "vnum": vnum,
+                        "values": [300, 0, 0, 0, 0, 0]
+                        if vnum == 27001
+                        else ([0, 100, 0, 0, 0, 0] if vnum == 27004 else [150, 0, 0, 30, 0, 0] if vnum == 27003 else [0, 60, 0, 0, 20, 0]),
+                    }
+                    for vnum in real
+                ]
+
+        def _factory(path, expected_fingerprint=None):
+            return _Store(vnum)
+
+        return mock.patch(
+            "knowledge.KnowledgeStore.load", side_effect=_factory
+        )
+
+    def test_add_remove_seeds_exactly_one_bad_affect_before_open(self):
+        backend = self._backend("affect_add_remove")
+        with self._with_clear_item(71019, "USE_CLEAR"):
+            backend.setup("consumable_nodelay")
+        # Exactly one ordinary bad affect row was seeded administratively.
+        self.assertEqual(len(backend.db.seeded_affects), 1)
+        row = backend.db.seeded_affects[0]
+        self.assertEqual((row["type"], row["apply_on"]), (2, 1))
+        self.assertTrue(backend.db.cleared_affects)
+        # The wire key the case handlers assert against comes from this row.
+        self.assertEqual((backend.affect_type, backend.affect_apply_on), (2, 1))
+
+    def test_death_case_selects_persistent_row(self):
+        backend = self._backend("affect_death")
+        with self._with_clear_item(71019, "USE_CLEAR"):
+            backend.setup("consumable_affect_death")
+        row = backend.db.seeded_affects[0]
+        self.assertEqual(row["type"], 510)
+        self.assertGreaterEqual(row["duration"], 1)
+
+    def test_persistent_classification_mismatch_is_typed(self):
+        # A bad-affect type inside the persistent band must be rejected for
+        # the death case instead of silently seeded.
+        backend = self._backend(
+            "affect_death",
+            affect_config={
+                "clear_affect": 71019,
+                "bad_affect": {
+                    "type": 2, "apply_on": 1, "apply_value": 20, "flag": 0,
+                    "duration": 6, "sp_cost": 0, "remainder": 0,
+                },
+                "persistent_affect": {
+                    "type": 2, "apply_on": 1, "apply_value": 0, "flag": 0,
+                    "duration": 600, "sp_cost": 0, "remainder": 0,
+                },
+            },
+        )
+        with self._with_clear_item(71019, "USE_CLEAR"):
+            with self.assertRaises(ConsumableScenarioError) as caught:
+                backend.setup("consumable_affect_death")
+        self.assertEqual(caught.exception.code, "fixture_class_unresolvable")
+        self.assertEqual(backend.db.seeded_affects, [])
+
+    def test_bad_affect_outside_duration_ceiling_is_rejected(self):
+        backend = self._backend(
+            "affect_expiry",
+            affect_config={
+                "clear_affect": 71019,
+                "bad_affect": {
+                    "type": 2, "apply_on": 1, "apply_value": 20, "flag": 0,
+                    "duration": 600, "sp_cost": 0, "remainder": 0,
+                },
+                "persistent_affect": {
+                    "type": 510, "apply_on": 1, "apply_value": 0, "flag": 0,
+                    "duration": 600, "sp_cost": 0, "remainder": 0,
+                },
+            },
+        )
+        with self._with_clear_item(71019, "USE_CLEAR"):
+            with self.assertRaises(ConsumableScenarioError) as caught:
+                backend.setup("affect_expiry")
+        self.assertEqual(caught.exception.code, "fixture_class_unresolvable")
+
+    def test_clear_item_mismatch_with_artifact_is_rejected(self):
+        # The configured number exists in the artifact but is not USE_CLEAR;
+        # resolution must fail closed rather than trust the vnum.
+        backend = self._backend(
+            "affect_add_remove",
+            affect_config={
+                "clear_affect": 27001,
+                "bad_affect": {
+                    "type": 2, "apply_on": 1, "apply_value": 20, "flag": 0,
+                    "duration": 6, "sp_cost": 0, "remainder": 0,
+                },
+                "persistent_affect": {
+                    "type": 510, "apply_on": 1, "apply_value": 0, "flag": 0,
+                    "duration": 600, "sp_cost": 0, "remainder": 0,
+                },
+            },
+        )
+        # A potion-shaped record must not pass as the clear item.
+        with self._with_clear_item(27001, "USE_POTION_NODELAY"):
+            with self.assertRaises(ConsumableScenarioError) as caught:
+                backend.setup("consumable_nodelay")
+        self.assertEqual(caught.exception.code, "fixture_class_unresolvable")
+
+
 class SealingTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -406,7 +574,7 @@ class CommandSequenceTests(unittest.TestCase):
         self.artifact.write_text("{}", encoding="utf-8")
         self.artifact.chmod(0o600)
         self.backend = make_backend(
-            self.root, knowledge_artifact=self.artifact, kill_command="killchar {character}"
+            self.root, knowledge_artifact=self.artifact
         )
 
     def tearDown(self):
@@ -645,7 +813,8 @@ class RedactionAndSurfaceTests(unittest.TestCase):
         args = lcr.build_parser().parse_args(["--scenario", "all"])
         self.assertTrue(str(args.knowledge_spec).endswith(".json"))
         self.assertIn(".agent-private", str(args.knowledge_spec))
-        self.assertIsNone(args.kill_command)
+        parser_help = lcr.build_parser().format_help()
+        self.assertNotIn("--kill-command", parser_help)
 
 
 if __name__ == "__main__":
