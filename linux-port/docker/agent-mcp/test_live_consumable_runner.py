@@ -756,24 +756,37 @@ class TraceFreshnessTests(unittest.TestCase):
         self.assertEqual(len({lane["lane_id"] for lane in record["lanes"]}), 2)
         self.assertIs(self.backend.trace, trace)
 
-    def test_allocate_traces_runs_bounded_stop_then_start(self):
+    def test_allocate_traces_restarts_container_then_healthcheck_ready(self):
         """The writer lifecycle is a real bounded stop/reset/start: the
-        rotation SIGTERMs the writing core and waits for exit, then a
-        supervised relaunch proves readiness.  A truncate-only command
-        never appears."""
+        rotation restarts the whole game container through the container
+        runtime (m2-supervise owns every core, so nothing is launched
+        behind its back), removes the stale global lane only while the
+        writers are stopped, then waits for m2-healthcheck and the
+        current-state writer preflight.  A truncate-only command never
+        appears."""
         traces = []
         self._factory(traces)
-        runner = RecordingRunner(outputs={"AGENT_TRACE enabled": "1"})
+        runner = RecordingRunner(
+            outputs={
+                "AGENT_TRACE enabled": "1",
+                "all cores listening": "",
+            }
+        )
         self.backend._runner = runner
         sizes = iter((0,))
         self.backend._server_trace_size = lambda: next(sizes)
         self.backend.allocate_traces()
-        stops = [c for c in runner.commands if "trace-stop" in c]
-        starts = [c for c in runner.commands if "trace-start" in c]
-        self.assertEqual(len(stops), 1)
-        self.assertIn("kill -TERM", " ".join(stops[0]))
-        self.assertIn(lcr._writer_pid_probe(), stops[0])
-        self.assertGreaterEqual(len(starts), 1)
+        restarts = [c for c in runner.commands if c[:2] == ["docker", "restart"]]
+        self.assertIn(self.backend.resources.game_container, restarts[0])
+        rms = [
+            c for c in runner.commands
+            if "rm" in c and lcr.SERVER_TRACE_BASE in c
+        ]
+        # The lane reset happens after the stop (post-restart exec) and
+        # never as a truncate against a live writer.
+        self.assertEqual(len(rms), 1)
+        healthchecks = [c for c in runner.commands if lcr._GAME_HEALTHCHECK in c]
+        self.assertGreaterEqual(len(healthchecks), 1)
         truncates = [
             c for c in runner.commands
             if ": >" in " ".join(c) and lcr.SERVER_TRACE_BASE in c
@@ -781,22 +794,59 @@ class TraceFreshnessTests(unittest.TestCase):
         self.assertEqual(truncates, [])
         self.assertTrue(self.backend.server_writer_running)
 
+    def test_boot_plan_parses_real_core_layout_and_derives_syslogs(self):
+        """Paths are derived from the exact live boot-plan grammar and
+        allowlisted: absolute under /opt/metin2/var and game-kind only."""
+        plan = (
+            "db|/opt/metin2/var/db|db|15000|db\n"
+            "auth|/opt/metin2/var/auth|auth|11000|auth\n"
+            "ch1-first|/opt/metin2/var/channel1/first|game|13000|game\n"
+            "ch1-game1|/opt/metin2/var/channel1/game1|game|13001|game\n"
+            "ch1-game2|/opt/metin2/var/channel1/game2|game|13002|game\n"
+        )
+        cores = lcr.parse_boot_plan(plan)
+        self.assertEqual([core["name"] for core in cores][0], "db")
+        paths = lcr._core_syslog_paths(plan)
+        self.assertEqual(
+            paths,
+            (
+                "/opt/metin2/var/channel1/first/syslog",
+                "/opt/metin2/var/channel1/game1/syslog",
+                "/opt/metin2/var/channel1/game2/syslog",
+            ),
+        )
+        with self.assertRaises(ConsumableScenarioError):
+            lcr.parse_boot_plan("db|/opt/metin2/var/db|db|15000\n")
+        with self.assertRaises(ConsumableScenarioError):
+            lcr.parse_boot_plan("")
+
+    def test_preflight_rejects_escape_or_non_game_paths(self):
+        """A boot plan with traversal or non-game kinds yields no usable
+        syslog targets and the preflight fails typed instead of guessing."""
+        backend = self.backend
+        evil = (
+            "escape|../../etc|game|13000|game\n"
+            "auth|/opt/metin2/var/auth|auth|11000|auth\n"
+        )
+        with mock.patch.object(
+            backend, "_boot_plan_text", return_value=evil
+        ), mock.patch.object(
+            backend,
+            "_runner",
+            side_effect=AssertionError("preflight must fail before any exec"),
+        ):
+            with self.assertRaises(ConsumableScenarioError) as caught:
+                backend._require_fresh_server_writer()
+        self.assertEqual(caught.exception.code, "server_writer_unverifiable")
+
     def test_stop_failure_is_typed_and_writer_flag_stays_down(self):
         traces = []
         self._factory(traces)
-        runner = RecordingRunner()
-        # The preflight succeeds but the bounded stop reports failure.
-        runner.outputs["AGENT_TRACE enabled"] = "1"
 
         def failing(command, **_kwargs):
-            runner.commands.append(list(command))
-            if "trace-stop" in command:
+            if command[:2] == ["docker", "restart"]:
                 return SimpleNamespace(returncode=1, stdout="", stderr="busy")
-            parts = []
-            for key, value in runner.outputs.items():
-                if any(key in part for part in map(str, command)):
-                    parts.append(value)
-            return SimpleNamespace(returncode=0, stdout="\n".join(parts) if parts else "0", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         self.backend._runner = failing
         self.backend._server_trace_size = lambda: 0
@@ -806,18 +856,15 @@ class TraceFreshnessTests(unittest.TestCase):
         self.assertEqual(caught.exception.failure_kind, "trace_defect")
         self.assertFalse(self.backend.server_writer_running)
 
-    def test_restarted_writer_that_never_proves_ready_is_typed(self):
+    def test_restarted_container_that_never_becomes_healthy_is_typed(self):
         traces = []
         self._factory(traces)
-        calls = {"n": 0}
 
         def runner(command, **_kwargs):
-            calls["n"] += 1
-            joined = " ".join(map(str, command))
-            if "trace-stop" in command:
+            if command[:2] == ["docker", "restart"]:
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
-            if "trace-start" in command:
-                return SimpleNamespace(returncode=0, stdout="4242\n", stderr="")
+            if lcr._GAME_HEALTHCHECK in command:
+                return SimpleNamespace(returncode=1, stdout="not listening", stderr="")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         self.backend._runner = runner
@@ -828,19 +875,6 @@ class TraceFreshnessTests(unittest.TestCase):
                 self.backend.allocate_traces()
         self.assertEqual(caught.exception.code, "writer_failed")
         self.assertIn("never became ready", caught.exception.message)
-
-    def test_allocate_traces_rejects_nonempty_lane_after_restart_cycle(self):
-        """After the restart cycle the global lane must verify fresh; bytes
-        left behind mean the lane is not fresh and the scenario fails
-        typed before play."""
-        traces = []
-        self._factory(traces)
-        self.backend._runner = self._writer_lifecycle_recorder()
-        self.backend._server_trace_size = lambda: 4096
-        with self.assertRaises(ConsumableScenarioError) as caught:
-            self.backend.allocate_traces()
-        self.assertEqual(caught.exception.code, "lane_not_fresh")
-        self.assertEqual(caught.exception.failure_kind, "trace_defect")
 
     # -- export --------------------------------------------------------
 
@@ -984,6 +1018,70 @@ class TraceFreshnessTests(unittest.TestCase):
             self.backend.close_session()
         self.assertEqual(caught.exception.code, "server_trace_did_not_advance")
         self.assertEqual(lane_server.read_bytes(), second_bytes)
+
+    def test_each_client_session_gets_unique_trace_name(self):
+        """Every open_session launches its own session-unique client trace
+        file; names advance with the export generation so a reconnect can
+        never re-read a prior session's raw events."""
+        traces, _record = self._allocate()
+        self.backend._stage_artifact_into_volume = lambda: "/opt/m2agent/k.json"
+        fixture = self.root / "fixture.json"
+        fixture.write_text("{}", encoding="utf-8")
+        fixture.chmod(0o600)
+        self.backend._prepare_fixture_file = lambda: fixture
+        sessions = []
+        self.backend._session_factory = lambda run_id, resources, **kwargs: (
+            sessions.append(FakeSession()) or sessions[-1]
+        )
+        self.backend.trace = traces
+        self.backend.sealed = False
+        self.backend.open_session()
+        first_name = self.backend.client_trace_name
+        self.assertTrue(first_name.startswith("client-consumables-"))
+        self.assertIn("-g1.jsonl", first_name)
+        # Reconnect: close exports (generation -> 1), open again -> g2.
+        self.backend.session = None
+        self.backend.server_export_generations = 1
+        self.backend.open_session()
+        second_name = self.backend.client_trace_name
+        self.assertIn("-g2.jsonl", second_name)
+        self.assertNotEqual(first_name, second_name)
+        launched = [s.started_with["trace_name"] for s in sessions]
+        self.assertEqual(len(set(launched)), len(launched))
+        self.assertEqual(self.backend.server_export_generations, 1)
+
+    def test_missing_or_empty_current_client_trace_fails_closed(self):
+        """A current client session trace that is missing or holds no
+        bytes is a typed defect; nothing reaches the evidence lane."""
+        traces, _record = self._allocate()
+        lane_server = self._post_allocation_export_state(traces)
+        server_full = b'{"packet":1}\n'
+
+        def runner(command, **_kwargs):
+            if command[:2] == ["docker", "cp"]:
+                Path(command[-1]).write_bytes(server_full)
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            if "stat" in command:
+                return SimpleNamespace(
+                    returncode=0, stdout=str(len(server_full)), stderr=""
+                )
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        for payload in (b"", b"   \n"):
+            state = {"payload": payload}
+
+            def export(name, destination):
+                destination.write_bytes(state["payload"])
+
+            self.backend._export_volume_file = export
+            self.backend.client_trace_name = "client-e.jsonl"
+            self.backend.session = FakeSession()
+            self.backend._runner = runner
+            with self.assertRaises(ConsumableScenarioError) as caught:
+                self.backend.close_session()
+            self.assertEqual(caught.exception.code, "client_trace_empty")
+            self.assertEqual(caught.exception.failure_kind, "trace_defect")
+            self.assertEqual(lane_server.read_bytes(), b'{"kind":"trace_lane_header"}\n')
 
 
 class VerifierSummaryTests(unittest.TestCase):

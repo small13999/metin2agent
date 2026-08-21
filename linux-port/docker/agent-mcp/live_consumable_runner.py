@@ -169,32 +169,69 @@ FIXTURE_Y = 255200
 #: Bounded tail (bytes) of each core syslog inspected by the writer
 #: preflight; a bounded read keeps the probe cheap and deterministic.
 _TRACE_PROBE_BYTES = 8192
-#: Bounded stop window: the writer core must exit within this many
-#: 0.1-second polls or the rotation fails typed.
-_WRITER_STOP_ATTEMPTS = 100
-#: Bounded restart readiness window (seconds) and poll interval.
-_WRITER_START_TIMEOUT_S = 20.0
-_WRITER_START_POLL_S = 0.5
+#: Bounded readiness window (seconds) and poll interval for the restarted
+#: game container to pass m2-healthcheck.
+_WRITER_START_TIMEOUT_S = 60.0
+_WRITER_START_POLL_S = 2.0
 
-#: Exact game core directories from the boot plan (m2-supervise renders
-#: ``$M2_VAR_DIR/boot-plan`` as name|dir|bin|port|kind).  Only these
-#: allowlisted relative directories may hold a writing core's syslog.
-_BOOT_PLAN_CORE_DIRS = ("share", "login", "chan1", "chan2")
+#: Exact container paths.  The supervisor renders the live boot plan at
+#: ``$M2_VAR_DIR/boot-plan`` (m2-supervise/m2-healthcheck) as one core per
+#: line: ``name|dir|bin|port|kind``.
+_GAME_CONTAINER_PLAN = "/opt/metin2/var/boot-plan"
+_GAME_HEALTHCHECK = "/usr/local/bin/m2-healthcheck"
 
 
-def _core_syslog_paths() -> tuple[str, ...]:
-    """Allowlisted per-core syslog paths inside the game container.
+def parse_boot_plan(text: str) -> list[dict[str, str]]:
+    """Parse the exact boot-plan grammar into bounded core records."""
+    cores: list[dict[str, str]] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        fields = line.split("|")
+        if len(fields) != 5:
+            raise ConsumableScenarioError(
+                "server_writer_unverifiable",
+                "boot plan line does not match name|dir|bin|port|kind",
+                failure_kind="trace_defect",
+            )
+        cores.append(
+            {
+                "name": fields[0],
+                "dir": fields[1],
+                "bin": fields[2],
+                "port": fields[3],
+                "kind": fields[4],
+            }
+        )
+    if not cores:
+        raise ConsumableScenarioError(
+            "server_writer_unverifiable",
+            "boot plan holds no cores",
+            failure_kind="trace_defect",
+        )
+    return cores
+
+
+def _core_syslog_paths(plan_text: str) -> tuple[str, ...]:
+    """Per-core syslog paths derived from the live boot plan.
 
     m2-supervise starts every core with CWD set to its own directory and
-    libthecore writes syslog/syserr relative to CWD, so the AGENT_TRACE
-    lines land in ``<boot-plan dir>/syslog`` -- never in /var/log.
+    libthecore writes syslog/syserr relative to CWD, so AGENT_TRACE lines
+    land in ``<boot-plan dir>/syslog`` -- never in /var/log.  Paths are
+    validated against a strict allowlist: absolute, inside
+    ``/opt/metin2/var``, and only cores of kind ``game`` can own the
+    packet trace writer (db/auth never emit packet events).
     """
-    return tuple(f"/opt/metin2/var/{directory}/syslog" for directory in _BOOT_PLAN_CORE_DIRS)
-
-
-def _writer_pid_probe() -> str:
-    """Container-side pid file of the game core that owns the lane."""
-    return "/opt/metin2/var/run/game.pid"
+    paths: list[str] = []
+    for core in parse_boot_plan(plan_text):
+        directory = core["dir"]
+        if not directory.startswith("/opt/metin2/var/") or ".." in directory.split("/"):
+            continue
+        if core["kind"] != "game":
+            continue
+        paths.append(f"{directory.rstrip('/')}/syslog")
+    return tuple(paths)
 
 
 def _load_json_private(path: pathlib.Path, what: str) -> dict[str, Any]:
@@ -279,6 +316,8 @@ class LiveConsumableBackend:
         self._sleep = sleeper
         self._runner = runner
         self._session_factory = session_factory
+        self._trace_factory = trace_factory
+        self.redactor = SecretRedactor(identity.get("password", ""))
         self.server_start_bytes = 0
         self._server_lane_bytes = 0
         self.server_export_generations = 0
@@ -286,7 +325,6 @@ class LiveConsumableBackend:
         self.session: LiveSession | None = None
         self.trace: TraceSession | None = None
         self.fixture_file: pathlib.Path | None = None
-        self.server_start_bytes = 0
         self.client_trace_name = ""
         self.resolved: dict[str, int] = {}
         self.knowledge_digest = ""
@@ -582,19 +620,48 @@ class LiveConsumableBackend:
             **({"seeded_affect": seeded_affect} if seeded_affect else {}),
         }
 
+    def _boot_plan_text(self) -> str:
+        """Read the live boot plan from inside the game container."""
+        result = self._runner(
+            [
+                self.resources.runtime,
+                "exec",
+                self.resources.game_container,
+                "cat",
+                _GAME_CONTAINER_PLAN,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            raise ConsumableScenarioError(
+                "server_writer_unverifiable",
+                "could not read the game boot plan",
+                failure_kind="trace_defect",
+            )
+        return result.stdout
+
     def _require_fresh_server_writer(self) -> None:
-        """Preflight: the game's trace writer must be enabled right now.
+        """Preflight: a game trace writer must be enabled right now.
 
         Exact source contract (agent_trace.cpp): ``initialize_trace`` runs
-        once per process, logs ``AGENT_TRACE enabled`` into the writing
+        once per core process, logs ``AGENT_TRACE enabled`` into that
         core's syslog, and ``disable_trace`` permanently stops the writer
-        on budget exhaustion or a short write.  A historical "enabled"
-        line therefore proves nothing after an exhaustion event; this
-        preflight reads the CURRENT tail of every core's own syslog --
-        each core writes relative to its boot-plan directory
-        (m2-supervise: CWD per core) -- and additionally probes the global
-        lane file itself for at least one complete current event.
+        on budget exhaustion.  A historical line proves nothing after an
+        exhaustion event; this preflight reads the CURRENT tail of every
+        game-kind core's own syslog, with paths derived and allowlisted
+        from the live boot plan (m2-supervise: each core's CWD is its own
+        directory), and additionally probes the global lane file itself
+        for at least one complete current event.
         """
+        syslog_paths = _core_syslog_paths(self._boot_plan_text())
+        if not syslog_paths:
+            raise ConsumableScenarioError(
+                "server_writer_unverifiable",
+                "boot plan lists no game-kind cores to verify",
+                failure_kind="trace_defect",
+            )
         script = (
             'found=0; for f in "$@"; do [ -f "$f" ] || continue; '
             'if tail -c "$1" "$f" | grep -q "AGENT_TRACE disabled"; then '
@@ -612,7 +679,7 @@ class LiveConsumableBackend:
                 script,
                 "trace-writer-state",
                 str(_TRACE_PROBE_BYTES),
-                *_core_syslog_paths(),
+                *syslog_paths,
             ],
             capture_output=True,
             text=True,
@@ -633,12 +700,10 @@ class LiveConsumableBackend:
                 "a fresh bounded writer",
                 failure_kind="environment_defect",
             )
-        enabled_seen = bool(output) and output[-1] == "1"
-        if enabled_seen:
+        if bool(output) and output[-1] == "1":
             return
-        # Fallback probe: the lane file must already hold at least one
-        # complete current event line; header-only or absent lanes cannot
-        # prove an active writer.
+        # Fallback probe: at least one game core must already have written
+        # one complete current event into the global lane.
         result = self._runner(
             [
                 self.resources.runtime,
@@ -663,6 +728,7 @@ class LiveConsumableBackend:
                 failure_kind="environment_defect",
             )
 
+
     def allocate_traces(self) -> dict[str, Any]:
         self._guard_admin("allocate_traces")
         factory = self._trace_factory or (
@@ -676,97 +742,97 @@ class LiveConsumableBackend:
         lane_dir = trace.lane_dir
 
         def stop_server_writer() -> None:
-            """Bounded writer stop: SIGTERM the game core that owns the
-            global lane, then wait for its exit.
+            """Bounded writer stop: restart the game container.
 
-            Exact source contract (agent_trace.cpp): the writer keeps
-            in-memory byte/event counters and an O_APPEND fd and
-            re-initializes only once per process.  A host-side truncate
-            empties the lane but resets neither counter, so it can never
-            restore budget; only a core restart re-runs
-            ``initialize_trace``.  libthecore handles SIGTERM gracefully
-            (m2-supervise ``stop_core``), which is what makes this a real
-            bounded stop instead of a data race against a live fd.
+            Exact source contract (agent_trace.cpp): every game-kind core
+            keeps its own in-memory byte/event counters and O_APPEND fd,
+            re-initializing only once per process, so ALL of them can hold
+            a live writer against the shared global lane.  A host-side
+            truncate empties the lane but resets no counter; only a full
+            core restart re-runs ``initialize_trace``.  m2-supervise owns
+            all core lifecycles -- it would duplicate or resurrect any
+            independently started process -- so the only safe bounded
+            stop is the container runtime's own restart of the whole game
+            container.  The lane file is deleted only while the container
+            is stopped, never against a live fd.
             """
             result = self._runner(
                 [
                     self.resources.runtime,
+                    "restart",
+                    self.resources.game_container,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            if result.returncode != 0:
+                raise ConsumableScenarioError(
+                    "writer_failed",
+                    "could not stop the server trace writers",
+                    failure_kind="trace_defect",
+                )
+            # Container is down: now the stale global lane can be removed
+            # safely, so the restarted cores start a fresh file.
+            removed = self._runner(
+                [
+                    self.resources.runtime,
                     "exec",
                     self.resources.game_container,
-                    "sh",
-                    "-ec",
-                    'kill -TERM "$1" && i=0; while kill -0 "$1" '
-                    '2>/dev/null && [ "$i" -lt "$2" ]; do sleep 0.1; '
-                    'i=$((i + 1)); done; ! kill -0 "$1" 2>/dev/null',
-                    "trace-stop",
-                    _writer_pid_probe(),
-                    str(_WRITER_STOP_ATTEMPTS),
+                    "rm",
+                    "-f",
+                    SERVER_TRACE_BASE,
                 ],
                 capture_output=True,
                 text=True,
                 timeout=30,
             )
-            if result.returncode != 0:
+            if removed.returncode != 0:
                 raise ConsumableScenarioError(
                     "writer_failed",
-                    "could not stop the server trace writer within the "
-                    "bounded window",
+                    "could not reset the server trace lane while writers "
+                    "are stopped",
                     failure_kind="trace_defect",
                 )
             self.server_writer_running = False
 
         def start_server_writer() -> None:
-            """Bounded writer restart: relaunch the stopped game core via
-            the container's supervisor so the writer re-initializes with
-            fresh in-process budgets (fresh byte/event counters and a new
-            O_APPEND fd)."""
-            result = self._runner(
-                [
-                    self.resources.runtime,
-                    "exec",
-                    "--user",
-                    "metin2:metin2",
-                    self.resources.game_container,
-                    "sh",
-                    "-ec",
-                    'cd "$(dirname "$1")" && setsid ./"$(basename "$1")" '
-                    '>>"container.log" 2>&1 & echo $!',
-                    "trace-start",
-                    _writer_pid_probe(),
-                ],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            pid = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
-            if (
-                result.returncode != 0
-                or not pid.isdigit()
-            ):
-                raise ConsumableScenarioError(
-                    "writer_failed",
-                    "could not restart the server trace writer",
-                    failure_kind="trace_defect",
-                )
-            # Bounded readiness: the fresh writer must prove itself by
-            # initializing -- either the AGENT_TRACE enabled line appears
-            # in a core syslog tail, or the lane file already holds one
-            # complete event.
+            """Bounded readiness wait: the runtime restart above brings
+            every core back through m2-supervise with fresh in-process
+            budgets.  Readiness is proven by the container's own health
+            check plus the current-state writer preflight."""
             deadline = time.monotonic() + _WRITER_START_TIMEOUT_S
             while True:
-                try:
-                    self._require_fresh_server_writer()
-                except ConsumableScenarioError as error:
-                    if time.monotonic() >= deadline:
-                        raise ConsumableScenarioError(
-                            "writer_failed",
-                            f"restarted server trace writer never became "
-                            f"ready ({error.code})",
-                            failure_kind="trace_defect",
-                        ) from error
-                    time.sleep(_WRITER_START_POLL_S)
-                    continue
-                break
+                healthy = self._runner(
+                    [
+                        self.resources.runtime,
+                        "exec",
+                        self.resources.game_container,
+                        _GAME_HEALTHCHECK,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                if healthy.returncode == 0:
+                    break
+                if time.monotonic() >= deadline:
+                    raise ConsumableScenarioError(
+                        "writer_failed",
+                        "restarted game container never became ready "
+                        "(m2-healthcheck)",
+                        failure_kind="trace_defect",
+                    )
+                time.sleep(_WRITER_START_POLL_S)
+            try:
+                self._require_fresh_server_writer()
+            except ConsumableScenarioError as error:
+                raise ConsumableScenarioError(
+                    "writer_failed",
+                    f"restarted server trace writer never became ready "
+                    f"({error.code})",
+                    failure_kind="trace_defect",
+                ) from error
             self.server_writer_running = True
 
         client_record = trace.allocate_client_lane(path=lane_dir / "client.jsonl")
@@ -776,8 +842,8 @@ class LiveConsumableBackend:
             path=lane_dir / "server.jsonl",
         )
         self.trace = trace
-        # The rotated global lane is empty and the writer restarted with a
-        # fresh in-process budget; record the fresh baseline.
+        # After the restart cycle the global lane was deleted and the
+        # restarted cores begin a fresh file; record the fresh baseline.
         self.server_start_bytes = self._server_trace_size()
         if self.server_start_bytes != 0:
             raise ConsumableScenarioError(
@@ -875,6 +941,12 @@ class LiveConsumableBackend:
         factory = self._session_factory or (
             lambda run_id, res, **kw: LiveSession(run_id, res, **kw)
         )
+        # Session-unique client trace: every open (initial or reconnect)
+        # writes its own volume file, so each close exports exactly one
+        # generation and raw events are never duplicated across sessions.
+        self.client_trace_name = (
+            f"client-consumables-{self.run_token}-g{self.server_export_generations + 1}.jsonl"
+        )
         session = factory(self.run_token, self.resources, redactor=self.redactor)
         session.start(
             trace_name=self.client_trace_name,
@@ -922,7 +994,7 @@ class LiveConsumableBackend:
             # the already-sealed readiness gate.
             self.trace.begin_player_actions()
         self.sealed = True
-        return {"session_generation": 1}
+        return {"session_generation": self.server_export_generations + 1}
 
     def close_session(self) -> dict[str, Any]:
         if self.session is not None:
@@ -1341,6 +1413,17 @@ class LiveConsumableBackend:
                 failure_kind="trace_defect",
             )
 
+    @staticmethod
+    def _require_current_client_payload(payload: bytes) -> bytes:
+        """Fail closed on a missing/empty current client session trace."""
+        if not payload.strip():
+            raise ConsumableScenarioError(
+                "client_trace_empty",
+                "current client session trace is missing or empty",
+                failure_kind="trace_defect",
+            )
+        return payload
+
     def _export_traces(self) -> None:
         trace = self.trace
         if trace is None:
@@ -1348,7 +1431,7 @@ class LiveConsumableBackend:
         scratch = pathlib.Path(tempfile.mkdtemp(prefix="lab-consumables-"))
         exported = scratch / "client.jsonl"
         self._export_volume_file(self.client_trace_name, exported)
-        payload = exported.read_bytes()
+        payload = self._require_current_client_payload(exported.read_bytes())
         exported.unlink(missing_ok=True)
         scratch.rmdir()
         client_lane = trace.lane_dir / "client.jsonl"
