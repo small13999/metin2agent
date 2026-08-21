@@ -9,12 +9,13 @@ import os
 import datetime as dt
 import secrets
 import select
+import uuid
 import subprocess
 import sys
 import time
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 try:
     from .autohunt import AutoHuntController
     from .map_identity import MapIdentityResolver
@@ -41,6 +42,23 @@ try:
     )
     from .semantic_actions import ActionError, SemanticActionLayer
     from .semantic_items import MAX_TIMEOUT_MS, OPERATIONS, SemanticItemActions
+    from .semantic_consumables import MAX_SETTLE_TIMEOUT_MS as CONSUMABLE_MAX_SETTLE_TIMEOUT_MS
+    from .knowledge import (
+        DEFAULT_SEARCH_LIMIT,
+        KnowledgeError,
+        KnowledgeStore,
+    )
+    from .recovery import (
+        MAX_BUDGET_SECONDS,
+        MAX_NO_PROGRESS_LIMIT,
+        MAX_PER_ACTION_TIMEOUT_SECONDS,
+        MAX_REVIVE_ATTEMPTS,
+        MAX_USES_LIMIT,
+        RecoveryConfig,
+        RecoveryExecutor,
+        RecoveryError,
+    )
+    from .semantic_consumables import SemanticConsumables
 except ImportError:
     # The server is also launched as a standalone script from this directory.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -69,6 +87,24 @@ except ImportError:
     )
     from semantic_actions import ActionError, SemanticActionLayer
     from semantic_items import MAX_TIMEOUT_MS, OPERATIONS, SemanticItemActions
+    from semantic_consumables import MAX_SETTLE_TIMEOUT_MS as CONSUMABLE_MAX_SETTLE_TIMEOUT_MS
+    from knowledge import (
+        DEFAULT_SEARCH_LIMIT,
+        KnowledgeError,
+        KnowledgeStore,
+    )
+    from recovery import (
+        MAX_BUDGET_SECONDS,
+        MAX_NO_PROGRESS_LIMIT,
+        MAX_PER_ACTION_TIMEOUT_SECONDS,
+        MAX_REVIVE_ATTEMPTS,
+        MAX_USES_LIMIT,
+        RecoveryConfig,
+        RecoveryExecutor,
+        RecoveryError,
+    )
+    from semantic_consumables import SemanticConsumables
+
 
 SERVER_VERSION = "0.7.0"
 MODERN_PROTOCOL = "2026-07-28"
@@ -464,15 +500,106 @@ ITEM_ACTION_SCHEMA = {
             "if": {"properties": {"operation": {"const": "equip"}}, "required": ["operation"]},
             "then": {"required": ["slot"]},
         },
-        {
-            "if": {"properties": {"operation": {"const": "split"}}, "required": ["operation"]},
-            "then": {"required": ["quantity", "destination"]},
-        },
-        {
-            "if": {"properties": {"operation": {"const": "merge"}}, "required": ["operation"]},
-            "then": {"required": ["destination"]},
-        },
     ],
+}
+
+USAGE_CLASS_ARRAY_FIELD = {
+    "type": "array",
+    "items": {"type": "string", "minLength": 1, "maxLength": 64},
+    "minItems": 1,
+    "maxItems": 8,
+    "uniqueItems": True,
+}
+
+KNOWLEDGE_IDENTIFIER_SCHEMA = {
+    "oneOf": [
+        {"type": "integer", "minimum": 0, "maximum": 0xFFFFFFFF},
+        {"type": "string", "minLength": 1, "maxLength": 64},
+    ],
+}
+KNOWLEDGE_METADATA_SCHEMA = {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": False,
+}
+KNOWLEDGE_ITEM_SCHEMA = {
+    "type": "object",
+    "properties": {"character": CHARACTER_SCHEMA, "vnum": {"type": "integer", "minimum": 0, "maximum": 0xFFFFFFFF}},
+    "additionalProperties": False,
+}
+KNOWLEDGE_SEARCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "character": CHARACTER_SCHEMA,
+        "usage_class": {"type": "string", "minLength": 1, "maxLength": 64},
+        "query": {"type": "string", "minLength": 1, "maxLength": 128},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+    },
+    "required": ["character"],
+    "additionalProperties": False,
+    "anyOf": [{"required": ["usage_class"]}, {"required": ["query"]}],
+}
+KNOWLEDGE_POINT_SCHEMA = {
+    "type": "object",
+    "properties": {"character": CHARACTER_SCHEMA, "point": KNOWLEDGE_IDENTIFIER_SCHEMA},
+    "required": ["character", "point"],
+    "additionalProperties": False,
+}
+KNOWLEDGE_AFFECT_SCHEMA = {
+    "type": "object",
+    "properties": {"character": CHARACTER_SCHEMA, "affect": KNOWLEDGE_IDENTIFIER_SCHEMA},
+    "additionalProperties": False,
+}
+CONSUMABLE_USE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "character": CHARACTER_SCHEMA,
+        "slot": {"type": "integer", "minimum": 0, "maximum": 89},
+        "handle": ITEM_HANDLE_SCHEMA,
+        "timeout_ms": {"type": "integer", "minimum": 1, "maximum": MAX_TIMEOUT_MS},
+        "settle_timeout_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": CONSUMABLE_MAX_SETTLE_TIMEOUT_MS,
+        },
+    },
+    "required": ["character"],
+    "additionalProperties": False,
+    "oneOf": [{"required": ["slot"]}, {"required": ["handle"]}],
+}
+RECOVERY_CONFIG_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "hp_trigger_percent": {"type": "integer", "minimum": 1, "maximum": 100},
+        "sp_trigger_percent": {"type": "integer", "minimum": 1, "maximum": 100},
+        "hp_preference": USAGE_CLASS_ARRAY_FIELD,
+        "sp_preference": USAGE_CLASS_ARRAY_FIELD,
+        "hp_reserve_count": {"type": "integer", "minimum": 0, "maximum": STACK_MAX},
+        "sp_reserve_count": {"type": "integer", "minimum": 0, "maximum": STACK_MAX},
+        "max_uses": {"type": "integer", "minimum": 1, "maximum": MAX_USES_LIMIT},
+        "max_elapsed_seconds": {"type": "number", "exclusiveMinimum": 0, "maximum": MAX_BUDGET_SECONDS},
+        "no_progress_limit": {"type": "integer", "minimum": 1, "maximum": MAX_NO_PROGRESS_LIMIT},
+        "allow_revive": {"type": "boolean"},
+        "max_revive_attempts": {"type": "integer", "minimum": 1, "maximum": MAX_REVIVE_ATTEMPTS},
+        "per_action_timeout_seconds": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": MAX_PER_ACTION_TIMEOUT_SECONDS,
+        },
+    },
+    "additionalProperties": False,
+    "anyOf": [{"required": ["hp_trigger_percent"]}, {"required": ["sp_trigger_percent"]}],
+}
+RECOVERY_RUN_SCHEMA = {
+    "type": "object",
+    "properties": {"character": CHARACTER_SCHEMA, "config": RECOVERY_CONFIG_SCHEMA},
+    "required": ["character", "config"],
+    "additionalProperties": False,
+}
+RECOVERY_CANCEL_SCHEMA = {
+    "type": "object",
+    "properties": {},
+    "additionalProperties": False,
 }
 
 
@@ -682,6 +809,54 @@ TOOLS = [
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
     },
+    {
+        "name": "metin_knowledge_metadata",
+        "description": "Return bounded metadata and provenance summary for the configured static-knowledge artifact; typed unavailable when missing or mismatched.",
+        "inputSchema": KNOWLEDGE_METADATA_SCHEMA,
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "metin_knowledge_item",
+        "description": "Exact normalized item-fact lookup by vnum from the configured static-knowledge artifact.",
+        "inputSchema": KNOWLEDGE_ITEM_SCHEMA,
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "metin_knowledge_search_items",
+        "description": "Bounded deterministic item search by semantic usage class and/or name substring; never an unbounded dump.",
+        "inputSchema": KNOWLEDGE_SEARCH_SCHEMA,
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "metin_knowledge_point",
+        "description": "Exact point definition lookup by numeric identifier or symbolic name.",
+        "inputSchema": KNOWLEDGE_POINT_SCHEMA,
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "metin_knowledge_affect",
+        "description": "Exact affect lookup across the separate type and bit namespaces by numeric identifier or symbolic name.",
+        "inputSchema": KNOWLEDGE_AFFECT_SCHEMA,
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "metin_use_consumable",
+        "description": "Use one inventory consumable through the semantic action and wait for the paired client-visible transition.",
+        "inputSchema": CONSUMABLE_USE_SCHEMA,
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
+    },
+    {
+        "name": "metin_recovery_run",
+        "description": "Run one bounded manual recovery attempt over HP/SP triggers using semantic consumables and normal revive under the shared control lease.",
+        "inputSchema": RECOVERY_RUN_SCHEMA,
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
+    },
+    {
+        "name": "metin_recovery_cancel",
+        "description": "Cancel any in-flight manual recovery run for this session.",
+        "inputSchema": RECOVERY_CANCEL_SCHEMA,
+        "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False},
+    },
 ]
 TOOL_COMMANDS = {
     "metin_move_to": ("move_to", ("x", "y")),
@@ -705,6 +880,17 @@ AUTOMATION_TOOL_NAMES = {"metin_autohunt_start", "metin_autohunt_status", "metin
 
 OBSERVATION_TOOL_NAMES = {"metin_state", "metin_changes", "metin_wait_for"}
 ITEM_ACTION_TOOL_NAME = "metin_item_action"
+
+# Read-only normalized static-knowledge queries; bounded results, no dumps.
+KNOWLEDGE_TOOL_NAMES = {
+    "metin_knowledge_metadata",
+    "metin_knowledge_item",
+    "metin_knowledge_search_items",
+    "metin_knowledge_point",
+    "metin_knowledge_affect",
+}
+CONSUMABLE_TOOL_NAME = "metin_use_consumable"
+RECOVERY_TOOL_NAMES = {"metin_recovery_run", "metin_recovery_cancel"}
 
 # operation -> (required argument fields, rejected argument fields)
 _ITEM_OPERATION_FIELDS = {
@@ -736,6 +922,7 @@ class BridgeError(RuntimeError):
     pass
 
 
+
 def observation_failure(error: ObservationError) -> BridgeError:
     """Convert a structured observation failure into a BridgeError whose text leads with the stable code."""
     details = " ".join(f"{key}={value}" for key, value in error.details.items())
@@ -743,6 +930,23 @@ def observation_failure(error: ObservationError) -> BridgeError:
     if details:
         message = f"{message} ({details})"
     return BridgeError(message)
+
+
+class KnowledgeQueryError(BridgeError):
+    """Bridge error carrying the stable knowledge failure code and details."""
+
+    def __init__(self, message: str, code: str, details: dict[str, Any] | None = None) -> None:
+        super().__init__(f"{code}: {message}")
+        self.knowledge_code = code
+        self.details = dict(details or {})
+
+
+class RecoveryConfigError(BridgeError):
+    """Bridge error carrying the stable recovery failure code."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.recovery_code = code
 
 
 def _validate_domains(domains: Any) -> Any:
@@ -819,6 +1023,18 @@ class SpoolClient:
             response_path.unlink(missing_ok=True)
 
 
+class _UnavailableKnowledge:
+    """Typed knowledge stub: every query fails closed with a stable code."""
+
+    def __init__(self, reason: str) -> None:
+        self._reason = reason or "knowledge_unconfigured"
+
+    def item(self, vnum: int) -> dict[str, Any]:
+        raise KnowledgeError("artifact_unavailable", "static knowledge is unavailable", reason=self._reason)
+
+    def point(self, id_or_name: Any) -> dict[str, Any]:
+        raise KnowledgeError("artifact_unavailable", "static knowledge is unavailable", reason=self._reason)
+
 class M2Client:
     """Persistent Mineflayer-like facade over the native encrypted client."""
 
@@ -838,13 +1054,50 @@ class M2Client:
             os.environ.get("M2_CLIENT_NAVIGATION_MANIFEST"),
             expected_fingerprint=os.environ.get("M2_CLIENT_NAVIGATION_FINGERPRINT"),
         )
+        self._knowledge_store: KnowledgeStore | None = None
+        self._knowledge_unavailable_reason = "knowledge_unconfigured"
+        self._load_knowledge_store()
         self._command_lock = threading.RLock()
         self.semantic: SemanticActionLayer | None = None
         self.autohunt: AutoHuntController | None = None
         self._session_generation = 0
         self.observatory: Observatory | None = None
         self.item_actions: SemanticItemActions | None = None
+        self.consumables: SemanticConsumables | None = None
+        self.recovery_executor: RecoveryExecutor | None = None
+        self._recovery_cancelled = threading.Event()
         self.startup_status: dict[str, Any] = {"configured": False, "state": "disabled"}
+
+    def _load_knowledge_store(self) -> None:
+        """Load the private static-knowledge artifact from explicit configuration.
+
+        Missing or mismatched configuration is a typed unavailable state;
+        there is never a guessed fallback artifact.
+        """
+        path = os.environ.get("M2_STATIC_KNOWLEDGE_PATH", "")
+        if not path:
+            self._knowledge_store = None
+            self._knowledge_unavailable_reason = "knowledge_unconfigured"
+            return
+        try:
+            self._knowledge_store = KnowledgeStore.load(
+                path,
+                expected_fingerprint=os.environ.get("M2_STATIC_KNOWLEDGE_FINGERPRINT"),
+            )
+            self._knowledge_unavailable_reason = ""
+        except KnowledgeError as error:
+            self._knowledge_store = None
+            self._knowledge_unavailable_reason = error.code
+
+    def _require_knowledge_store(self) -> KnowledgeStore:
+        """Typed unavailable state; there is never a fallback artifact."""
+        if self._knowledge_store is None:
+            raise KnowledgeQueryError(
+                "static knowledge is unavailable",
+                "artifact_unavailable",
+                {"reason": self._knowledge_unavailable_reason},
+            )
+        return self._knowledge_store
 
     def _fixture_identity(self) -> tuple[str, str]:
         return (
@@ -1040,6 +1293,84 @@ class M2Client:
             raise BridgeError(f"headless client is not in the world as {character!r}")
         return self.item_actions
 
+    def semantic_lease(self) -> Any:
+        """The session's single normal-action control lease (shared with AutoHunt)."""
+        if self.semantic is None:
+            raise BridgeError("headless client is not in the world")
+        return self.semantic.lease
+
+    def _knowledge_for_consumables(self) -> KnowledgeStore | None:
+        """Consumables degrade to typed ``knowledge_unavailable`` results when
+        no artifact is configured; the semantic layer owns that failure code."""
+        return self._knowledge_store
+
+    def consumables_for(self, character: str) -> SemanticConsumables:
+        self._validate_field("character", character, 24)
+        if self._selected != character or self.consumables is None:
+            raise BridgeError(f"headless client is not in the world as {character!r}")
+        return self.consumables
+
+    def recovery_executor_for(self, character: str) -> RecoveryExecutor:
+        self._validate_field("character", character, 24)
+        if self._selected != character or self.recovery_executor is None:
+            raise BridgeError(f"headless client is not in the world as {character!r}")
+        return self.recovery_executor
+
+    def knowledge_status(self) -> dict[str, Any]:
+        """Bounded availability status for the configured static-knowledge artifact."""
+        if self._knowledge_store is None:
+            return {
+                "ok": True,
+                "available": False,
+                "reason": self._knowledge_unavailable_reason,
+                "artifact": None,
+            }
+        summary = self._knowledge_store.metadata()
+        # The private artifact host path never crosses the player boundary.
+        summary["source"] = None
+        return {"ok": True, "available": True, "reason": None, "artifact": summary}
+
+    def use_consumable(
+        self,
+        character: str,
+        target: Any,
+        *,
+        timeout_ms: int | None = None,
+        settle_timeout_ms: int | None = None,
+        cancel: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        actions = self.consumables_for(character)
+        options: dict[str, Any] = {}
+        if timeout_ms is not None:
+            options["timeout_ms"] = timeout_ms
+        if settle_timeout_ms is not None:
+            options["settle_timeout_ms"] = settle_timeout_ms
+        return actions.use(target, cancel=cancel, **options)
+
+    def run_recovery(
+        self,
+        character: str,
+        config: RecoveryConfig,
+        *,
+        owner: str,
+        cancel: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        executor = self.recovery_executor_for(character)
+        merged_cancel = cancel
+        session_cancel = self._recovery_cancelled.is_set
+        if cancel is not None:
+            merged_cancel = lambda: cancel() or session_cancel()  # noqa: E731
+        else:
+            merged_cancel = session_cancel
+        return executor.run(config, owner=owner, cancel=merged_cancel)
+
+    def cancel_recovery(self) -> dict[str, Any]:
+        self._recovery_cancelled.set()
+        return {"ok": True, "cancelled": True}
+
+    def reset_recovery_cancellation(self) -> None:
+        self._recovery_cancelled.clear()
+
     def state(self, character: str, domains: Any = None) -> dict[str, Any]:
         """Capture one raw view and return the canonical public snapshot."""
         observatory = self.observatory_for(character)
@@ -1162,6 +1493,7 @@ class M2Client:
             self._release_session_lock()
             raise
 
+
     def _login_with_character_locked(self, character_name: str) -> dict[str, Any]:
         if self._selected is not None:
             raise BridgeError(f"headless client is already in the world as {self._selected!r}")
@@ -1189,17 +1521,35 @@ class M2Client:
             selected_name = result.get("character")
             if not isinstance(selected_name, str) or not selected_name:
                 raise BridgeError("native client did not confirm character selection")
-            self._selected = selected_name
-            self._session_generation += 1
-            self.observatory = Observatory(self._client_instance_id, self._session_generation)
-            self.item_actions = SemanticItemActions(self, self.observatory)
-            state = self.observatory.capture(self.raw_view(selected_name))
             self.semantic = SemanticActionLayer(
                 self,
                 session_id=selected_name,
                 navigation=self._navigation,
             )
-            self.autohunt = AutoHuntController(self.semantic)
+            self._selected = selected_name
+            self._session_generation += 1
+            self.observatory = Observatory(self._client_instance_id, self._session_generation)
+            # A fresh session begins with recovery cancellation unset; close()
+            # sets the flag so in-flight runs terminate during teardown.
+            self._recovery_cancelled.clear()
+            knowledge = (
+                self._knowledge_store
+                if self._knowledge_store is not None
+                else _UnavailableKnowledge(self._knowledge_unavailable_reason)
+            )
+            self.consumables = SemanticConsumables(
+                self,
+                self.observatory,
+                knowledge,
+                lease=self.semantic_lease(),
+            )
+            self.recovery_executor = RecoveryExecutor(
+                _SessionObservation(self),
+                _RecoveryConsumableAdapter(self),
+                revive=_RecoveryReviveAdapter(self),
+                knowledge=self._knowledge_store,
+            )
+            state = self.observatory.capture(self.raw_view(selected_name))
         except BaseException:
             self.close()
             raise
@@ -1293,9 +1643,12 @@ class M2Client:
             self.autohunt.wait(timeout=3.0)
             self.autohunt = None
         with self._command_lock:
+            self._recovery_cancelled.set()
             self.semantic = None
             self.observatory = None
             self.item_actions = None
+            self.consumables = None
+            self.recovery_executor = None
             self._session_generation = 0
             process = self.process
             if process is None:
@@ -1325,6 +1678,8 @@ class M2Client:
                 self.semantic = None
                 self.observatory = None
                 self.item_actions = None
+                self.consumables = None
+                self.recovery_executor = None
                 self._session_generation = 0
                 self.autohunt = None
         self._release_session_lock()
@@ -1432,6 +1787,69 @@ def start_configured_fixture(m2_client: M2Client) -> dict[str, Any]:
     return status
 
 
+class ConsumableUseRejected(RuntimeError):
+    """Raised when a semantic consumable use cannot complete; carries a stable code."""
+
+    def __init__(self, code: str, message: str | None = None) -> None:
+        self.code = code
+        super().__init__(message or code)
+
+
+CONSUMABLE_RECOVERY_OK_REASONS = frozenset({"completed"})
+RECOVERY_OWNER_MAX_LENGTH = 64
+
+
+class _SessionObservation:
+    """Recovery observation source over the login session's sole Observatory."""
+
+    def __init__(self, m2_client: M2Client) -> None:
+        self._m2_client = m2_client
+
+    def observe(self) -> dict[str, Any]:
+        character = self._m2_client._selected
+        if character is None or self._m2_client.observatory is None:
+            raise ObservationError("session_changed", "headless client is not in the world")
+        return self._m2_client.state(character)
+
+
+class _RecoveryConsumableAdapter:
+    """Adapts the semantic consumable action to the recovery use protocol."""
+
+    def __init__(self, m2_client: M2Client) -> None:
+        self._m2_client = m2_client
+
+    def use_item(self, slot: int, *, owner: str, timeout: float) -> dict[str, Any]:
+        character = self._m2_client._selected
+        if character is None:
+            raise ConsumableUseRejected("session_changed", "headless client is not in the world")
+        result = self._m2_client.use_consumable(
+            character,
+            slot,
+            timeout_ms=max(1, min(30000, int(timeout * 1000))),
+            cancel=lambda: self._m2_client._recovery_cancelled.is_set,
+        )
+        if result.get("terminal_reason") not in CONSUMABLE_RECOVERY_OK_REASONS:
+            raise ConsumableUseRejected(
+                str(result.get("terminal_reason") or "state_not_converged"),
+                "semantic consumable use did not complete",
+            )
+        return {"ok": True, "reason": "completed", **result}
+
+
+class _RecoveryReviveAdapter:
+    """Adapts the normal semantic revive action to the recovery revive protocol."""
+
+    def __init__(self, m2_client: M2Client) -> None:
+        self._m2_client = m2_client
+
+    def revive(self, *, owner: str, timeout: float) -> dict[str, Any]:
+        character = self._m2_client._selected
+        if character is None:
+            return {"ok": False, "reason": "session_changed"}
+        layer = self._m2_client.semantic_for(character)
+        return layer.revive(timeout=timeout, owner=owner)
+
+
 def require_arguments(arguments: Any, names: tuple[str, ...]) -> tuple[str, list[Any]]:
     if not isinstance(arguments, dict):
         raise BridgeError("tool arguments must be an object")
@@ -1486,6 +1904,115 @@ def tool_call(
         if arguments:
             raise BridgeError("metin_client_close takes no arguments")
         return m2_client.close()
+    if name in KNOWLEDGE_TOOL_NAMES:
+        if not isinstance(arguments, dict):
+            raise BridgeError("tool arguments must be an object")
+        unexpected = set(arguments) - {"character"}
+        if name == "metin_knowledge_metadata":
+            if m2_client is None:
+                raise BridgeError("knowledge tools are unavailable in this runtime")
+            if unexpected:
+                raise BridgeError(f"unexpected arguments: {', '.join(sorted(unexpected))}")
+            return m2_client.knowledge_status()
+        character = arguments.get("character")
+        if not isinstance(character, str):
+            raise BridgeError("character is required")
+        if m2_client is None:
+            raise BridgeError("knowledge tools are unavailable in this runtime")
+        if name == "metin_knowledge_item" and set(arguments) != {"character", "vnum"}:
+            raise BridgeError("metin_knowledge_item requires character and vnum")
+        if name == "metin_knowledge_point" and set(arguments) != {"character", "point"}:
+            raise BridgeError("metin_knowledge_point requires character and point")
+        if name == "metin_knowledge_affect" and set(arguments) != {"character", "affect"}:
+            raise BridgeError("metin_knowledge_affect requires character and affect")
+        if name == "metin_knowledge_search_items" and set(arguments) - {
+            "character", "usage_class", "query", "limit"
+        }:
+            raise BridgeError("metin_knowledge_search_items accepts character, usage_class, query, and limit")
+        store = m2_client._require_knowledge_store()
+        try:
+            if name == "metin_knowledge_item":
+                vnum = arguments["vnum"]
+                if isinstance(vnum, bool) or not isinstance(vnum, int):
+                    raise BridgeError("vnum must be an integer")
+                return {"ok": True, "item": store.item(vnum)}
+            if name == "metin_knowledge_search_items":
+                limit = arguments.get("limit", DEFAULT_SEARCH_LIMIT)
+                if isinstance(limit, bool) or not isinstance(limit, int):
+                    raise BridgeError("limit must be an integer")
+                results = store.search_items(
+                    usage_class=arguments.get("usage_class"),
+                    query=arguments.get("query"),
+                    limit=limit,
+                )
+                return {
+                    "ok": True,
+                    "items": results,
+                    "truncated": len(results) >= limit,
+                    "limit": limit,
+                }
+            if name == "metin_knowledge_point":
+                return {"ok": True, "point": store.point(arguments["point"])}
+            return {"ok": True, "affect": store.affect(arguments["affect"])}
+        except KnowledgeError as error:
+            raise KnowledgeQueryError(str(error), error.code, error.details) from None
+    if name == CONSUMABLE_TOOL_NAME:
+        if not isinstance(arguments, dict):
+            raise BridgeError("tool arguments must be an object")
+        if m2_client is None:
+            raise BridgeError("native client actions are unavailable in this runtime")
+        character = arguments.get("character")
+        if not isinstance(character, str):
+            raise BridgeError("character is required")
+        unexpected = set(arguments) - {"character", "slot", "handle", "timeout_ms", "settle_timeout_ms"}
+        if unexpected:
+            raise BridgeError(f"unexpected arguments: {', '.join(sorted(unexpected))}")
+        slot = arguments.get("slot")
+        handle = arguments.get("handle")
+        if (slot is None) == (handle is None):
+            raise BridgeError("metin_use_consumable requires exactly one of slot or handle")
+        if handle is not None and not isinstance(handle, dict):
+            raise BridgeError("handle must be a generation-safe item handle object")
+        timeout_ms = arguments.get("timeout_ms")
+        settle_timeout_ms = arguments.get("settle_timeout_ms")
+        for field, value in (("timeout_ms", timeout_ms), ("settle_timeout_ms", settle_timeout_ms)):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+                raise BridgeError(f"{field} must be an integer")
+        target = handle if handle is not None else slot
+        return m2_client.use_consumable(
+            character,
+            target,
+            timeout_ms=timeout_ms,
+            settle_timeout_ms=settle_timeout_ms,
+        )
+    if name in RECOVERY_TOOL_NAMES:
+        if not isinstance(arguments, dict):
+            raise BridgeError("tool arguments must be an object")
+        if m2_client is None:
+            raise BridgeError("native client actions are unavailable in this runtime")
+        if name == "metin_recovery_cancel":
+            if arguments:
+                raise BridgeError("metin_recovery_cancel takes no arguments")
+            return m2_client.cancel_recovery()
+        character = arguments.get("character")
+        if not isinstance(character, str):
+            raise BridgeError("character is required")
+        if set(arguments) != {"character", "config"}:
+            raise BridgeError("metin_recovery_run requires character and config")
+        config_mapping = arguments["config"]
+        if not isinstance(config_mapping, dict):
+            raise BridgeError("config must be a recovery configuration object")
+        try:
+            config = RecoveryConfig.from_mapping(config_mapping)
+        except RecoveryError as error:
+            raise RecoveryConfigError(error.code, str(error)) from None
+        owner = f"recovery-{uuid.uuid4().hex[:12]}"
+        m2_client.reset_recovery_cancellation()
+        result = m2_client.run_recovery(character, config, owner=owner)
+        result["owner"] = owner
+        result["cancellable"] = True
+        return result
+
     if name in AUTOMATION_TOOL_NAMES:
         if m2_client is None:
             raise BridgeError("headless client lifecycle is unavailable in this runtime")
@@ -1794,6 +2321,39 @@ def dispatch(
         else:
             return jsonrpc_error(request_id, -32601, f"method not found: {method}")
         return {"jsonrpc": "2.0", "id": request_id, "result": result}
+    except KnowledgeQueryError as error:
+        if method == "tools/call":
+            result = {
+                "ok": False,
+                "error": {"code": error.knowledge_code, "message": str(error), **error.details},
+            }
+            result = tool_result(result)
+            if modern:
+                result["resultType"] = "complete"
+            return {"jsonrpc": "2.0", "id": request_id, "result": result}
+        return jsonrpc_error(request_id, -32602, str(error), {"code": error.knowledge_code, **error.details})
+    except RecoveryConfigError as error:
+        if method == "tools/call":
+            result = {
+                "ok": False,
+                "error": {"code": error.recovery_code, "message": str(error)},
+            }
+            result = tool_result(result)
+            if modern:
+                result["resultType"] = "complete"
+            return {"jsonrpc": "2.0", "id": request_id, "result": result}
+        return jsonrpc_error(request_id, -32602, str(error), {"code": error.recovery_code})
+    except ConsumableUseRejected as error:
+        if method == "tools/call":
+            result = {
+                "ok": False,
+                "error": {"code": error.code, "message": str(error)},
+            }
+            result = tool_result(result)
+            if modern:
+                result["resultType"] = "complete"
+            return {"jsonrpc": "2.0", "id": request_id, "result": result}
+        return jsonrpc_error(request_id, -32602, str(error), {"code": error.code})
     except ActionError as error:
         if method == "tools/call":
             result = {
@@ -1859,6 +2419,9 @@ def parser() -> argparse.ArgumentParser:
             *AUTOMATION_TOOL_NAMES,
             *OBSERVATION_TOOL_NAMES,
             ITEM_ACTION_TOOL_NAME,
+            *KNOWLEDGE_TOOL_NAMES,
+            CONSUMABLE_TOOL_NAME,
+            *RECOVERY_TOOL_NAMES,
         )),
     )
     root.add_argument("--arguments", default="{}", help="JSON object for --call")

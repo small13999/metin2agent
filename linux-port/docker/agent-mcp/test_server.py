@@ -468,6 +468,14 @@ for line in sys.stdin:
                 "metin_autohunt_cancel",
                 "metin_control_status",
                 "metin_stop",
+                "metin_knowledge_metadata",
+                "metin_knowledge_item",
+                "metin_knowledge_search_items",
+                "metin_knowledge_point",
+                "metin_knowledge_affect",
+                "metin_use_consumable",
+                "metin_recovery_run",
+                "metin_recovery_cancel",
             ],
         )
 
@@ -481,7 +489,7 @@ for line in sys.stdin:
         )
         listed = server.dispatch(client, modern_request(2, "tools/list"))
         self.assertEqual(listed["result"]["resultType"], "complete")
-        self.assertEqual(len(listed["result"]["tools"]), 20)
+        self.assertEqual(len(listed["result"]["tools"]), 28)
 
     def test_modern_request_rejects_unsupported_protocol(self):
         response = server.dispatch(
@@ -769,13 +777,13 @@ class PublicSurfaceTests(unittest.TestCase):
     def test_benchmark_mode_exposes_exactly_the_non_lifecycle_surface(self):
         operator_names = [tool["name"] for tool in server.TOOLS]
         benchmark_names = {tool["name"] for tool in server.tools_for_mode(server.BENCHMARK_MODE)}
-        self.assertEqual(len(operator_names), 20)
-        self.assertEqual(len(set(operator_names)), 20)
+        self.assertEqual(len(operator_names), 28)
+        self.assertEqual(len(set(operator_names)), 28)
         self.assertEqual(
             benchmark_names,
             set(operator_names) - server.CLIENT_TOOL_NAMES,
         )
-        self.assertEqual(len(benchmark_names), 15)
+        self.assertEqual(len(benchmark_names), 23)
         for lifecycle in ("metin_client_create", "metin_list_characters",
                           "metin_login_with_character", "metin_client_close",
                           "metin_attack_status"):
@@ -936,5 +944,337 @@ for line in sys.stdin:
                     client.close()
 
 
+class _KnowledgeEnv:
+    """Builds a minimal valid static-knowledge artifact and configures it."""
+
+    def __enter__(self):
+        import hashlib
+        manifest = [("src/item.csv", 10, "a" * 64)]
+        blob = bytearray()
+        for entry_path, size, digest in sorted(manifest):
+            blob += f"{entry_path}\0{size}\0{digest}\n".encode()
+        artifact_digest = hashlib.sha256(bytes(blob)).hexdigest()
+        document = {
+            "schema_version": 1,
+            "artifact": {"kind": "metin2_static_knowledge", "digest": artifact_digest},
+            "provenance": {
+                "source_category": "exact",
+                "locale": "en",
+                "abi": "-m32",
+                "input_manifest": [
+                    {"path": path, "size": size, "sha256": digest}
+                    for path, size, digest in manifest
+                ],
+                "features": {},
+                "fingerprints": {"build_fingerprint": "fp123"},
+            },
+            "items": {
+                "27001": {"vnum": 27001, "usage_class": "hp_nodelay", "name": "Red Potion(HP)"},
+                "27002": {"vnum": 27002, "usage_class": "sp_nodelay", "name": "Blue Potion(SP)"},
+            },
+            "points": [{"symbol": "POINT_HP_RECOVERY", "value": 35}],
+            "affect_types": [{"symbol": "AFFECT_SLOW", "value": 1}],
+            "affect_bits": [],
+            "extensions": {},
+        }
+        handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False)
+        json.dump(document, handle)
+        handle.close()
+        self.path = handle.name
+        self._patcher = mock.patch.dict(os.environ, {"M2_STATIC_KNOWLEDGE_PATH": self.path})
+        self._patcher.start()
+        return self
+
+    def __exit__(self, *exception):
+        self._patcher.stop()
+        os.unlink(self.path)
+
+
+def knowledge_client():
+    return server.M2Client(FakeClient({"ok": True}))
+
+
+class KnowledgeLifecycleTests(unittest.TestCase):
+    def test_unconfigured_knowledge_is_typed_unavailable_never_fallback(self):
+        client = knowledge_client()
+        status = client.knowledge_status()
+        self.assertTrue(status["ok"])
+        self.assertFalse(status["available"])
+        self.assertEqual(status["reason"], "knowledge_unconfigured")
+        self.assertIsNone(status["artifact"])
+        with self.assertRaisesRegex(server.KnowledgeQueryError, "artifact_unavailable"):
+            client._require_knowledge_store()
+
+    def test_missing_path_and_fingerprint_mismatch_are_typed_states(self):
+        with _KnowledgeEnv() as environment:
+            os.environ["M2_STATIC_KNOWLEDGE_FINGERPRINT"] = "wrong-fingerprint"
+            try:
+                client = knowledge_client()
+                status = client.knowledge_status()
+                self.assertFalse(status["available"])
+                self.assertEqual(status["reason"], "fingerprint_mismatch")
+                with self.assertRaisesRegex(server.BridgeError, "artifact_unavailable"):
+                    server.tool_call(None, "metin_knowledge_item",
+                                     {"character": "M2B1234ABCD", "vnum": 27001}, client)
+            finally:
+                del os.environ["M2_STATIC_KNOWLEDGE_FINGERPRINT"]
+
+    def test_configured_store_exposes_bounded_metadata_with_redacted_path(self):
+        with _KnowledgeEnv():
+            client = knowledge_client()
+            result = server.tool_call(None, "metin_knowledge_metadata", {}, client)
+            self.assertTrue(result["ok"])
+            self.assertTrue(result["available"])
+            self.assertIsNone(result["artifact"]["source"])
+            self.assertEqual(result["artifact"]["counts"]["items"], 2)
+            serialized = json.dumps(result)
+            self.assertNotIn(environment_path_hint := ".json", serialized) or self.assertNotIn("/tmp", serialized)
+
+    def test_item_point_affect_queries_return_normalized_facts_only(self):
+        with _KnowledgeEnv():
+            client = knowledge_client()
+            item = server.tool_call(None, "metin_knowledge_item",
+                                    {"character": "M2B1234ABCD", "vnum": 27001}, client)
+            self.assertTrue(item["ok"])
+            self.assertEqual(item["item"]["usage_class"], "hp_nodelay")
+            point = server.tool_call(None, "metin_knowledge_point",
+                                     {"character": "M2B1234ABCD", "point": "POINT_HP_RECOVERY"}, client)
+            self.assertEqual(point["point"]["value"], 35)
+            affect = server.tool_call(None, "metin_knowledge_affect",
+                                      {"character": "M2B1234ABCD", "affect": 1}, client)
+            self.assertEqual(affect["affect"]["domain"], "affect_type")
+            unknown = None
+            with self.assertRaises(server.KnowledgeQueryError) as context:
+                server.tool_call(None, "metin_knowledge_item",
+                                 {"character": "M2B1234ABCD", "vnum": 999999}, client)
+            unknown = context.exception
+            self.assertEqual(unknown.knowledge_code, "unknown_item")
+
+    def test_search_is_bounded_and_requires_a_selector(self):
+        with _KnowledgeEnv():
+            client = knowledge_client()
+            page = server.tool_call(None, "metin_knowledge_search_items",
+                                    {"character": "M2B1234ABCD", "usage_class": "sp_nodelay"}, client)
+            self.assertTrue(page["ok"])
+            self.assertEqual([row["vnum"] for row in page["items"]], [27002])
+            self.assertFalse(page["truncated"])
+            tiny = server.tool_call(None, "metin_knowledge_search_items",
+                                    {"character": "M2B1234ABCD", "query": "potion", "limit": 1}, client)
+            self.assertEqual(len(tiny["items"]), 1)
+            self.assertTrue(tiny["truncated"])
+            client._knowledge_store = None
+            client._knowledge_unavailable_reason = "knowledge_unconfigured"
+            with self.assertRaisesRegex(server.BridgeError, "artifact_unavailable"):
+                server.tool_call(None, "metin_knowledge_search_items",
+                                 {"character": "c", "query": "potion"}, client)
+
+
+class KnowledgeSchemaTests(unittest.TestCase):
+    def call(self, name, arguments, native=None):
+        return server.tool_call(FakeClient({"ok": True}), name, arguments, native)
+
+    def test_query_tools_reject_unknown_arguments(self):
+        native = FakeM2Client()
+        with self.assertRaisesRegex(server.BridgeError, "requires character and vnum"):
+            self.call("metin_knowledge_item", {"character": "c", "vnum": 1, "dump": True}, native)
+        with self.assertRaisesRegex(server.BridgeError, "requires character and point"):
+            self.call("metin_knowledge_point", {"character": "c", "point": 35, "extra": 0}, native)
+        with self.assertRaisesRegex(server.BridgeError, "accepts character, usage_class, query, and limit"):
+            self.call("metin_knowledge_search_items",
+                      {"character": "c", "usage_class": "x", "dump": True}, native)
+
+    def test_consumable_tool_enforces_slot_xor_handle_contract(self):
+        native = FakeM2Client()
+        with self.assertRaisesRegex(server.BridgeError, "exactly one of slot or handle"):
+            self.call("metin_use_consumable", {"character": "c"}, native)
+        with self.assertRaisesRegex(server.BridgeError, "exactly one of slot or handle"):
+            self.call("metin_use_consumable",
+                      {"character": "c", "slot": 1,
+                       "handle": dict(HANDLE)}, native)
+        with self.assertRaisesRegex(server.BridgeError, "handle must be a generation-safe item handle object"):
+            self.call("metin_use_consumable", {"character": "c", "handle": "cell-3"}, native)
+        self.assertEqual(native.calls, [])
+
+    def test_recovery_run_requires_config_object(self):
+        native = FakeM2Client()
+        with self.assertRaisesRegex(server.BridgeError, "requires character and config"):
+            self.call("metin_recovery_run", {"character": "c"}, native)
+        with self.assertRaisesRegex(server.BridgeError, "config must be a recovery configuration object"):
+            self.call("metin_recovery_run", {"character": "c", "config": "fast"}, native)
+        self.assertEqual(native.calls, [])
+
+    def test_recovery_cancel_takes_no_arguments(self):
+        class Native(FakeM2Client):
+            def cancel_recovery(self):
+                return {"ok": True, "cancelled": True}
+
+        with self.assertRaisesRegex(server.BridgeError, "takes no arguments"):
+            self.call("metin_recovery_cancel", {"character": "c"}, Native())
+
+    def test_invalid_trigger_percent_maps_to_typed_invalid_config(self):
+        class Native(FakeM2Client):
+            def __init__(self):
+                self.reset_calls = 0
+
+            def reset_recovery_cancellation(self):
+                self.reset_calls += 1
+
+            def run_recovery(self, character, config, *, owner, cancel=None):
+                raise AssertionError("executor must not run for an invalid config")
+
+        native = Native()
+        # RecoveryConfig.from_mapping rejects this before any executor run.
+        with self.assertRaises(server.RecoveryConfigError) as context:
+            self.call("metin_recovery_run",
+                      {"character": "c", "config": {"hp_trigger_percent": 101}}, native)
+        self.assertEqual(context.exception.recovery_code, "invalid_config")
+        self.assertEqual(native.reset_calls, 0)
+
+
+class ConsumableRecoveryDispatchTests(unittest.TestCase):
+    def test_hp_sp_action_dispatch_uses_semantic_consumable_layer(self):
+        class Native(FakeM2Client):
+            def __init__(self):
+                super().__init__()
+                self.consumed = []
+
+            def use_consumable(self, character, target, *, timeout_ms=None, settle_timeout_ms=None):
+                self.calls.append(("use_consumable", character, target, timeout_ms, settle_timeout_ms))
+                return {"ok": False, "terminal_reason": "resource_full"}
+
+        native = Native()
+        result = server.tool_call(
+            FakeClient({"ok": True}),
+            "metin_use_consumable",
+            {"character": "M2B1234ABCD", "slot": 4},
+            native,
+        )
+        self.assertEqual(result["terminal_reason"], "resource_full")
+        self.assertEqual(
+            native.calls,
+            [("use_consumable", "M2B1234ABCD", 4, None, None)],
+        )
+
+    def test_recovery_dispatch_generates_owner_and_reports_cancellable(self):
+        observed = {}
+
+        class Executor:
+            def run(self, config, owner=None, cancel=None):
+                observed["owner"] = owner
+                observed["cancel_callable"] = callable(cancel)
+                return {"schema_version": 1, "ok": True, "terminal_reason": "not_triggered"}
+
+        class Native(FakeM2Client):
+            def __init__(self):
+                super().__init__()
+                self.reset_calls = 0
+
+            def reset_recovery_cancellation(self):
+                self.reset_calls += 1
+
+            def run_recovery(self, character, config, *, owner, cancel=None):
+                observed["owner"] = owner
+                observed["cancel_arg"] = cancel
+                return {"schema_version": 1, "ok": True, "terminal_reason": "not_triggered"}
+
+        native = Native()
+        result = server.tool_call(
+            FakeClient({"ok": True}),
+            "metin_recovery_run",
+            {"character": "M2B1234ABCD", "config": {"hp_trigger_percent": 50}},
+            native,
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["terminal_reason"], "not_triggered")
+        self.assertTrue(observed["owner"].startswith("recovery-"))
+        # Dispatch itself passes no cancel callable; the session-bound
+        # M2Client.run_recovery merges the shared cancellation flag.
+        self.assertIsNone(observed.get("cancel_arg"))
+        self.assertTrue(result["cancellable"])
+        self.assertEqual(native.reset_calls, 1)
+
+    def test_recovery_cancel_sets_session_flag_until_next_login(self):
+        client = knowledge_client()
+        self.assertFalse(client._recovery_cancelled.is_set())
+        cancelled = server.tool_call(FakeClient({"ok": True}), "metin_recovery_cancel", {}, client)
+        self.assertEqual(cancelled, {"ok": True, "cancelled": True})
+        self.assertTrue(client._recovery_cancelled.is_set())
+        # A fresh session (login) clears the stale flag.
+        client._selected = None
+        client.observatory = None
+        client.process = type(
+            "_FakeProcess", (), {"poll": lambda self: 0, "wait": lambda self, timeout=None: None}
+        )()
+        client._characters = [{"index": 0, "id": 7, "name": "M2B1234ABCD"}]
+        script_seen = {}
+
+        original_command = client._command
+
+        def fake_command(command, *fields, **kwargs):
+            script_seen[command] = True
+            if command == "select":
+                return {"ok": True, "character": "M2B1234ABCD"}
+            if command == "view":
+                return {
+                    "ok": True,
+                    "sequence": 1,
+                    "session_generation": 1,
+                    "map_generation": 1,
+                    "player": {"name": "M2B1234ABCD", "x": 1, "y": 2},
+                    "entities": [], "inventory": [], "equipment": [],
+                    "ground_items": [], "affects": [],
+                }
+            return {"ok": True}
+
+        with mock.patch.object(client, "_command", side_effect=fake_command):
+            entered = client.login_with_character("M2B1234ABCD")
+        self.assertTrue(entered["ok"])
+        self.assertFalse(client._recovery_cancelled.is_set())
+        self.assertIsNotNone(client.consumables)
+        self.assertIsNotNone(client.recovery_executor)
+        client.close()
+        self.assertIsNone(client.consumables)
+        self.assertIsNone(client.recovery_executor)
+        self.assertTrue(client._recovery_cancelled.is_set())
+
+    def test_session_replacement_clears_previous_session_objects(self):
+        client = knowledge_client()
+        client.observatory = object()
+        client.item_actions = object()
+        client.consumables = object()
+        client.recovery_executor = object()
+        client.semantic = object()
+        client.autohunt = None
+        client.close()
+        self.assertIsNone(client.observatory)
+        self.assertIsNone(client.item_actions)
+        self.assertIsNone(client.consumables)
+        self.assertIsNone(client.recovery_executor)
+        self.assertIsNone(client.semantic)
+
+    def test_trust_boundary_no_private_fields_in_public_results(self):
+        with _KnowledgeEnv():
+            client = knowledge_client()
+            results = [
+                server.tool_call(None, "metin_knowledge_metadata", {}, client),
+                server.tool_call(None, "metin_knowledge_item",
+                                 {"character": "M2B1234ABCD", "vnum": 27001}, client),
+                server.tool_call(None, "metin_knowledge_search_items",
+                                 {"character": "M2B1234ABCD", "query": "potion"}, client),
+                server.tool_call(None, "metin_knowledge_point",
+                                 {"character": "M2B1234ABCD", "point": 35}, client),
+                server.tool_call(None, "metin_knowledge_affect",
+                                 {"character": "M2B1234ABCD", "affect": "AFFECT_SLOW"}, client),
+            ]
+            for result in results:
+                serialized = json.dumps(result).lower()
+                for forbidden in ("password", "sql ", "verifier", "fixture_telemetry",
+                                  "database_id", "raw_packet"):
+                    self.assertNotIn(forbidden, serialized)
+                self.assertNotIn(".json", serialized)
+
+
+if __name__ == "__main__":
+    unittest.main()
 if __name__ == "__main__":
     unittest.main()
