@@ -257,6 +257,7 @@ PUBLIC_STATE_DOMAINS = (
     "ground_items",
     "inventory",
     "equipment",
+    "affects",
     "recent_changes",
 )
 CHANGE_DOMAINS = PUBLIC_STATE_DOMAINS[:-1]
@@ -396,6 +397,23 @@ WAIT_CONDITION_SCHEMA = {
             "actor_disappeared_or_dead",
             {"vid": {"type": "integer", "minimum": 1}},
             ("vid",),
+        ),
+        _condition_branch(
+            "affect_present",
+            {
+                "type": {"type": "integer", "minimum": 0, "maximum": 0xFFFFFFFF},
+                "apply_on": {"type": "integer", "minimum": 0, "maximum": 255},
+                "generation": {"type": "integer", "minimum": 1},
+            },
+            ("type", "apply_on"),
+        ),
+        _condition_branch(
+            "affect_removed",
+            {
+                "type": {"type": "integer", "minimum": 0, "maximum": 0xFFFFFFFF},
+                "apply_on": {"type": "integer", "minimum": 0, "maximum": 255},
+            },
+            ("type", "apply_on"),
         ),
         _condition_branch(
             "player_point_threshold",
@@ -1532,6 +1550,7 @@ class M2Client:
             # A fresh session begins with recovery cancellation unset; close()
             # sets the flag so in-flight runs terminate during teardown.
             self._recovery_cancelled.clear()
+            self.item_actions = SemanticItemActions(self, self.observatory)
             knowledge = (
                 self._knowledge_store
                 if self._knowledge_store is not None
@@ -1549,6 +1568,7 @@ class M2Client:
                 revive=_RecoveryReviveAdapter(self),
                 knowledge=self._knowledge_store,
             )
+            self.autohunt = AutoHuntController(self.semantic)
             state = self.observatory.capture(self.raw_view(selected_name))
         except BaseException:
             self.close()
@@ -2032,7 +2052,13 @@ def tool_call(
         if name == "metin_autohunt_start":
             if set(arguments) != {"character", "config"}:
                 raise BridgeError("metin_autohunt_start requires character and config")
-            return controller.start(arguments["config"])
+            # AutoHunt recovery must reuse the session's executor (same
+            # Observatory, same lease) instead of building a second one.
+            recovery_executor = None
+            config_mapping = arguments["config"]
+            if isinstance(config_mapping, dict) and config_mapping.get("recovery") is not None:
+                recovery_executor = m2_client.recovery_executor_for(character)
+            return controller.start(arguments["config"], recovery_executor=recovery_executor)
         if name == "metin_autohunt_status":
             if set(arguments) not in ({"character"}, {"character", "job_id"}):
                 raise BridgeError("metin_autohunt_status accepts character and optional job_id")

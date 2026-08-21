@@ -65,8 +65,8 @@ class FakeAutoHunt:
     def __init__(self, parent):
         self.parent = parent
 
-    def start(self, config):
-        self.parent.calls.append(("autohunt_start", config))
+    def start(self, config, recovery_executor=None):
+        self.parent.calls.append(("autohunt_start", config, recovery_executor))
         return {"ok": True, "job_id": "autohunt-fake", "state": "created"}
 
     def status(self, job_id=None):
@@ -332,7 +332,7 @@ class ToolTests(unittest.TestCase):
                 ("list",),
                 ("login", "M2B1234ABCD"),
                 ("semantic_for", "M2B1234ABCD"),
-                ("autohunt_start", {"area": {"center": {"x": 0, "y": 0}, "radius": 100}}),
+                ("autohunt_start", {"area": {"center": {"x": 0, "y": 0}, "radius": 100}}, None),
             ],
         )
 
@@ -1237,6 +1237,107 @@ class ConsumableRecoveryDispatchTests(unittest.TestCase):
         self.assertIsNone(client.recovery_executor)
         self.assertTrue(client._recovery_cancelled.is_set())
 
+    def test_login_constructs_full_session_including_autohunt(self):
+        client = knowledge_client()
+        client._selected = None
+        client.observatory = None
+        client.semantic = None
+        client.process = type(
+            "_FakeProcess", (), {"poll": lambda self: 0, "wait": lambda self, timeout=None: None}
+        )()
+        client._characters = [{"index": 0, "id": 7, "name": "M2B1234ABCD"}]
+
+        def fake_command(command, *fields, **kwargs):
+            if command == "select":
+                return {"ok": True, "character": "M2B1234ABCD"}
+            if command == "view":
+                return {
+                    "ok": True,
+                    "sequence": 1,
+                    "session_generation": 1,
+                    "map_generation": 1,
+                    "player": {"name": "M2B1234ABCD", "x": 1, "y": 2},
+                    "entities": [], "inventory": [], "equipment": [],
+                    "ground_items": [], "affects": [],
+                }
+            return {"ok": True}
+
+        with mock.patch.object(client, "_command", side_effect=fake_command):
+            entered = client.login_with_character("M2B1234ABCD")
+        try:
+            self.assertTrue(entered["ok"])
+            # Every session-bound object is constructed on the sole Observatory.
+            for attribute in ("semantic", "observatory", "item_actions",
+                              "consumables", "recovery_executor", "autohunt"):
+                self.assertIsNotNone(getattr(client, attribute), attribute)
+            self.assertIs(client.autohunt.layer, client.semantic)
+            self.assertEqual(client._session_generation, 1)
+            # The consumable layer shares the semantic layer's control lease.
+            self.assertIs(client.consumables.lease, client.semantic.lease)
+            self.assertIs(client.recovery_executor._observation._m2_client, client)
+        finally:
+            client.close()
+        for attribute in ("semantic", "observatory", "item_actions",
+                          "consumables", "recovery_executor", "autohunt"):
+            self.assertIsNone(getattr(client, attribute))
+
+    def test_autohunt_start_with_recovery_routes_session_executor(self):
+        class Native(FakeM2Client):
+            def __init__(self):
+                super().__init__()
+                self.executor_sentinel = object()
+                self.start_calls = []
+
+                class RoutedAutoHunt:
+                    def start(inner_self, config, recovery_executor=None):
+                        self.start_calls.append((config, recovery_executor))
+                        return {"ok": True, "job_id": "autohunt-fake", "state": "created"}
+
+                self.autohunt = RoutedAutoHunt()
+
+            def recovery_executor_for(self, character):
+                return self.executor_sentinel
+
+        native = Native()
+        result = server.tool_call(
+            FakeClient({"ok": True}),
+            "metin_autohunt_start",
+            {
+                "character": "M2B1234ABCD",
+                "config": {"area": {"center": {"x": 0, "y": 0}, "radius": 100},
+                           "recovery": {"hp_trigger_percent": 50}},
+            },
+            native,
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(native.start_calls), 1)
+        self.assertIs(native.start_calls[0][1], native.executor_sentinel)
+
+    def test_autohunt_start_without_recovery_passes_no_executor(self):
+        class Native(FakeM2Client):
+            def __init__(self):
+                super().__init__()
+                self.start_calls = []
+
+                class PlainAutoHunt:
+                    def start(inner_self, config, recovery_executor=None):
+                        self.start_calls.append((config, recovery_executor))
+                        return {"ok": True, "job_id": "autohunt-fake", "state": "created"}
+
+                self.autohunt = PlainAutoHunt()
+
+        native = Native()
+        result = server.tool_call(
+            FakeClient({"ok": True}),
+            "metin_autohunt_start",
+            {"character": "M2B1234ABCD",
+             "config": {"area": {"center": {"x": 0, "y": 0}, "radius": 100}}},
+            native,
+        )
+        self.assertTrue(result["ok"])
+        self.assertIsNone(native.start_calls[0][1])
+
+
     def test_session_replacement_clears_previous_session_objects(self):
         client = knowledge_client()
         client.observatory = object()
@@ -1274,7 +1375,70 @@ class ConsumableRecoveryDispatchTests(unittest.TestCase):
                 self.assertNotIn(".json", serialized)
 
 
-if __name__ == "__main__":
-    unittest.main()
+class AffectSurfaceTests(unittest.TestCase):
+    """The affects domain and its wait conditions are public player surface."""
+
+    def test_affects_domain_is_public_state_and_change_surface(self):
+        self.assertIn("affects", server.PUBLIC_STATE_DOMAINS)
+        self.assertIn("affects", server.CHANGE_DOMAINS)
+        domains_enum = server.DOMAINS_SCHEMA["items"]["enum"]
+        self.assertIn("affects", domains_enum)
+        changes_enum = server.CHANGES_SCHEMA["properties"]["domains"]["items"]["enum"]
+        self.assertIn("affects", changes_enum)
+        # The snapshot schema itself stays unchanged; affects flows through
+        # the Observatory envelope like every other domain.
+        self.assertNotIn("affects", server.STATE_SCHEMA["properties"])
+
+    def test_affect_wait_condition_branches_match_observatory_contract(self):
+        branches = {
+            branch["properties"]["kind"]["const"]: branch
+            for branch in server.WAIT_CONDITION_SCHEMA["oneOf"]
+        }
+        present = branches["affect_present"]
+        self.assertEqual(
+            set(present["required"]), {"kind", "type", "apply_on"}
+        )
+        self.assertEqual(present["properties"]["type"]["maximum"], 0xFFFFFFFF)
+        self.assertEqual(present["properties"]["apply_on"]["maximum"], 255)
+        self.assertEqual(present["properties"]["generation"]["minimum"], 1)
+        removed = branches["affect_removed"]
+        self.assertEqual(set(removed["required"]), {"kind", "type", "apply_on"})
+        self.assertNotIn("generation", removed["properties"])
+
+    def test_affect_wait_for_dispatches_to_observatory(self):
+        class Native(FakeM2Client):
+            def wait_for(self, character, condition, timeout_ms, poll_interval_ms=None):
+                self.calls.append(("wait_for", character, condition))
+                return {"ok": True, "terminal_reason": "completed"}
+
+        native = Native()
+        result = server.tool_call(
+            FakeClient({"ok": True}),
+            "metin_wait_for",
+            {
+                "character": "M2B1234ABCD",
+                "condition": {"kind": "affect_present", "type": 1, "apply_on": 0},
+                "timeout_ms": 1000,
+            },
+            native,
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(
+            native.calls,
+            [("wait_for", "M2B1234ABCD", {"kind": "affect_present", "type": 1, "apply_on": 0})],
+        )
+
+    def test_state_domains_accept_affects(self):
+        native = FakeM2Client()
+        result = server.tool_call(
+            FakeClient({"ok": True}),
+            "metin_state",
+            {"character": "M2B1234ABCD", "domains": ["player", "affects"]},
+            native,
+        )
+        self.assertTrue(result["ok"])
+        self.assertEqual(native.calls, [("state", "M2B1234ABCD", ["player", "affects"])])
+
+
 if __name__ == "__main__":
     unittest.main()
