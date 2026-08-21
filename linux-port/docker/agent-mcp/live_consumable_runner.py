@@ -133,6 +133,18 @@ PROFILE_VITALS = {
     "consumable_affect_death": (400, 150),
 }
 FIXTURE_YANG = 1000
+#: Scenario -> semantic setup-position role.  The exact map/x/y for each
+#: role comes from the operator's private portal configuration; no combat or
+#: transition coordinate is embedded in this module.
+SETUP_POSITION_ROLES = {
+    "autohunt_recovery": "recovery_combat",
+    "affect_death": "lethal_combat",
+    "affect_map_preserve": "map_transition",
+}
+DEFAULT_SETUP_ROLE = "spawn"
+POSITION_COORD_MAX = 2**31 - 1
+#: Exact Jinno creation point (server/game/src/start_position.cpp); the
+#: spawn fallback for scenarios without a dedicated combat/transition role.
 FIXTURE_MAP_INDEX = 41
 FIXTURE_X = 957300
 FIXTURE_Y = 255200
@@ -195,6 +207,8 @@ class LiveConsumableBackend:
         portals: Mapping[str, Mapping[str, int]],
         evidence_root: pathlib.Path,
         kill_command: str | None = None,
+        affect_type: int = 0,
+        affect_apply_on: int = 0,
         sleeper: Callable[[float], None] = time.sleep,
         runner: Any = subprocess.run,
         session_factory: Callable[..., LiveSession] | None = None,
@@ -210,6 +224,11 @@ class LiveConsumableBackend:
         self.knowledge_base = pathlib.Path(knowledge_base)
         self.knowledge_artifact = pathlib.Path(knowledge_artifact)
         self.affect_items = dict(affect_items)
+        #: Client-visible GC-126 wire key of the grant item's affect; the
+        #: private configuration supplies (type, apply_on) beside the vnum.
+        self.affect_type = int(affect_type)
+        self.affect_apply_on = int(affect_apply_on)
+        self.affect_cells: set[int] = set()
         self.portals = {str(key): dict(value) for key, value in portals.items()}
         self.evidence_root = pathlib.Path(evidence_root)
         self.kill_command = kill_command
@@ -289,6 +308,23 @@ class LiveConsumableBackend:
                     )
                 resolved[affect_class] = vnum
         self.resolved = resolved
+        grant_cell = next(
+            (
+                spec["cell"]
+                for spec in fixture_specs_for(self.scenario_id)
+                if spec.get("affect_class") == "grant_affect"
+            ),
+            None,
+        )
+        dispel_cell = next(
+            (
+                spec["cell"]
+                for spec in fixture_specs_for(self.scenario_id)
+                if spec.get("affect_class") == "dispel_affect"
+            ),
+            None,
+        )
+        self.affect_cells = {cell for cell in (grant_cell, dispel_cell) if cell is not None}
 
     @staticmethod
     def _single_resource(record: Mapping[str, Any], scenario_class: str) -> bool:
@@ -324,6 +360,44 @@ class LiveConsumableBackend:
             )
         return seeded
 
+    def _setup_position(self) -> dict[str, int]:
+        """Private setup position for this scenario's declared role.
+
+        The role maps into the operator's private configuration; a missing
+        role falls back to the spawn entry.  Coordinates are validated
+        against the exact map bounds and never enter evidence.
+        """
+        role = SETUP_POSITION_ROLES.get(self.scenario_id, DEFAULT_SETUP_ROLE)
+        entry = self.portals.get(role)
+        if not isinstance(entry, Mapping):
+            raise ConsumableScenarioError(
+                "setup_position_missing",
+                f"private configuration lacks the {role} setup position",
+                failure_kind="environment_defect",
+            )
+        map_index = entry.get("map_index", FIXTURE_MAP_INDEX)
+        x, y = entry.get("x"), entry.get("y")
+        for name, value in (("map_index", map_index), ("x", x), ("y", y)):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ConsumableScenarioError(
+                    "private_file_invalid",
+                    f"setup position {role}.{name} must be an integer",
+                    failure_kind="environment_defect",
+                )
+        if not 0 <= map_index <= 65535:
+            raise ConsumableScenarioError(
+                "private_file_invalid",
+                "setup position map_index outside the exact bound",
+                failure_kind="environment_defect",
+            )
+        if not 0 <= x <= POSITION_COORD_MAX or not 0 <= y <= POSITION_COORD_MAX:
+            raise ConsumableScenarioError(
+                "private_file_invalid",
+                "setup position coordinate outside the exact bound",
+                failure_kind="environment_defect",
+            )
+        return {"map_index": map_index, "x": x, "y": y}
+
     def _guard_admin(self, operation: str) -> None:
         if self.sealed:
             raise ConsumableScenarioError(
@@ -340,17 +414,14 @@ class LiveConsumableBackend:
         self._guard_admin("setup")
         self._build_knowledge()
         self._resolve_classes()
+        position = self._setup_position()
         try:
-            self.db.create_fixture(
-                self.identity, map_index=FIXTURE_MAP_INDEX, x=FIXTURE_X, y=FIXTURE_Y
-            )
+            self.db.create_fixture(self.identity, **position)
         except LabError as error:
             if error.code != "fixture_exists":
                 raise
             self.db.remove_fixture(self.identity["login"], self.identity["character"])
-            self.db.create_fixture(
-                self.identity, map_index=FIXTURE_MAP_INDEX, x=FIXTURE_X, y=FIXTURE_Y
-            )
+            self.db.create_fixture(self.identity, **position)
         hp, sp = PROFILE_VITALS[self.profile]
         self.db.reset_yang_hp_sp(
             self.identity["login"],
@@ -523,13 +594,9 @@ class LiveConsumableBackend:
         except RequestFailed as error:
             raise ConsumableScenarioError(
                 "player_action_failed",
-                self.redactor.text(str(error)),
+                f"mcp tool {tool} failed: {type(error).__name__}",
                 failure_kind="environment_defect",
             ) from error
-
-    def snapshot(self) -> dict[str, Any]:
-        state = self.request("metin_state", {"character": self.character})
-        return {key: value for key, value in state.items() if key != "ok"}
 
     def load_static_knowledge(self) -> dict[str, Any]:
         return {
@@ -539,15 +606,82 @@ class LiveConsumableBackend:
             "source": "explicit_server_configuration",
         }
 
+    def snapshot(self) -> dict[str, Any]:
+        state = self.request("metin_state", {"character": self.character})
+        return {key: value for key, value in state.items() if key != "ok"}
+
     def use_consumable(self, **arguments: Any) -> dict[str, Any]:
+        handle = arguments.get("handle")
+        slot = arguments.get("slot")
+        cell = int(handle["cell"]) if isinstance(handle, Mapping) else slot
+        if cell in self.affect_cells:
+            return self._affect_use(cell)
         payload: dict[str, Any] = {"character": self.character}
-        if arguments.get("handle") is not None:
-            payload["handle"] = arguments["handle"]
+        if handle is not None:
+            payload["handle"] = handle
         else:
-            payload["slot"] = arguments.get("slot")
+            payload["slot"] = slot
         if arguments.get("timeout") is not None:
             payload["timeout_ms"] = int(float(arguments["timeout"]) * 1000)
         return self.request("metin_use_consumable", payload)
+
+    def _affect_use(self, cell: int) -> dict[str, Any]:
+        """One semantic affect grant/dispel through the normal client use path.
+
+        The public consumable action rejects non-HP/SP usage classes by
+        design; affect items travel the same normal CG item-use packet via
+        the session's semantic use-item action and complete only on the
+        paired client-visible affect transition (affect_present /
+        affect_removed wait).  No raw packet or administrative fallback.
+        """
+        key = (self.affect_type, self.affect_apply_on)
+        present_condition = {
+            "kind": "affect_present",
+            "type": self.affect_type,
+            "apply_on": self.affect_apply_on,
+        }
+        removed_condition = {
+            "kind": "affect_removed",
+            "type": self.affect_type,
+            "apply_on": self.affect_apply_on,
+        }
+        before = self.snapshot()
+        had = any(
+            (row.get("type"), row.get("apply_on")) == key
+            for row in before.get("affects") or []
+        )
+        want = removed_condition if had else present_condition
+        result = self.request(
+            "metin_use_item", {"character": self.character, "slot": cell}, timeout=30.0
+        )
+        waited = self.request(
+            "metin_wait_for",
+            {
+                "character": self.character,
+                "condition": want,
+                "timeout_ms": 10000,
+            },
+            timeout=30.0,
+        )
+        ok = bool(result.get("ok")) and bool(waited.get("ok"))
+        after = self.snapshot()
+        visible = any(
+            (row.get("type"), row.get("apply_on")) == key
+            for row in after.get("affects") or []
+        )
+        completed = ok and (visible if not had else not visible)
+        return {
+            "ok": completed,
+            "terminal_reason": (
+                ("completed" if completed else str(waited.get("reason") or "timeout"))
+                if ok
+                else str(result.get("reason") or "use_rejected")
+            ),
+            "accepted_intent": bool(result.get("ok")),
+            "usage_class": "affect_grant" if not had else "affect_dispel",
+            "packet_summaries": [],
+            "deltas": waited.get("deltas") or [],
+        }
 
     #: Frozen recovery configuration per scenario family; percentages fire at
     #: equality and reserve floors protect the final visible stack.
@@ -557,6 +691,37 @@ class LiveConsumableBackend:
         if self.scenario_id == "out_of_consumables":
             return {"hp_trigger_percent": 99, "sp_trigger_percent": 99, "max_uses": 8}
         return {"hp_trigger_percent": 50, "sp_trigger_percent": 50}
+
+    def _stage_artifact_into_volume(self) -> str:
+        name = f"knowledge-{self.run_token}.json"
+        command = [
+            self.resources.runtime,
+            "run",
+            "--rm",
+            "--user",
+            "0:0",
+            "-v",
+            f"{self.knowledge_artifact.resolve().parent}:/private:ro",
+            "-v",
+            f"{self.resources.volume}:/spool",
+            "--entrypoint",
+            "sh",
+            self.resources.image,
+            "-ec",
+            'cp "/private/$1" "/spool/$2" && chown 2001:2050 "/spool/$2"'
+            ' && chmod 0600 "/spool/$2"',
+            "knowledge-stage",
+            self.knowledge_artifact.name,
+            name,
+        ]
+        result = self._runner(command, capture_output=True, text=True, timeout=60)
+        if result.returncode != 0:
+            raise ConsumableScenarioError(
+                "knowledge_stage_failed",
+                "could not stage the private knowledge artifact",
+                failure_kind="environment_defect",
+            )
+        return f"/opt/m2agent/{name}"
 
     def recovery_run(self, *, owner: str, timeout: float) -> dict[str, Any]:
         result = self.request(
@@ -647,41 +812,52 @@ class LiveConsumableBackend:
     # ------------------------------------------------------------------
 
     def kill_player(self) -> dict[str, Any]:
-        """Administrative death through the operator-supplied server command.
+        """Prove death through the normal player plane only.
 
-        The template runs inside the game container with ``{character}``
-        substituted; output is redacted and never carries the fixture name.
+        The affect-death case needs a client-visible death while an affect
+        is active.  Administrative mutation is sealed once player_actions
+        begins, so this backend never kills via a privileged command; it
+        drives the same bounded AutoHunt combat every other case uses and
+        waits for the client-visible ``player.dead`` transition.  Death not
+        reached within the bound is a typed failure of this scenario run,
+        never an excuse for an out-of-phase mutation.
         """
-        if not self.kill_command:
-            raise ConsumableScenarioError(
-                "kill_unavailable",
-                "no administrative kill command configured",
-                failure_kind="environment_defect",
-            )
-        command = [
-            self.resources.runtime,
-            "exec",
-            self.resources.game_container,
-            "sh",
-            "-ec",
-            self.kill_command.replace("{character}", self.character),
-        ]
-        result = self._runner(command, capture_output=True, text=True, timeout=30)
-        if result.returncode != 0:
-            raise ConsumableScenarioError(
-                "kill_failed",
-                "administrative kill command failed",
-                failure_kind="environment_defect",
-            )
-        deadline = time.monotonic() + 20.0
+        del self.kill_command  # accepted for CLI compatibility; unused by design
+        state = self.snapshot()
+        player = state.get("player") or {}
+        center = {"x": player.get("x", 0), "y": player.get("y", 0)}
+        identity = state.get("map_identity") or {}
+        area: dict[str, Any] = {"type": "circle", "center": center, "radius": 800}
+        map_index = identity.get("map_index")
+        if isinstance(map_index, int) and not isinstance(map_index, bool):
+            area["map_index"] = map_index
+        config = {
+            "area": area,
+            "duration_seconds": 120,
+            "stop_conditions": {"no_target_seconds": 15},
+            # No recovery: the hunt must be allowed to end in death.
+            "finish": {"send_stop": True},
+        }
+        started = self.request(
+            "metin_autohunt_start", {"character": self.character, "config": config}
+        )
+        job_id = started.get("job_id")
+        deadline = time.monotonic() + 150.0
         while time.monotonic() < deadline:
-            player = self.snapshot().get("player") or {}
-            if player.get("dead") is True:
+            status = self.request(
+                "metin_autohunt_status",
+                {"character": self.character, **({"job_id": job_id} if job_id else {})},
+            )
+            current = self.snapshot().get("player") or {}
+            if current.get("dead") is True:
+                self.request("metin_autohunt_cancel", {"character": self.character})
                 return {"dead": True}
-            self._sleep(0.5)
+            if status.get("state") in {"completed", "failed", "cancelled"}:
+                break
+            self._sleep(1.0)
         raise ConsumableScenarioError(
-            "kill_not_observed",
-            "death was not observed client-visibly",
+            "death_not_reached",
+            "bounded combat did not produce a client-visible death",
             failure_kind="implementation_defect",
         )
 
@@ -982,6 +1158,19 @@ def _run(args: argparse.Namespace) -> int:
     affect_items = {
         key: value for key, value in affect_raw.items() if isinstance(value, int)
     }
+    affect_key = affect_raw.get("wire_key")
+    if (
+        not isinstance(affect_key, dict)
+        or not isinstance(affect_key.get("type"), int)
+        or isinstance(affect_key.get("type"), bool)
+        or not isinstance(affect_key.get("apply_on"), int)
+        or isinstance(affect_key.get("apply_on"), bool)
+    ):
+        raise ConsumableScenarioError(
+            "private_file_invalid",
+            "affect item configuration lacks a numeric wire_key",
+            failure_kind="environment_defect",
+        )
     portals_raw = _load_json_private(args.portals, "portal configuration")
     portals = {
         key: value
@@ -1010,6 +1199,8 @@ def _run(args: argparse.Namespace) -> int:
                 portals=portals,
                 evidence_root=args.evidence_root,
                 kill_command=args.kill_command,
+                affect_type=affect_key["type"],
+                affect_apply_on=affect_key["apply_on"],
             ),
             evidence_root=args.evidence_root,
             namespace={

@@ -82,6 +82,11 @@ _AFFECT_GRANT_CASES = frozenset(
 #: Client-visible affect wire fields (exact r40250 GC headers 126/127).
 _AFFECT_FIELDS = ("type", "apply_on", "apply_value", "flag", "duration", "sp_cost")
 
+#: Bounded client-visible remaining duration the expiry case accepts from
+#: administrative setup; anything longer cannot prove natural expiry inside
+#: the sealed player phase.
+AFFECT_DURATION_CEILING = 30
+
 #: Stable allowlisted error codes for unexpected backend failures.  Raw
 #: exception text never enters evidence; only the class name maps onto one
 #: of these codes (CAI-TB-012).
@@ -163,10 +168,12 @@ def fixture_specs_for(scenario_id: str) -> list[dict[str, Any]]:
         {"window": "inventory", "cell": 3, "usage_class": "sp_delayed", "count": 5},
     ]
     if scenario_id == "affect_add_remove":
-        specs.append({"window": "inventory", "cell": 6, "affect_class": "grant_affect", "count": 1})
-        specs.append({"window": "inventory", "cell": 7, "affect_class": "dispel_affect", "count": 1})
-    elif scenario_id in _AFFECT_GRANT_CASES:
-        specs.append({"window": "inventory", "cell": 6, "affect_class": "grant_affect", "count": 1})
+        # Exact-proto shape: the removal is a normal use of the sole
+        # USE_CLEAR consumable; the add side is an administratively seeded
+        # bad affect prepared during administrative_setup.
+        specs.append(
+            {"window": "inventory", "cell": 6, "affect_class": "clear_affect", "count": 1}
+        )
     return specs
 
 
@@ -592,6 +599,42 @@ def _affect_collection_reset(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _affect_handle_session_reset(
+    after: Mapping[str, Any],
+    key: tuple[int, int],
+    before: Mapping[str, Any],
+) -> dict[str, Any]:
+    """The re-observed affect belongs to the new session: its handle carries
+    the advanced session generation and restarted lineage generation."""
+    def handle(snapshot: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        for row in snapshot.get("affects") or []:
+            if not isinstance(row, Mapping):
+                continue
+            if (row.get("type"), row.get("apply_on")) == key:
+                candidate = row.get("handle")
+                return candidate if isinstance(candidate, Mapping) else None
+        return None
+
+    old_handle, new_handle = handle(before), handle(after)
+    passed = (
+        new_handle is not None
+        and old_handle is not None
+        and new_handle.get("session_generation") != old_handle.get("session_generation")
+        and new_handle.get("generation") == 1
+    )
+    return {
+        "kind": "affect_reobserved_in_new_session",
+        "passed": passed,
+        "detail": (
+            f"handle session {old_handle.get('session_generation')!r}->"
+            f"{new_handle.get('session_generation')!r} "
+            f"generation {new_handle.get('generation')!r}"
+            if new_handle is not None and old_handle is not None
+            else "re-observed affect handle missing"
+        ),
+    }
+
+
 def _session_generations(
     before: Mapping[str, Any], after: Mapping[str, Any], *, changed: bool
 ) -> dict[str, Any]:
@@ -644,6 +687,9 @@ class _CaseContext:
     before: dict[str, Any]
     state: Mapping[str, Any]
     owner: str
+    #: Client-visible affect wire key declared by administrative setup
+    #: (never embedded here); None when the case seeds no affect.
+    affect_key: tuple[int, int] | None = None
     actions: list[dict[str, Any]] = field(default_factory=list)
     assertions: list[dict[str, Any]] = field(default_factory=list)
     specs: list[dict[str, Any]] = field(default_factory=list)
@@ -881,48 +927,130 @@ def _case_out_of_consumables(ctx: _CaseContext) -> dict[str, Any]:
     return after
 
 
+def _declared_affect_key(
+    scenario_id: str, before: Mapping[str, Any]
+) -> tuple[int, int] | None:
+    """The affect wire key administrative setup seeded, as observed in the
+    first client-visible snapshot.  Affect cases require exactly one seeded
+    row; its absence is a fixture defect, never a guessed key."""
+    if scenario_id not in _AFFECT_GRANT_CASES and scenario_id != "affect_add_remove":
+        return None
+    rows = [
+        row
+        for row in _affects(before)
+        if isinstance(row.get("type"), int) and isinstance(row.get("apply_on"), int)
+    ]
+    if len(rows) != 1:
+        raise ConsumableScenarioError(
+            "affect_setup_missing",
+            f"expected one setup-seeded affect before play, found {len(rows)}",
+            failure_kind="fixture_defect",
+        )
+    return (rows[0]["type"], rows[0]["apply_on"])
+
+
+def _seeded_duration(
+    snapshot: Mapping[str, Any], key: tuple[int, int]
+) -> int:
+    """Client-visible remaining duration of the seeded affect; a fixture
+    defect unless it is a positive integer within the bounded ceiling."""
+    for row in _affects(snapshot):
+        if (row.get("type"), row.get("apply_on")) == key:
+            value = row.get("duration")
+            if (
+                isinstance(value, int)
+                and not isinstance(value, bool)
+                and 0 < value <= AFFECT_DURATION_CEILING
+            ):
+                return value
+    raise ConsumableScenarioError(
+        "affect_setup_missing",
+        "seeded affect lacks a positive bounded client-visible duration",
+        failure_kind="fixture_defect",
+    )
+
+
+def _affect_key_or_fail(ctx: _CaseContext) -> tuple[int, int]:
+    """The setup-declared affect wire key; missing setup state is a fixture
+    defect, never a guessed key."""
+    if ctx.affect_key is None:
+        raise ConsumableScenarioError(
+            "affect_setup_missing",
+            "administrative setup did not declare an affect wire key",
+            failure_kind="fixture_defect",
+        )
+    return ctx.affect_key
+
+
 def _case_affect_add_remove(ctx: _CaseContext) -> dict[str, Any]:
-    grant = ctx.use(handle=_handle(ctx.before, "inventory", 6))
-    mid = ctx.snap()
-    remove = ctx.use(handle=_handle(mid, "inventory", 7))
+    """Seeded bad affect removed by a normal USE_CLEAR consumable use.
+
+    The add side is administrative fixture preparation (a naturally
+    attainable poison row seeded during ``administrative_setup``); the
+    player action is the ordinary item use, completed only by the paired
+    client-visible ``affect_removed`` transition plus verifier net-zero.
+    """
+    key = _affect_key_or_fail(ctx)
+    seeded_present = _affect_visible(ctx.before, key, present=True)
+    if not seeded_present["passed"]:
+        raise ConsumableScenarioError(
+            "affect_setup_missing",
+            "setup-seeded affect was not client-visible before the clear use",
+            failure_kind="fixture_defect",
+        )
+    remove = ctx.use(handle=_handle(ctx.before, "inventory", 6))
     after = ctx.snap()
     ctx.assertions.extend(
         [
-            _action_ok(grant),
-            _affect_visible(mid, (1, 2), present=True),
+            seeded_present,
             _action_ok(remove),
-            _affect_visible(after, (1, 2), present=False),
+            _affect_visible(after, key, present=False),
         ]
     )
-    # Explicit dispel removes the authoritative row: net zero.
-    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks"))
+    # Explicit removal deletes the authoritative row: before-count minus one.
+    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks") - 1)
     ctx.conserve(["yang"])
     return after
 
 
 def _case_affect_expiry(ctx: _CaseContext) -> dict[str, Any]:
-    grant = ctx.use(handle=_handle(ctx.before, "inventory", 6))
+    """Setup-seeded bounded-duration affect expires on natural ticks."""
+    key = _affect_key_or_fail(ctx)
     mid = ctx.snap()
-    ctx.backend.wait_ticks(1)
+    remaining = _seeded_duration(mid, key)
+    # Prove the countdown over a bounded fraction of the client-visible
+    # remaining duration, then wait out the rest plus a small bound so the
+    # natural-expiry removal is actually reachable.  Waits derive from the
+    # setup-declared duration; nothing here assumes fixed seconds.
+    fraction = max(1, min(remaining // 3, 5))
+    ctx.backend.wait_ticks(fraction)
     drained = ctx.snap()
-    ctx.backend.wait_ticks(1)
+    ctx.assertions.append(_affect_visible(drained, key, present=True))
+    if not _affect_duration_countdown(mid, drained, key)["passed"]:
+        ctx.backend.wait_ticks(max(0, remaining - fraction))
+        drained = ctx.snap()
+    ctx.backend.wait_ticks(remaining + 2)
     after = ctx.snap()
     ctx.assertions.extend(
         [
-            _action_ok(grant),
-            _affect_visible(mid, (1, 2), present=True),
-            _affect_duration_countdown(mid, drained, (1, 2)),
-            _affect_visible(after, (1, 2), present=False),
+            _affect_visible(mid, key, present=True),
+            _affect_duration_countdown(mid, drained, key),
+            _affect_visible(after, key, present=False),
         ]
     )
-    # Natural expiry removes the authoritative row: net zero.
-    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks"))
+    # Natural expiry removes the authoritative row: before-count minus one.
+    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks") - 1)
     ctx.conserve(["yang"])
     return after
 
 
 def _case_affect_death(ctx: _CaseContext) -> dict[str, Any]:
-    grant = ctx.use(handle=_handle(ctx.before, "inventory", 6))
+    """Death preserves the packet-driven collection; revive restores play.
+
+    Death comes from bounded normal AutoHunt combat (player plane only);
+    the backend's ``kill_player`` never mutates administratively here.
+    """
+    key = _affect_key_or_fail(ctx)
     mid = ctx.snap()
     ctx.backend.kill_player()
     dead = ctx.snap()
@@ -930,56 +1058,63 @@ def _case_affect_death(ctx: _CaseContext) -> dict[str, Any]:
     after = ctx.snap()
     ctx.assertions.extend(
         [
-            _action_ok(grant),
-            _affect_visible(mid, (1, 2), present=True),
+            _affect_visible(mid, key, present=True),
             _player_dead_observed(dead),
             _affects_preserved("affects_preserved_through_death", mid, dead),
             _action_ok(revive_result, "revived"),
-            _affect_visible(after, (1, 2), present=True),
+            _affect_visible(after, key, present=True),
         ]
     )
     # Death is packet-driven on the client collection; the server row survives.
-    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks") + 1)
+    # The setup-seeded row is present in verifier_before; persistence means
+    # the after-count equals the before-count (no player-phase delta).
+    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks"))
     ctx.conserve(["yang"])
     return after
 
 
 def _case_affect_map_preserve(ctx: _CaseContext) -> dict[str, Any]:
-    grant = ctx.use(handle=_handle(ctx.before, "inventory", 6))
+    """A warp preserves the seeded affect without a session reset."""
+    key = _affect_key_or_fail(ctx)
     mid = ctx.snap()
     ctx.backend.warp(41)
     after = ctx.snap()
     ctx.assertions.extend(
         [
-            _action_ok(grant),
-            _affect_visible(mid, (1, 2), present=True),
+            _affect_visible(mid, key, present=True),
             evaluate_assertion("map_generation_changed", {}, before=mid, after=after),
             _affects_preserved("affects_preserved_across_warp", mid, after),
             _session_generations(mid, after, changed=False),
         ]
     )
-    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks") + 1)
+    # The setup-seeded row is present in verifier_before; persistence means
+    # the after-count equals the before-count (no player-phase delta).
+    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks"))
     ctx.conserve(["yang"])
     return after
 
 
 def _case_affect_reconnect_reset(ctx: _CaseContext) -> dict[str, Any]:
-    grant = ctx.use(handle=_handle(ctx.before, "inventory", 6))
+    """A new session resets the client collection; the server row persists."""
+    key = _affect_key_or_fail(ctx)
     mid = ctx.snap()
     ctx.backend.close_session()
     ctx.backend.open_session()
     after = ctx.snap()
     ctx.assertions.extend(
         [
-            _action_ok(grant),
-            _affect_visible(mid, (1, 2), present=True),
+            _affect_visible(mid, key, present=True),
             _session_generations(mid, after, changed=True),
-            _affect_collection_reset(after),
+            # The authoritative persistent row survives; the new session's
+            # LoadAffect path re-sends GC add, so the fresh snapshot shows
+            # the same wire key again under a new session generation.
+            _affect_visible(after, key, present=True),
+            _affect_handle_session_reset(after, key, mid),
         ]
     )
-    # The client-visible collection resets with the new session; the
-    # authoritative row persists server-side.
-    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks") + 1)
+    # The setup-seeded row is present in verifier_before; persistence means
+    # the after-count equals the before-count (no player-phase delta).
+    ctx.field("affect_stacks", _stack_total(ctx.state, "affect_stacks"))
     ctx.conserve(["yang"])
     return after
 
@@ -1334,11 +1469,13 @@ class ConsumableScenarioRunner:
         if handler is None:  # pragma: no cover - guarded by SCENARIO_IDS validation
             raise ConsumableScenarioError("scenario_unknown", scenario_id)
         state = verifier_before.get("state")
+        affect_key = _declared_affect_key(scenario_id, before)
         ctx = _CaseContext(
             backend=backend,
             before=before,
             state=state if isinstance(state, Mapping) else {},
             owner=f"lab-consumables:{scenario_id}",
+            affect_key=affect_key,
         )
         after = handler(ctx)
         return after, ctx.actions, ctx.assertions, ctx.specs

@@ -41,6 +41,20 @@ from consumable_scenarios import (  # noqa: E402
     profile_for,
 )
 
+#: Persistent affect wire key for death/map/reconnect cases: types 500..599
+#: survive ClearAffect per char_affect.cpp, so death preservation is real.
+PERSISTENT_AFFECT_KEY = (510, 2)
+#: Scenario ids whose administrative setup seeds exactly one affect row.
+_AFFECTED_CASES = frozenset(
+    {
+        "affect_add_remove",
+        "affect_expiry",
+        "affect_death",
+        "affect_map_preserve",
+        "affect_reconnect_reset",
+    }
+)
+
 AFFECT_ROW = {
     "type": 1,
     "apply_on": 2,
@@ -96,8 +110,20 @@ class FakeBackend:
         self.hp_recovery = 0
         self.sp_recovery = 0
         self.queued_hp_recovery = False
+        # Exact-data affect fixture: administrative setup seeds one affect
+        # row per affect case.  Ordinary bad affects (poison/fire/stun/slow)
+        # drive add_remove + expiry; a persistent type 500..599 row drives
+        # death/map/reconnect (ClearAffect keeps 500<=type<600).
         self.affect_active = False
         self.affect_duration = AFFECT_ROW["duration"]
+        self.affect_key = AFFECT_KEY
+        self.affect_persistent = scenario_id in {
+            "affect_death",
+            "affect_map_preserve",
+            "affect_reconnect_reset",
+        }
+        if self.affect_persistent:
+            self.affect_key = PERSISTENT_AFFECT_KEY
         self.inventory: dict[int, dict] = {}
         self.verifier_state = {
             "yang": 1000,
@@ -139,6 +165,15 @@ class FakeBackend:
             filler = {cell: item("inventory", cell, 27003) for cell in range(90)}
             filler.update(self.inventory)
             self.inventory = filler
+        if scenario_id in _AFFECTED_CASES:
+            # Administrative setup seeds exactly one affect row before the
+            # player phase; the client observes it on world entry.  Ordinary
+            # bad affects carry a short bounded duration so natural expiry is
+            # reachable; persistent rows outlive the case.
+            self.affect_active = True
+            if not self.affect_persistent:
+                self.affect_duration = 6
+            self.verifier_state["affect_stacks"] += 1
 
     # -- Lab lifecycle -----------------------------------------------------
 
@@ -161,9 +196,14 @@ class FakeBackend:
         self.opened = True
         if self.session_generation > 1:
             # New session/world lifecycle resets the client-visible
-            # collection; a map warp does not.
-            self.affect_active = False
-            self.affect_duration = AFFECT_ROW["duration"]
+            # collection; the authoritative persistent row survives and the
+            # LoadAffect path re-sends it on world entry.
+            if not self.affect_persistent:
+                self.affect_active = False
+                self.verifier_state["affect_stacks"] = max(
+                    0, self.verifier_state["affect_stacks"]
+                )
+            self.affect_duration = AFFECT_ROW["duration"] if self.affect_persistent else 6
         return {"session_generation": self.session_generation}
 
     def close_session(self):
@@ -218,7 +258,17 @@ class FakeBackend:
             },
         }
         if self.affect_active:
-            snapshot["affects"] = [affect_row(duration=self.affect_duration)]
+            row = affect_row(duration=self.affect_duration)
+            row["type"], row["apply_on"] = self.affect_key
+            row["handle"] = {
+                "type": self.affect_key[0],
+                "apply_on": self.affect_key[1],
+                "generation": 1,
+                "first_seen_revision": 1,
+                "view_revision": self.revision,
+                "session_generation": self.session_generation,
+            }
+            snapshot["affects"] = [row]
         return snapshot
 
     # -- knowledge and semantic actions --------------------------------------
@@ -290,22 +340,17 @@ class FakeBackend:
         return result
 
     def _affect_use(self, vnum, cell, source):
-        if vnum == 27006:
-            source["count"] -= 1
-            if source["count"] <= 0:
-                self.inventory.pop(cell)
-            self.affect_active = True
-            self.affect_duration = AFFECT_ROW["duration"]
-            self.verifier_state["affect_stacks"] += 1
-            return self.result(True, "completed", accepted=True, usage_class="affect_grant")
-        if vnum == 27007:
-            source["count"] -= 1
-            if source["count"] <= 0:
-                self.inventory.pop(cell)
-            self.affect_active = False
-            self.verifier_state["affect_stacks"] -= 1
-            return self.result(True, "completed", accepted=True, usage_class="affect_dispel")
-        return self.result(False, "unsupported_consumable", accepted=False)
+        # The sole USE_CLEAR consumable: one normal use removes the seeded
+        # ordinary bad affect and its authoritative row.  Persistent rows
+        # (500<=type<600) are not clearable; the use is rejected.
+        if self.affect_persistent or not self.affect_active:
+            return self.result(False, "no_clearable_affect", accepted=False)
+        source["count"] -= 1
+        if source["count"] <= 0:
+            self.inventory.pop(cell)
+        self.affect_active = False
+        self.verifier_state["affect_stacks"] -= 1
+        return self.result(True, "completed", accepted=True, usage_class="clear_affect")
 
     def recovery_run(self, *, owner, timeout):
         if self.defect == "recovery_crash":
@@ -397,7 +442,8 @@ class FakeBackend:
             if self.affect_active and not self.verifier_state.get("dead"):
                 # Death is packet-driven on the client-visible collection;
                 # no remove arrives, so the duration freezes while dead.
-                self.affect_duration -= 15
+                # One tick == one second of remaining client-visible duration.
+                self.affect_duration -= 1
                 if self.affect_duration <= 0:
                     self.affect_active = False
                     self.verifier_state["affect_stacks"] -= 1
@@ -549,11 +595,11 @@ class ContractTests(RunnerHarness):
         self.assertEqual([spec["count"] for spec in reserve], [1])
         add_remove = fixture_specs_for("affect_add_remove")
         self.assertEqual(
-            [spec["affect_class"] for spec in add_remove[-2:]],
-            ["grant_affect", "dispel_affect"],
+            [spec["affect_class"] for spec in add_remove if "affect_class" in spec],
+            ["clear_affect"],
         )
         expiry = fixture_specs_for("affect_expiry")
-        self.assertNotIn("dispel_affect", [spec.get("affect_class") for spec in expiry])
+        self.assertNotIn("clear_affect", [spec.get("affect_class") for spec in expiry])
 
     def test_unknown_scenario_is_rejected_before_backend_creation(self):
         created = []
@@ -735,6 +781,8 @@ class CaseSemanticsTests(RunnerHarness):
 
     def test_affect_add_remove_lifecycle(self):
         bundle = self.run_ok("affect_add_remove")
+        # Setup-seeded bad affect is visible before play and removed by the
+        # normal USE_CLEAR use; verifier net zero.
         self.assert_player_kinds(bundle, "affect_added_visible", "affect_removed_visible")
         self.assertEqual(self.backends["affect_add_remove"].verifier_state["affect_stacks"], 0)
 
@@ -764,9 +812,14 @@ class CaseSemanticsTests(RunnerHarness):
             self.backends["affect_map_preserve"].verifier_state["affect_stacks"], 1
         )
 
-    def test_affect_reconnect_reset_clears_client_collection_only(self):
+    def test_affect_reconnect_resyncs_persistent_row_in_new_session(self):
         bundle = self.run_ok("affect_reconnect_reset")
-        self.assert_player_kinds(bundle, "affect_collection_reset_on_new_session")
+        # The authoritative persistent row survives; the new session's
+        # LoadAffect path re-sends it, so the fresh snapshot shows the same
+        # wire key under an advanced session generation and restarted handle.
+        self.assert_player_kinds(
+            bundle, "session_generation_advanced", "affect_reobserved_in_new_session"
+        )
         self.assertEqual(
             self.backends["affect_reconnect_reset"].verifier_state["affect_stacks"], 1
         )

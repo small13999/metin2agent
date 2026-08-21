@@ -385,12 +385,20 @@ class LiveSession:
     def container_name(self) -> str:
         return f"m2-combo-{self.run_id[:16]}"
 
+    #: Environment keys a host runner may add on top of the frozen benchmark
+    #: environment.  Only the private static-knowledge configuration is
+    #: allowlisted; anything else is rejected before the container starts.
+    ALLOWED_EXTRA_ENV = frozenset(
+        {"M2_STATIC_KNOWLEDGE_PATH", "M2_STATIC_KNOWLEDGE_FINGERPRINT"}
+    )
+
     def start(
         self,
         *,
         trace_name: str,
         fixture_path: pathlib.Path,
         navigation_path: pathlib.Path | None = None,
+        extra_env: Mapping[str, str] | None = None,
     ) -> None:
         network_check = self._runner(
             [self.resources.runtime, "network", "inspect", self.resources.network],
@@ -426,6 +434,17 @@ class LiveSession:
             "M2_SESSION_LOCK_DIR": "/tmp/m2agent-sessions",
             "M2_RUN_ID": self.run_id,
         }
+        if extra_env:
+            unknown = sorted(set(extra_env) - self.ALLOWED_EXTRA_ENV)
+            if unknown:
+                raise RequestFailed(f"extra environment keys are not allowlisted: {', '.join(unknown)}")
+            values = {}
+            for key in sorted(extra_env):
+                value = extra_env[key]
+                if not isinstance(value, str) or not value or len(value) > 512:
+                    raise RequestFailed(f"extra environment value is invalid: {key}")
+                values[key] = value
+            environment.update(values)
         command = [
             self.resources.runtime,
             "run",

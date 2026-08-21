@@ -99,6 +99,40 @@ class LiveSessionIsolationTests(unittest.TestCase):
         self.assertEqual(command[command.index("--entrypoint") + 2], "metin2/agent-mcp:40250")
         self.assertNotIn(UNIT_TEST_PASSWORD, "\n".join(command))
 
+    @mock.patch.object(live_combo_runner.time, "sleep")
+    def test_extra_env_passes_only_allowlisted_knowledge_keys(self, _sleep):
+        process = FakeProcess()
+        harness = CommandHarness()
+        session = live_combo_runner.LiveSession(
+            "run-id", self.resources("docker"), popen=lambda *_a, **_k: process, runner=harness
+        )
+        session.start(
+            trace_name="trace.jsonl",
+            fixture_path=self.fixture,
+            extra_env={
+                "M2_STATIC_KNOWLEDGE_PATH": "/opt/m2agent/knowledge-run.json",
+                "M2_STATIC_KNOWLEDGE_FINGERPRINT": "ab" * 32,
+            },
+        )
+        command = session.command
+        self.assertIn("M2_STATIC_KNOWLEDGE_PATH=/opt/m2agent/knowledge-run.json", command)
+        self.assertIn(f"M2_STATIC_KNOWLEDGE_FINGERPRINT={'ab' * 32}", command)
+
+    @mock.patch.object(live_combo_runner.time, "sleep")
+    def test_extra_env_rejects_non_allowlisted_keys_before_container_start(self, _sleep):
+        harness = CommandHarness()
+        popen = mock.Mock()
+        session = live_combo_runner.LiveSession(
+            "run-id", self.resources("docker"), popen=popen, runner=harness
+        )
+        with self.assertRaisesRegex(live_combo_runner.RequestFailed, "not allowlisted"):
+            session.start(
+                trace_name="trace.jsonl",
+                fixture_path=self.fixture,
+                extra_env={"M2_GAME_HOST": "evil-host"},
+            )
+        popen.assert_not_called()
+
     def test_resource_defaults_and_overrides_cover_podman_and_docker(self):
         docker = self.resources("docker")
         podman = self.resources("podman")

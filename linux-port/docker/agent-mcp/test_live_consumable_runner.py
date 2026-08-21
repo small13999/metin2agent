@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -165,7 +166,13 @@ def make_backend(tmp: Path, scenario="hp_delayed_use", **overrides) -> lcr.LiveC
         knowledge_base=tmp / "inputs",
         knowledge_artifact=tmp / "artifact.json",
         affect_items={"grant_affect": 27006, "dispel_affect": 27007},
-        portals={"41": {"x": 100, "y": 200}},
+        portals={
+            "spawn": {"map_index": 41, "x": 957300, "y": 255200},
+            "recovery_combat": {"map_index": 41, "x": 958000, "y": 256000},
+            "lethal_combat": {"map_index": 41, "x": 956000, "y": 254000},
+            "map_transition": {"map_index": 41, "x": 100, "y": 200},
+            "41": {"x": 100, "y": 200},
+        },
         evidence_root=tmp / "runs",
         kill_command=None,
     )
@@ -268,6 +275,74 @@ class KnowledgeGenerationTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "private_file_missing")
 
 
+class SetupPositionTests(KnowledgeGenerationTests):
+    """Scenario -> private setup-position selection (no coordinates in code).
+
+    Inherits the synthetic spec/inputs fixture so ``setup`` can regenerate
+    and resolve classes before creating the fixture at the role position.
+    """
+
+    def test_combat_scenarios_map_to_dedicated_roles(self):
+        self.assertEqual(
+            lcr.SETUP_POSITION_ROLES["autohunt_recovery"], "recovery_combat"
+        )
+        self.assertEqual(lcr.SETUP_POSITION_ROLES["affect_death"], "lethal_combat")
+        self.assertEqual(
+            lcr.SETUP_POSITION_ROLES["affect_map_preserve"], "map_transition"
+        )
+
+    def test_setup_creates_fixture_at_role_position(self):
+        backend = make_backend(
+            self.root,
+            scenario="affect_death",
+            knowledge_spec=self.spec_path,
+            knowledge_artifact=self.artifact_path,
+        )
+        backend.setup("consumable_affect_death")
+        created = self.backend_created(backend)
+        self.assertEqual(created["map_index"], 41)
+        self.assertEqual(created["x"], 956000)
+
+    def test_non_combat_scenario_falls_back_to_spawn(self):
+        backend = make_backend(
+            self.root,
+            scenario="hp_delayed_use",
+            knowledge_spec=self.spec_path,
+            knowledge_artifact=self.artifact_path,
+        )
+        backend.setup("consumable_delayed")
+        created = self.backend_created(backend)
+        self.assertEqual((created["x"], created["y"]), (957300, 255200))
+
+    def test_missing_role_position_is_typed_environment_defect(self):
+        backend = make_backend(
+            self.root,
+            scenario="affect_death",
+            portals={"spawn": {"map_index": 41, "x": 1, "y": 2}},
+        )
+        with self.assertRaises(ConsumableScenarioError) as caught:
+            backend.setup("consumable_affect_death")
+        self.assertEqual(caught.exception.code, "setup_position_missing")
+
+    def test_out_of_bounds_coordinates_are_rejected(self):
+        backend = make_backend(
+            self.root,
+            scenario="affect_death",
+            portals={
+                "lethal_combat": {"map_index": 41, "x": -5, "y": 2},
+                "spawn": {"map_index": 41, "x": 1, "y": 2},
+            },
+        )
+        with self.assertRaises(ConsumableScenarioError) as caught:
+            backend.setup("consumable_affect_death")
+        self.assertEqual(caught.exception.code, "private_file_invalid")
+
+    @staticmethod
+    def backend_created(backend):
+        assert backend.db.created, "fixture was not created"
+        return backend.db.created[0][1]
+
+
 class SealingTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -347,26 +422,51 @@ class CommandSequenceTests(unittest.TestCase):
         self.assertIn("chown 2001:2050", " ".join(command))
         self.assertNotIn(UNIT_PASSWORD, " ".join(command))
 
-    def test_kill_player_substitutes_character_and_redacts_output(self):
-        runner = RecordingRunner()
-        self.backend._runner = runner
-        state = {"dead": True}
+    def test_kill_player_uses_player_plane_only(self):
+        """Death is proven through AutoHunt combat, never an admin command."""
+        session = FakeSession()
 
-        def snapshot():
-            return {"player": {"dead": state["dead"]}}
+        def scripted(tool, arguments, timeout=120.0):
+            if tool == "metin_autohunt_status":
+                return {"state": "failed", "stop_reason": "player_dead"}
+            if tool == "metin_state":
+                return {
+                    "ok": True,
+                    "map_generation": 1,
+                    "player": {"x": 100, "y": 200, "dead": True},
+                }
+            return {"ok": True}
 
-        with mock.patch.object(type(self.backend), "snapshot", side_effect=snapshot):
-            result = self.backend.kill_player()
+        self.backend.session = session
+        self.backend.request = mock.Mock(side_effect=scripted)
+        result = self.backend.kill_player()
         self.assertEqual(result, {"dead": True})
-        joined = " ".join(runner.commands[-1])
-        self.assertIn(IDENTITY["character"], joined)
-        self.assertNotIn(IDENTITY["login"], joined)
+        tools = [call[0][0] for call in self.backend.request.call_args_list]
+        self.assertIn("metin_autohunt_start", tools)
+        # No container exec command was issued for a kill.
+        self.assertEqual(self.backend._runner, subprocess.run)
 
-    def test_kill_without_configuration_is_typed(self):
-        self.backend.kill_command = None
-        with self.assertRaises(ConsumableScenarioError) as caught:
-            self.backend.kill_player()
-        self.assertEqual(caught.exception.code, "kill_unavailable")
+    def test_death_not_reached_is_typed(self):
+        session = FakeSession()
+        self.backend.session = session
+
+        def never_dead(tool, arguments, timeout=120.0):
+            if tool == "metin_state":
+                return {
+                    "ok": True,
+                    "map_generation": 1,
+                    "player": {"x": 100, "y": 200, "dead": False},
+                }
+            return {"ok": True}
+
+        self.backend.request = mock.Mock(side_effect=never_dead)
+        # The production loop is deadline-bounded; the test compresses the
+        # monotonic clock so the bound is reached immediately.
+        virtual = iter(range(0, 10_000, 200))
+        with mock.patch.object(lcr.time, "monotonic", side_effect=lambda: next(virtual)):
+            with self.assertRaises(ConsumableScenarioError) as caught:
+                self.backend.kill_player()
+        self.assertEqual(caught.exception.code, "death_not_reached")
 
     def test_server_trace_size_reads_stat_inside_game_container(self):
         runner = RecordingRunner(outputs={"%s": "4096\n"})
