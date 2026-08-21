@@ -63,8 +63,8 @@ HP_RECOVERY_POINT_ID = 35
 SP_RECOVERY_POINT_ID = 36
 
 INVENTORY_WINDOW = "inventory"
-DEFAULT_HP_PREFERENCE = ("potion_hp_delayed", "potion_hp_nodelay")
-DEFAULT_SP_PREFERENCE = ("potion_sp_delayed", "potion_sp_nodelay")
+DEFAULT_HP_PREFERENCE = ("hp_recovery_delayed", "hp_instant")
+DEFAULT_SP_PREFERENCE = ("sp_recovery_delayed", "sp_instant")
 
 USAGE_CLASS_MAX_LENGTH = 64
 MAX_PREFERENCE_CLASSES = 8

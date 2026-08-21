@@ -14,8 +14,11 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+from knowledge import KnowledgeStore
 from observatory import MAX_EVIDENCE_DELTAS, MAX_EVIDENCE_TRANSITIONS, Observatory
 from recovery import (
+    DEFAULT_HP_PREFERENCE,
+    DEFAULT_SP_PREFERENCE,
     HP_RECOVERY_POINT_ID,
     SP_RECOVERY_POINT_ID,
     RecoveryConfig,
@@ -164,10 +167,10 @@ def run_executor(snapshots, config=None, consumables=None, revive=None, knowledg
     if knowledge == "default":
         knowledge = FakeKnowledge(
             classes={
-                "potion_hp_delayed": (27001,),
-                "potion_hp_nodelay": (27004,),
-                "potion_sp_delayed": (27004,),
-                "potion_sp_nodelay": (27001,),
+                "hp_recovery_delayed": (27001,),
+                "hp_instant": (27004,),
+                "sp_recovery_delayed": (27004,),
+                "sp_instant": (27001,),
             }
         )
     observation = FakeObservation(snapshots)
@@ -184,7 +187,7 @@ def run_executor(snapshots, config=None, consumables=None, revive=None, knowledg
 class ConfigValidationTests(unittest.TestCase):
     def test_defaults_are_valid_and_immutable(self):
         config = hp_config()
-        self.assertEqual(config.hp_preference, ("potion_hp_delayed", "potion_hp_nodelay"))
+        self.assertEqual(config.hp_preference, ("hp_recovery_delayed", "hp_instant"))
         with self.assertRaises(Exception):
             config.hp_trigger_percent = 10
 
@@ -210,14 +213,14 @@ class ConfigValidationTests(unittest.TestCase):
             {
                 "hp_trigger_percent": 40,
                 "sp_trigger_percent": 30,
-                "hp_preference": ["potion_hp_nodelay"],
+                "hp_preference": ["hp_instant"],
                 "hp_reserve_count": 2,
                 "allow_revive": True,
             }
         )
         self.assertEqual(config.hp_trigger_percent, 40)
         self.assertEqual(config.sp_trigger_percent, 30)
-        self.assertEqual(config.hp_preference, ("potion_hp_nodelay",))
+        self.assertEqual(config.hp_preference, ("hp_instant",))
         self.assertEqual(config.hp_reserve_count, 2)
         self.assertTrue(config.allow_revive)
         restored = RecoveryConfig.from_mapping(config.as_dict())
@@ -225,7 +228,7 @@ class ConfigValidationTests(unittest.TestCase):
 
     def test_preference_validation(self):
         with self.assertRaises(RecoveryError):
-            hp_config(hp_preference="potion_hp_delayed")
+            hp_config(hp_preference="hp_recovery_delayed")
         with self.assertRaises(RecoveryError):
             hp_config(hp_preference=["a", "a"])
         with self.assertRaises(RecoveryError):
@@ -296,7 +299,7 @@ class TriggerBoundaryTests(unittest.TestCase):
 class PolicySelectionTests(unittest.TestCase):
     def setUp(self):
         self.config = hp_config()
-        self.classes = {"potion_hp_delayed": (27001,), "potion_hp_nodelay": (27004,)}
+        self.classes = {"hp_recovery_delayed": (27001,), "hp_instant": (27004,)}
 
     def test_prefers_first_class_then_lowest_cell(self):
         snap = snapshot(inventory=[item_record(9), item_record(3)])
@@ -332,7 +335,7 @@ class PolicySelectionTests(unittest.TestCase):
         self.assertEqual(first.cell, 2)
 
     def test_protected_count_sums_all_candidate_stacks_once_per_vnum(self):
-        shared = {"potion_hp_delayed": (27001,), "potion_hp_nodelay": (27001,)}
+        shared = {"hp_recovery_delayed": (27001,), "hp_instant": (27001,)}
         snap = snapshot(inventory=[item_record(1, vnum=27001, count=3), item_record(2, vnum=27001, count=4),
                                   item_record(3, vnum=27004, count=10)])
         total = RecoveryPolicy.protected_count(self.config, "hp", snap, shared)
@@ -380,7 +383,7 @@ class ExecutorSuccessTests(unittest.TestCase):
         self.assertEqual(result["terminal_reason"], "resources_restored")
 
     def test_sp_path_targets_sp_class(self):
-        knowledge = FakeKnowledge(classes={"potion_sp_delayed": (27004,)})
+        knowledge = FakeKnowledge(classes={"sp_recovery_delayed": (27004,)})
         consumables = FakeConsumables()
         low = snapshot(player={"sp": 5, "max_sp": 50}, inventory=[item_record(6, vnum=27004)])
         high = snapshot(player={"sp": 45, "max_sp": 50}, inventory=[item_record(6, vnum=27004, count=4)], revision=2)
@@ -392,7 +395,7 @@ class ExecutorSuccessTests(unittest.TestCase):
         )
         self.assertEqual(result["terminal_reason"], "resources_restored")
         self.assertEqual(consumables.calls[0]["slot"], 6)
-        self.assertEqual(knowledge.queries[0]["usage_class"], "potion_sp_delayed")
+        self.assertEqual(knowledge.queries[0]["usage_class"], "sp_recovery_delayed")
 
     def test_multiple_uses_until_restored(self):
         consumables = FakeConsumables()
@@ -419,7 +422,7 @@ class ExecutorFailureTests(unittest.TestCase):
     def test_no_suitable_item_when_inventory_lacks_candidates(self):
         result = run_executor(
             [snapshot(player={"hp": 10, "max_hp": 100}, inventory=[item_record(1, vnum=12345)])],
-            knowledge=FakeKnowledge(classes={"potion_hp_delayed": (27001,)}),
+            knowledge=FakeKnowledge(classes={"hp_recovery_delayed": (27001,)}),
         )
         self.assertEqual(result["terminal_reason"], "no_suitable_item")
 
@@ -438,8 +441,8 @@ class ExecutorFailureTests(unittest.TestCase):
 
     def test_malformed_knowledge_records_are_counted_not_used(self):
         knowledge = FakeKnowledge(
-            classes={"potion_hp_delayed": (27001,)},
-            malformed=[{"usage_class": "potion_hp_delayed"}, {"vnum": "x", "usage_class": "potion_hp_delayed"}],
+            classes={"hp_recovery_delayed": (27001,)},
+            malformed=[{"usage_class": "hp_recovery_delayed"}, {"vnum": "x", "usage_class": "hp_recovery_delayed"}],
         )
         low = snapshot(player={"hp": 10, "max_hp": 100}, inventory=[item_record(2)])
         high = snapshot(player={"hp": 90, "max_hp": 100}, inventory=[item_record(2, count=4)], revision=2)
@@ -448,7 +451,7 @@ class ExecutorFailureTests(unittest.TestCase):
         self.assertEqual(result["detail"]["malformed_knowledge_records"], 4)
 
     def test_reserve_floor_blocks_final_protected_count(self):
-        knowledge = FakeKnowledge(classes={"potion_hp_delayed": (27001,)})
+        knowledge = FakeKnowledge(classes={"hp_recovery_delayed": (27001,)})
         result = run_executor(
             [snapshot(player={"hp": 10, "max_hp": 100}, inventory=[item_record(1, count=2)])],
             config=hp_config(hp_reserve_count=2),
@@ -458,7 +461,7 @@ class ExecutorFailureTests(unittest.TestCase):
         self.assertFalse(result["ok"])
 
     def test_reserve_floor_checked_against_total_not_single_stack(self):
-        knowledge = FakeKnowledge(classes={"potion_hp_delayed": (27001,)})
+        knowledge = FakeKnowledge(classes={"hp_recovery_delayed": (27001,)})
 
         class ReserveProbe(FakeConsumables):
             pass
@@ -473,7 +476,7 @@ class ExecutorFailureTests(unittest.TestCase):
         self.assertEqual(result["terminal_reason"], "reserve_floor")
 
     def test_reserve_floor_permits_use_above_floor(self):
-        knowledge = FakeKnowledge(classes={"potion_hp_delayed": (27001,)})
+        knowledge = FakeKnowledge(classes={"hp_recovery_delayed": (27001,)})
         consumables = FakeConsumables()
         low = snapshot(player={"hp": 10, "max_hp": 100}, inventory=[item_record(1, count=3)])
         high = snapshot(player={"hp": 90, "max_hp": 100}, inventory=[item_record(1, count=2)], revision=2)
@@ -617,7 +620,7 @@ class ExecutorBoundTests(unittest.TestCase):
         executor = RecoveryExecutor(
             observation,
             FakeConsumables(),
-            knowledge=FakeKnowledge(classes={"potion_hp_delayed": (27001,)}),
+            knowledge=FakeKnowledge(classes={"hp_recovery_delayed": (27001,)}),
             clock=clock,
         )
         result = executor.run(hp_config(max_elapsed_seconds=30), "job-1")
@@ -637,7 +640,7 @@ class ExecutorBoundTests(unittest.TestCase):
         executor = RecoveryExecutor(
             observation,
             FakeConsumables(),
-            knowledge=FakeKnowledge(classes={"potion_hp_delayed": (27001,)}),
+            knowledge=FakeKnowledge(classes={"hp_recovery_delayed": (27001,)}),
             clock=clock,
         )
         result = executor.run(hp_config(max_elapsed_seconds=600, no_progress_limit=16), "job-1", deadline=clock() + 25)
@@ -736,20 +739,110 @@ class BoundaryCompatibilityTests(unittest.TestCase):
     def test_results_never_leak_verifier_fields(self):
         result = run_executor(
             [snapshot(player={"hp": 10, "max_hp": 100}, inventory=[item_record(1)])],
-            knowledge=FakeKnowledge(classes={"potion_hp_delayed": (27001,)}),
+            knowledge=FakeKnowledge(classes={"hp_recovery_delayed": (27001,)}),
         )
         text = repr(result)
         for forbidden in ("verifier", "password", "secret", "database_id", "pid"):
             self.assertNotIn(forbidden, text.lower())
 
+    def test_default_preferences_match_generated_vocabulary(self):
+        self.assertEqual(DEFAULT_HP_PREFERENCE, ("hp_recovery_delayed", "hp_instant"))
+        self.assertEqual(DEFAULT_SP_PREFERENCE, ("sp_recovery_delayed", "sp_instant"))
+
+    def test_real_knowledge_store_drives_candidate_selection(self):
+        """Cross-module: a verified in-memory KnowledgeStore artifact supplies
+        the semantic usage classes and the executor consumes them end to end."""
+        store = knowledge_store_fixture()
+        consumables = FakeConsumables()
+        low = snapshot(player={"hp": 10, "max_hp": 100}, inventory=[item_record(3)])
+        high = snapshot(player={"hp": 90, "max_hp": 100}, inventory=[item_record(3, count=4)], revision=2)
+        result = run_executor([low, high], consumables=consumables, knowledge=store)
+        self.assertEqual(result["terminal_reason"], "resources_restored")
+        self.assertEqual(consumables.calls[0]["slot"], 3)
+        # The delayed class is preferred; its vnum came from the store.
+        self.assertEqual(result["evidence"][0]["usage_class"], "hp_recovery_delayed")
+        self.assertEqual(result["evidence"][0]["vnum"], 27001)
+
+    def test_real_knowledge_store_falls_back_to_instant_class(self):
+        store = knowledge_store_fixture(with_delayed=False)
+        consumables = FakeConsumables()
+        low = snapshot(player={"sp": 5, "max_sp": 50}, inventory=[item_record(7, vnum=27004)])
+        high = snapshot(player={"sp": 45, "max_sp": 50}, inventory=[item_record(7, vnum=27004, count=4)], revision=2)
+        result = run_executor(
+            [low, high],
+            config=RecoveryConfig(sp_trigger_percent=20),
+            consumables=consumables,
+            knowledge=store,
+        )
+        self.assertEqual(result["terminal_reason"], "resources_restored")
+        self.assertEqual(result["evidence"][0]["usage_class"], "sp_instant")
+
+    def test_real_knowledge_store_without_class_yields_no_suitable_item(self):
+        store = knowledge_store_fixture(with_delayed=False, with_instant=False)
+        result = run_executor(
+            [snapshot(player={"hp": 10, "max_hp": 100})],
+            knowledge=store,
+        )
+        self.assertEqual(result["terminal_reason"], "no_suitable_item")
+        self.assertEqual(result["detail"]["knowledge_error"], None)
+
     def test_snapshots_are_not_mutated_by_policy(self):
         snap = snapshot(player={"hp": 10, "max_hp": 100}, inventory=[item_record(1)])
         original = copy.deepcopy(snap)
-        classes = {"potion_hp_delayed": (27001,)}
+        classes = {"hp_recovery_delayed": (27001,)}
         RecoveryPolicy.select_candidate(hp_config(), "hp", snap, classes)
         RecoveryPolicy.protected_count(hp_config(), "hp", snap, classes)
         evaluate_triggers(hp_config(), snap["player"])
         self.assertEqual(snap, original)
+
+
+def knowledge_store_fixture(*, with_delayed=True, with_instant=True):
+    """Build a fully verified in-memory KnowledgeStore (schema_version 1).
+
+    The digest is recomputed exactly as the runtime verifier does, so this
+    fixture exercises the same load path as a generated private artifact
+    without touching any private file.  Item records carry only normalized
+    facts plus the generated semantic usage class -- no vnum sets are encoded
+    anywhere in recovery code itself.
+    """
+    from knowledge import compute_digest
+
+    items: dict[str, dict[str, Any]] = {}
+    if with_delayed:
+        items["27001"] = {
+            "vnum": 27001,
+            "usage_class": "hp_recovery_delayed",
+        }
+    if with_instant:
+        items["27004"] = {
+            "vnum": 27004,
+            "usage_class": "sp_instant",
+        }
+    manifest = [("share/conf/item_proto.txt", 1234, "a" * 64)]
+    features = {"LC_IsYMIR": False}
+    document = {
+        "schema_version": 1,
+        "artifact": {
+            "kind": "metin2_static_knowledge",
+            "generator_version": "test",
+            "created_at": "2026-01-01T00:00:00Z",
+            "digest": compute_digest(manifest, features),
+        },
+        "provenance": {
+            "input_manifest": [
+                {"path": path, "size": size, "sha256": digest}
+                for path, size, digest in manifest
+            ],
+            "features": features,
+            "fingerprints": {"build_fingerprint": "f" * 64},
+        },
+        "items": items,
+        "points": [{"symbol": "POINT_HP_RECOVERY", "value": 35}],
+        "affect_types": [],
+        "affect_bits": [],
+        "extensions": {},
+    }
+    return KnowledgeStore(document, source="synthetic")
 
 
 if __name__ == "__main__":
