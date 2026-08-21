@@ -67,7 +67,6 @@ from live_combo_runner import (  # noqa: E402
     LiveSession,
     RequestFailed,
     RuntimeResources,
-    SERVER_TRACE_BASE,
     SecretRedactor,
     validate_tool_surface,
 )
@@ -313,6 +312,9 @@ class LiveConsumableBackend:
         self.session: LiveSession | None = None
         self.trace: TraceSession | None = None
         self.fixture_file: pathlib.Path | None = None
+        #: Private resolved lane path (printenv M2_AGENT_TRACE_FILE);
+        #: never enters evidence.
+        self.server_trace_path = ""
         self.client_trace_name = ""
         self.resolved: dict[str, int] = {}
         self.knowledge_digest = ""
@@ -630,6 +632,84 @@ class LiveConsumableBackend:
             )
         return result.stdout
 
+    def _require_configured_trace_writer_env(self) -> None:
+        """The container must name an exact allowlisted trace lane and
+        bounded limits before any scenario allocates its lanes."""
+        self.server_trace_path = self._resolve_server_trace_path()
+        result = self._runner(
+            [
+                self.resources.runtime,
+                "exec",
+                self.resources.game_container,
+                "sh",
+                "-ec",
+                '[ -n "${M2_AGENT_TRACE_MAX_EVENTS}" ] && '
+                '[ -n "${M2_AGENT_TRACE_MAX_BYTES}" ]',
+                "trace-writer-config",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        if result.returncode != 0:
+            raise ConsumableScenarioError(
+                "server_writer_not_enabled",
+                "restarted game container lacks M2_AGENT_TRACE limits; "
+                "set MAX_EVENTS/MAX_BYTES before running live scenarios",
+                failure_kind="environment_defect",
+            )
+
+    def _resolve_server_trace_path(self) -> str:
+        """Resolve the CURRENT global server lane from the live container.
+
+        The runner must never assume the combo fixture lane: the restarted
+        container carries its own M2_AGENT_TRACE_FILE (bounded
+        ``printenv``).  Only an absolute path exactly under
+        ``/opt/m2agent/`` with a safe basename (no traversal) is
+        accepted; a DIR-only configuration is not supported.  The resolved
+        path stays private to this backend and never enters evidence.
+        """
+        result = self._runner(
+            [
+                self.resources.runtime,
+                "exec",
+                self.resources.game_container,
+                "printenv",
+                "M2_AGENT_TRACE_FILE",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        raw = result.stdout.strip() if result.returncode == 0 else ""
+        if (
+            result.returncode != 0
+            or not raw.startswith("/opt/m2agent/")
+            or len(raw.splitlines()) != 1
+        ):
+            raise ConsumableScenarioError(
+                "server_writer_not_enabled",
+                "M2_AGENT_TRACE_FILE is not configured to an exact "
+                "/opt/m2agent lane; set it before running live scenarios "
+                "(M2_AGENT_TRACE_DIR-only setups are unsupported)",
+                failure_kind="environment_defect",
+            )
+        name = pathlib.PurePosixPath(raw).name
+        if name in ("", ".", "..", ".well-known") or "/" in pathlib.PurePosixPath(raw).parts[-1]:
+            raise ConsumableScenarioError(
+                "server_writer_unverifiable",
+                "M2_AGENT_TRACE_FILE basename is unsafe",
+                failure_kind="trace_defect",
+            )
+        if raw != f"/opt/m2agent/{name}" or ".." in pathlib.PurePosixPath(raw).parts:
+            raise ConsumableScenarioError(
+                "server_writer_unverifiable",
+                "M2_AGENT_TRACE_FILE escapes /opt/m2agent or contains "
+                "traversal segments",
+                failure_kind="trace_defect",
+            )
+        return raw
+
     def _require_configured_trace_writer(self) -> None:
         """Pre-player proof that the restarted container CAN write traces.
 
@@ -641,9 +721,10 @@ class LiveConsumableBackend:
         current-event proof stays where it belongs: the post-session
         export fails closed on zero advance / zero events.  What can be
         proven before play is configuration: the boot plan lists game-kind
-        cores, and the container env carries M2_AGENT_TRACE_FILE (or DIR)
-        plus bounded limits, so the first event will initialize a writer.
+        cores, and the container env names an allowlisted trace file with
+        bounded limits, so the first event will initialize a writer.
         """
+        self._require_configured_trace_writer_env()
         plan_text = self._boot_plan_text()
         if _game_core_count(plan_text) == 0:
             raise ConsumableScenarioError(
@@ -658,7 +739,6 @@ class LiveConsumableBackend:
                 self.resources.game_container,
                 "sh",
                 "-ec",
-                '[ -n "${M2_AGENT_TRACE_FILE}${M2_AGENT_TRACE_DIR}" ] && '
                 '[ -n "${M2_AGENT_TRACE_MAX_EVENTS}" ] && '
                 '[ -n "${M2_AGENT_TRACE_MAX_BYTES}" ]',
                 "trace-writer-config",
@@ -670,9 +750,8 @@ class LiveConsumableBackend:
         if result.returncode != 0:
             raise ConsumableScenarioError(
                 "server_writer_not_enabled",
-                "restarted game container lacks M2_AGENT_TRACE "
-                "configuration; enable the trace env before running live "
-                "scenarios",
+                "restarted game container lacks M2_AGENT_TRACE limits; "
+                "set MAX_EVENTS/MAX_BYTES before running live scenarios",
                 failure_kind="environment_defect",
             )
 
@@ -687,6 +766,10 @@ class LiveConsumableBackend:
         )
         trace = factory(runs_dir=self.evidence_root)
         lane_dir = trace.lane_dir
+        # Resolve the live container's configured global lane while it is
+        # still running: the reset helper and every later size/copy use
+        # this exact path, never a hardcoded fixture lane.
+        self.server_trace_path = self._resolve_server_trace_path()
 
         def stop_server_writer() -> None:
             """Bounded writer stop: ``runtime stop`` the game container.
@@ -739,9 +822,8 @@ class LiveConsumableBackend:
                     f"{self.resources.volume}:/spool",
                     "--entrypoint",
                     "rm",
-                    self.resources.image,
                     "-f",
-                    f"/spool/{pathlib.Path(SERVER_TRACE_BASE).name}",
+                    f"/spool/{pathlib.PurePosixPath(self.server_trace_path).name}",
                 ],
                 capture_output=True,
                 text=True,
@@ -1352,7 +1434,7 @@ class LiveConsumableBackend:
                 "stat",
                 "-c",
                 "%s",
-                SERVER_TRACE_BASE,
+                self.server_trace_path,
             ],
             capture_output=True,
             text=True,
@@ -1437,7 +1519,7 @@ class LiveConsumableBackend:
                 [
                     self.resources.runtime,
                     "cp",
-                    f"{self.resources.game_container}:{SERVER_TRACE_BASE}",
+                    f"{self.resources.game_container}:{self.server_trace_path}",
                     full,
                 ],
                 capture_output=True,

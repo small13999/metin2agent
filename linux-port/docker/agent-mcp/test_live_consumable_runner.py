@@ -716,11 +716,12 @@ class CommandSequenceTests(unittest.TestCase):
     def test_server_trace_size_reads_stat_inside_game_container(self):
         runner = RecordingRunner(outputs={"%s": "4096\n"})
         self.backend._runner = runner
+        self.backend.server_trace_path = "/opt/m2agent/server-consumables.jsonl"
         size = self.backend._server_trace_size()
         self.assertEqual(size, 4096)
         command = runner.commands[0]
         self.assertEqual(command[:4], ["docker", "exec", "metin2-game", "stat"])
-        self.assertIn(lcr.SERVER_TRACE_BASE, command)
+        self.assertIn(self.backend.server_trace_path, command)
 
 
 class TraceFreshnessTests(unittest.TestCase):
@@ -754,7 +755,7 @@ class TraceFreshnessTests(unittest.TestCase):
         return RecordingRunner(
             outputs={
                 lcr._GAME_CONTAINER_PLAN: self.REAL_BOOT_PLAN,
-                "M2_AGENT_TRACE": "configured",
+                "M2_AGENT_TRACE_FILE": "/opt/m2agent/server-consumables.jsonl",
             }
         )
 
@@ -828,12 +829,12 @@ class TraceFreshnessTests(unittest.TestCase):
         self.assertEqual(exec_rm, [])
         helper = [c for c in runner.commands if phase(c) == "helper-rm"][0]
         self.assertIn(f"{self.backend.resources.volume}:/spool", helper)
-        self.assertIn(f"/spool/{Path(lcr.SERVER_TRACE_BASE).name}", helper)
+        self.assertIn(f"/spool/{Path(self.backend.server_trace_path).name}", helper)
         healthchecks = [c for c in runner.commands if lcr._GAME_HEALTHCHECK in c]
         self.assertGreaterEqual(len(healthchecks), 1)
         truncates = [
             c for c in runner.commands
-            if ": >" in " ".join(c) and lcr.SERVER_TRACE_BASE in c
+            if ": >" in " ".join(c)
         ]
         self.assertEqual(truncates, [])
         self.assertTrue(self.backend.server_writer_running)
@@ -864,12 +865,12 @@ class TraceFreshnessTests(unittest.TestCase):
         backend = self.backend
         with mock.patch.object(
             backend,
-            "_boot_plan_text",
-            return_value="auth|/opt/metin2/var/auth|auth|11000|auth\n",
+            "_require_configured_trace_writer_env",
+            lambda: None,
         ), mock.patch.object(
             backend,
-            "_runner",
-            side_effect=AssertionError("must fail before any exec"),
+            "_boot_plan_text",
+            return_value="auth|/opt/metin2/var/auth|auth|11000|auth\n",
         ):
             with self.assertRaises(ConsumableScenarioError) as caught:
                 backend._require_configured_trace_writer()
@@ -882,6 +883,10 @@ class TraceFreshnessTests(unittest.TestCase):
         def failing(command, **_kwargs):
             if command[:2] == ["docker", "stop"]:
                 return SimpleNamespace(returncode=1, stdout="", stderr="busy")
+            if command[:2] == ["docker", "exec"] and "printenv" in command:
+                return SimpleNamespace(
+                    returncode=0, stdout="/opt/m2agent/server-consumables.jsonl\n", stderr=""
+                )
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         self.backend._runner = failing
@@ -899,6 +904,10 @@ class TraceFreshnessTests(unittest.TestCase):
         def runner(command, **_kwargs):
             if command[:2] in (["docker", "stop"], ["docker", "start"]):
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
+            if command[:2] == ["docker", "exec"] and "printenv" in command:
+                return SimpleNamespace(
+                    returncode=0, stdout="/opt/m2agent/server-consumables.jsonl\n", stderr=""
+                )
             if lcr._GAME_HEALTHCHECK in command:
                 return SimpleNamespace(returncode=1, stdout="not listening", stderr="")
             return SimpleNamespace(returncode=0, stdout="", stderr="")
