@@ -909,7 +909,12 @@ def _case_delayed_recovery_boundary(ctx: _CaseContext) -> dict[str, Any]:
     first = ctx.use(handle=_handle(ctx.before, "inventory", 2))
     mid = ctx.snap()
     second = ctx.use(handle=_handle(mid, "inventory", 2))
-    third = ctx.use(handle=_handle(mid, "inventory", 2))
+    # The second consumption advances the slot generation/count, so the
+    # rejection attempt must resolve from a fresh snapshot -- never the
+    # stale pre-consumption handle, which the real Observatory rejects as
+    # stale_handle instead of resource_full.
+    after_second = ctx.snap()
+    third = ctx.use(handle=_handle(after_second, "inventory", 2))
     after = ctx.snap()
     ctx.assertions.extend(
         [

@@ -77,15 +77,17 @@ def item(window, cell, vnum, count=1):
             "first_seen_revision": 1,
             "view_revision": 1,
             "session_generation": 1,
-            "signature": f"sig-{window}-{cell}-1-{vnum}",
+            # Signature binds the stack count: any consumption changes it,
+            # so a handle captured before a use can never pass for the
+            # post-consumption slot (mirrors real Observatory lineages).
+            "signature": f"sig-{window}-{cell}-1-{vnum}-{count}",
         },
         "vnum": vnum,
         "count": count,
         "sockets": [0, 0, 0],
         "attributes": [],
         "flags": {"item": 0, "anti": 0, "highlight": False},
-        "equipped": window == "equipment",
-        "provenance": "client_packets",
+        "equipped": window != "inventory",
     }
 
 
@@ -313,6 +315,12 @@ class FakeBackend:
         source["count"] -= 1
         if source["count"] <= 0:
             self.inventory.pop(cell)
+        else:
+            # Consumption advances the slot's visible lineage: the count is
+            # bound into the signature, so pre-use handles become stale.
+            source["handle"]["signature"] = (
+                f"sig-inventory-{cell}-1-{source['vnum']}-{source['count']}"
+            )
         if self.defect == "silent_success":
             # Implementation defect fixture: stack consumed, no client-visible
             # point transition, yet the action claims completion.
@@ -775,7 +783,10 @@ class CaseSemanticsTests(RunnerHarness):
         for row in settles:
             self.assertIn("observed': True", row["detail"])
             self.assertNotIn("reported", row["detail"])
-        # The saturated third attempt is rejected before send.
+        # The saturated third attempt is rejected before send -- and it must
+        # be resource_full, not a stale_handle artifact: the handler resolves
+        # the third target from a fresh snapshot because the second
+        # consumption advanced the slot's generation and count.
         rejections = [
             row
             for row in assertions
@@ -783,10 +794,8 @@ class CaseSemanticsTests(RunnerHarness):
         ]
         self.assertEqual(len(rejections), 1)
         self.assertTrue(rejections[0]["passed"])
-        # Stack delta equals exactly the two completed uses.
-        self.assertEqual(
-            self.backends["delayed_recovery_boundary"].verifier_state["hp_delayed_stacks"], 3
-        )
+        backend = self.backends["delayed_recovery_boundary"]
+        self.assertEqual(backend.verifier_state["hp_delayed_stacks"], 3)
 
     def test_reserve_floor_stops_before_protected_stacks(self):
         bundle = self.run_ok("reserve_floor")
