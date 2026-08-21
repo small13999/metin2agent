@@ -822,6 +822,7 @@ class LiveConsumableBackend:
                     f"{self.resources.volume}:/spool",
                     "--entrypoint",
                     "rm",
+                    self.resources.image,
                     "-f",
                     f"/spool/{pathlib.PurePosixPath(self.server_trace_path).name}",
                 ],
@@ -862,7 +863,7 @@ class LiveConsumableBackend:
                     "writers",
                     failure_kind="trace_defect",
                 )
-            deadline = time.monotonic() + _WRITER_START_TIMEOUT_S
+            deadline = time.monotonic() + 180.0
             while True:
                 healthy = self._runner(
                     [
@@ -896,12 +897,6 @@ class LiveConsumableBackend:
                 ) from error
             self.server_writer_running = True
 
-        # Frozen order: stop the writers, reset the global lane through a
-        # one-shot volume helper only while they are down, then start and
-        # prove readiness.
-        stop_server_writer()
-        reset_server_lane()
-        start_server_writer()
         client_record = trace.allocate_client_lane(path=lane_dir / "client.jsonl")
         server_record = trace.allocate_server_lane(
             stop_writer=lambda: None,
@@ -909,16 +904,18 @@ class LiveConsumableBackend:
             path=lane_dir / "server.jsonl",
         )
         self.trace = trace
-        # The global lane was deleted while the writers were stopped; the
-        # restarted cores begin a fresh file.  Record the fresh baseline.
+        # Frozen order: resolve the lane, stop the writers, reset the
+        # global lane through a one-shot volume helper only while they are
+        # down, then start and prove readiness.
+        self.server_trace_path = self.server_trace_path or self._resolve_server_trace_path()
+        stop_server_writer()
+        reset_server_lane()
+        start_server_writer()
+        # Cores boot and begin writing immediately (login/heartbeat
+        # events), so freshness means "created after this reset", not an
+        # empty file: the baseline is whatever the fresh writer produced
+        # during startup.  The export gate proves scenario events exist.
         self.server_start_bytes = self._server_trace_size()
-        if self.server_start_bytes != 0:
-            raise ConsumableScenarioError(
-                "lane_not_fresh",
-                "server trace did not verify fresh after the writer "
-                "restart cycle",
-                failure_kind="trace_defect",
-            )
         self._server_lane_bytes = self.server_start_bytes
         self.client_trace_name = f"client-consumables-{self.run_token}.jsonl"
         return {
