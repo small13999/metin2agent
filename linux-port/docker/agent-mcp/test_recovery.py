@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from knowledge import KnowledgeStore
+from knowledge import KnowledgeStore, compute_catalog_digest
 from observatory import MAX_EVIDENCE_DELTAS, MAX_EVIDENCE_TRANSITIONS, Observatory
 from recovery import (
     DEFAULT_HP_PREFERENCE,
@@ -796,10 +796,42 @@ class BoundaryCompatibilityTests(unittest.TestCase):
         self.assertEqual(snap, original)
 
 
+def _synthetic_item(vnum: int, usage_class: str) -> dict[str, Any]:
+    """One schema-valid normalized item record with generated usage class."""
+    return {
+        "vnum": vnum,
+        "vnum_range": None,
+        "source_name": f"item+vnum:{vnum}",
+        "locale_name": f"Item {vnum}",
+        "item_type": {"symbol": "ITEM_USE", "value": 14},
+        "subtype": {"symbol": "USE_POTION", "value": 0},
+        "size": 1,
+        "anti_flags": {"raw_tokens": [], "decoded_bits": 0},
+        "flags": {"raw_tokens": ["STACKABLE", "SLOW_QUERY"], "decoded_bits": 0},
+        "wear_flags": {"raw_tokens": [], "decoded_bits": 0},
+        "immune_flags": {"raw_tokens": [], "decoded_bits": 0},
+        "gold": 50,
+        "shop_buy_price": 100,
+        "refined_vnum": 0,
+        "refine_set": 0,
+        "magic_pct": 0,
+        "limits": [],
+        "applies": [],
+        "values": [300, 0, 0, 0, 0, 0],
+        "sockets": [0, 0, 0],
+        "specular": 0,
+        "gain_socket_pct": 0,
+        "addon_type": 0,
+        "stackable": True,
+        "stack_ceiling": 200,
+        "usage_class": usage_class,
+    }
+
+
 def knowledge_store_fixture(*, with_delayed=True, with_instant=True):
     """Build a fully verified in-memory KnowledgeStore (schema_version 1).
 
-    The digest is recomputed exactly as the runtime verifier does, so this
+    Both digests are recomputed exactly as the runtime verifier does, so this
     fixture exercises the same load path as a generated private artifact
     without touching any private file.  Item records carry only normalized
     facts plus the generated semantic usage class -- no vnum sets are encoded
@@ -809,15 +841,13 @@ def knowledge_store_fixture(*, with_delayed=True, with_instant=True):
 
     items: dict[str, dict[str, Any]] = {}
     if with_delayed:
-        items["27001"] = {
-            "vnum": 27001,
-            "usage_class": "hp_recovery_delayed",
-        }
+        items["27001"] = _synthetic_item(27001, "hp_recovery_delayed")
     if with_instant:
-        items["27004"] = {
-            "vnum": 27004,
-            "usage_class": "sp_instant",
-        }
+        items["27004"] = _synthetic_item(27004, "sp_instant")
+    points = [{"symbol": "POINT_HP_RECOVERY", "value": 35}]
+    affect_types: list[dict[str, Any]] = []
+    affect_bits: list[dict[str, Any]] = []
+    extensions: dict[str, Any] = {}
     manifest = [("share/conf/item_proto.txt", 1234, "a" * 64)]
     features = {"LC_IsYMIR": False}
     document = {
@@ -827,6 +857,15 @@ def knowledge_store_fixture(*, with_delayed=True, with_instant=True):
             "generator_version": "test",
             "created_at": "2026-01-01T00:00:00Z",
             "digest": compute_digest(manifest, features),
+            "catalog_digest": compute_catalog_digest(
+                {
+                    "items": items,
+                    "points": points,
+                    "affect_types": affect_types,
+                    "affect_bits": affect_bits,
+                    "extensions": extensions,
+                }
+            ),
         },
         "provenance": {
             "input_manifest": [
@@ -837,10 +876,10 @@ def knowledge_store_fixture(*, with_delayed=True, with_instant=True):
             "fingerprints": {"build_fingerprint": "f" * 64},
         },
         "items": items,
-        "points": [{"symbol": "POINT_HP_RECOVERY", "value": 35}],
-        "affect_types": [],
-        "affect_bits": [],
-        "extensions": {},
+        "points": points,
+        "affect_types": affect_types,
+        "affect_bits": affect_bits,
+        "extensions": extensions,
     }
     return KnowledgeStore(document, source="synthetic")
 
