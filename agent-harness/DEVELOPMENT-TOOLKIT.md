@@ -222,6 +222,90 @@ agent-harness/runs/<run-id>/
 
 ## Mechanical scenario policy
 
-Snapshot completeness, move, equip, unequip, split, compatible merge, incompatible merge rejection, full inventory, stale handle, identical-item ambiguity, and clean close/re-entry persistence are machine-asserted. Every failure preserves its bundle, is classified at the correct layer, remediated, and rerun. Human observation never substitutes for these checks.
-
 After they pass, one optional graphical checkpoint may observe only sword model absence/presence across equip, unequip, and re-equip plus duplicates, freeze, crash, or presentation drift. If unavailable, record `not_run`.
+
+## Static knowledge, affects, consumables, and recovery
+
+The Core Adventuring I tranche extends the frozen contracts above without
+changing them.
+
+**Private static knowledge.** A host-side generator converts owned exact
+r40250 extracts into a private mode-0600 JSON artifact (schema version 1)
+with normalized item facts keyed by vnum — raw parser tokens preserved beside
+parser-decoded bits — exact point definitions, separate affect-type and
+affect-bit namespaces, and schema-only extension sections. Provenance carries
+content-addressed digests over relative logical input paths, byte lengths,
+SHA-256 values, and the effective feature manifest; host paths are screened
+out at write time. The runtime loader accepts only an explicitly configured
+artifact path with an optional expected fingerprint. Unsupported schema
+versions, malformed or duplicate records, digest mismatches, and
+fingerprint mismatches are typed unavailable/integrity failures — never a
+guessed fallback. The player-facing API is bounded and read-only: exact item
+lookup by vnum, bounded search by consumable usage class, exact point and
+affect lookup, and metadata; no unbounded dump endpoint exists. Verifier
+fields, database identifiers, and private paths never enter the artifact or
+any query result.
+
+**Affect observation.** The native client parses the exact GC affect-add
+(header 126, 22 bytes) and affect-remove (header 127, 6 bytes) packets into
+a PlayerView collection keyed only by the protocol-expressible
+`(type, apply_on)` pair: an add inserts or replaces that key, a remove
+deletes it, duplicates collapse onto the wire key with no manufactured
+occurrence identity, map warps preserve affects, and only a session/world
+lifecycle reset clears them. The Observatory extends its single revision and
+cursor stream with an `affects` domain emitting `affect_added`,
+`affect_changed`, and `affect_removed` events, plus `affect_present` and
+`affect_removed` wait conditions under the same bounded-history and
+cursor-expiry rules as every other domain.
+
+**Semantic consumable evidence.** A consumable use selects an exact current
+slot or generation-safe handle, resolves its meaning exclusively through the
+loaded knowledge artifact — usage classes are derived from source item
+type/subtype facts, never vnum sets — sends one normal use-item packet, and
+succeeds only on the paired transition: stack count minus one (or the slot
+empties) plus a rise in HP/SP bounded by max, or in `hp_recovery`/
+`sp_recovery` for delayed potions. Delayed results additionally carry bounded
+follow-up settle evidence as accumulators reach actual HP/SP on later
+recovery ticks. Consumption without the paired transition is
+`consumed_without_point`, never success; ordinary potions never claim an
+affect transition; no wall-clock cooldown is invented — reuse is paced by
+queued-recovery/full-resource semantics and action evidence alone. Stale
+handles, full resources, death, rejection, session/map changes, and timeouts
+are typed failures.
+
+**Recovery bounds.** Recovery policy is a pure decision over one canonical
+snapshot plus bounded knowledge results: inclusive integer
+cross-multiplication trigger percentages (firing at equality), deterministic
+usage-class preference order, per-resource reserve floors checked before each
+use so the final protected count is never consumed, maximum uses, elapsed
+time, no-progress limits, and explicit revive permission. The executor
+re-observes after every action, runs under AutoHunt's control-lease owner,
+propagates cancellation and session teardown, consults no verifier state, and
+terminates every run with a reason from a fixed taxonomy (`not_triggered`,
+`resources_restored`, `resource_full`, `no_suitable_item`,
+`knowledge_unavailable`, `reserve_floor`, revive outcomes, cancellation,
+session/map changes, observation/action failures, bound exhaustion).
+
+**Lab scenario matrix.** The tranche's live Lab scenarios follow the sealed
+six-phase lifecycle; player-visible evidence completes a player action and
+verifier-side acceptance is recorded separately, neither leaking into the
+other:
+
+- private artifact generation and loading inside the Lab environment;
+- HP consumable use; SP consumable use;
+- full-resource rejection;
+- stale-handle rejection;
+- delayed/no-delay timing boundaries over recovery accumulators;
+- reserve-floor protection and exhausted inventory;
+- affect add/remove/expiry/death/map-warp/reconnect lifecycle;
+- AutoHunt invoking recovery under the shared lease;
+- restart persistence of loaded knowledge configuration.
+
+All rows are currently `not_run`.
+
+**Status.** Generator, runtime, native affect parsing, Observatory domain,
+consumable actions, and recovery policy/executor are implemented and
+unit-tested. Every Compose configuration, live Lab scenario, persistence
+check, AutoHunt hook-up, and public-MCP tool exposure for this tranche is
+`not_run`; no live claim exists yet, and none may be inferred from unit
+results.

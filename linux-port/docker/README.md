@@ -521,6 +521,48 @@ replans. Missing or invalid data, blocked endpoints, map changes, and exhausted
 budgets fail closed. The raw walkability grid never enters `PlayerView` or MCP
 results.
 
+Static gameplay knowledge follows the same private-artifact pattern. A
+host-side generator turns owned exact r40250 extracts into a mode-0600 JSON
+artifact whose provenance records content-addressed digests over relative
+logical inputs plus the effective feature manifest — never host paths:
+
+```sh
+python3 agent-harness/knowledge_generator.py \
+  --spec /private/knowledge/generation-spec.json \
+  --base-dir /private/knowledge \
+  --output .agent-private/client-knowledge.json
+```
+
+The runtime loader (`agent-mcp/knowledge.py`) accepts the artifact only from
+an explicitly configured path with an optional expected fingerprint.
+Unsupported schema versions, malformed or duplicate records, digest
+mismatches, and build/source-fingerprint mismatches are typed failures, never
+a guessed fallback. The player-facing API is deliberately narrow: exact item
+lookup by vnum, bounded search by consumable usage class, exact point and
+affect lookup, and metadata. There is no unbounded dump endpoint. **Status:**
+generation and loading are implemented and unit-tested, but no Compose
+environment variable mounts the artifact yet — running it inside the
+containerized MCP and any live consumption are `not_run`.
+
+The Observatory also carries an `affects` domain fed by the exact GC
+affect packets (add header 126, 22 bytes; remove header 127, 6 bytes).
+Records are keyed only by the wire pair `(type, apply_on)`, persist across
+map warps, and clear only on a session/world reset; duplicate server affects
+collapse onto that key. Typed `affect_added`/`affect_changed`/
+`affect_removed` events join the bounded cursor history, `affect_present`
+and `affect_removed` joins the whitelisted waits, and `hp_recovery`/
+`sp_recovery` accumulators (point IDs 35/36) appear in the player domain for
+delayed-potion evidence. Unit-tested only; no live affect observation has
+run.
+
+A bounded recovery policy and executor exist alongside AutoHunt's primitives:
+inclusive HP/SP percentage triggers, deterministic usage-class preference,
+per-resource reserve floors checked before every use, maximum uses, elapsed
+time, and no-progress bounds, optional revive, and a fixed terminal-reason
+taxonomy. The plan is for AutoHunt to invoke recovery before attacks and
+between combat/loot steps under the same control lease; that integration and
+every live recovery scenario remain `not_run`.
+
 AutoHunt polls the complete two-second post-kill publication window before
 classifying loot; an older visible item cannot end the scan early. Only items
 within the configured detour of the killed target are considered. A pickup
@@ -744,6 +786,11 @@ exchange, private-shop, marketplace, or chat tools; the client-derived
 structured state/action primitives above. These are missing APIs, not a
 screenshot or browser dependency. The product backlog and architecture-review
 questions are tracked in [../../AGENT-ROADMAP.md](../../AGENT-ROADMAP.md).
+
+The Core Adventuring I modules (knowledge runtime, affect domain, semantic
+consumables, recovery policy) are not yet registered as MCP tools or wired
+into AutoHunt; the public tool list above is unchanged, and those surfaces
+stay `not_run` until a later integration wave.
 
 ### Optional exact client-source reference
 

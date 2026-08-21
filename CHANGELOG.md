@@ -64,6 +64,41 @@ every version here.
 
 ### Added
 
+- **Static gameplay knowledge is now generated and loadable.** A host-side
+  generator converts owned exact r40250 extracts into a private mode-0600
+  JSON artifact — normalized item facts keyed by vnum with raw parser tokens
+  beside decoded bits, exact point definitions, and separate affect-type and
+  affect-bit namespaces — with content-addressed provenance digests over
+  relative logical inputs and the effective feature manifest. The runtime
+  loads it only from an explicitly configured path and optional expected
+  fingerprint, rejects unsupported versions, malformed or duplicate records,
+  and digest or fingerprint mismatches with typed errors, and serves a
+  bounded read-only API (exact item lookup, bounded consumable search by
+  usage class, exact point/affect lookup, metadata). Missing or mismatched
+  knowledge is unavailable, never a guessed fallback. Unit-tested; no
+  Compose, live, or public-tool integration has run.
+- **The headless client observes affects.** Exact GC affect-add (header 126,
+  22 bytes) and affect-remove (header 127, 6 bytes) packets update a
+  PlayerView collection keyed by `(type, apply_on)`; duplicates collapse onto
+  that wire key, affects persist across map warps, and only a session/world
+  reset clears them. The Observatory gains a canonical `affects` domain with
+  `affect_added`/`affect_changed`/`affect_removed` events, `affect_present`
+  and `affect_removed` waits, and `hp_recovery`/`sp_recovery` recovery-point
+  fields (point IDs 35/36). Unit-tested; no live affect evidence yet.
+- **Semantic consumable use requires paired transitions.** Using a potion
+  resolves its meaning from the loaded knowledge artifact (never embedded
+  vnums), sends one normal use-item packet, and succeeds only when the stack
+  decreases and HP/SP — or the matching recovery accumulator for delayed
+  potions, reported with bounded settle evidence — rises. Consumption without
+  the paired transition is `consumed_without_point`, never success, and no
+  wall-clock cooldown is invented. Unit-tested; no live evidence yet.
+- **Bounded recovery policy and executor land.** Inclusive integer
+  cross-multiplication HP/SP triggers, deterministic usage-class preference,
+  per-resource reserve floors checked before every use, maximum uses, elapsed
+  time, no-progress limits, and explicit revive permission; the executor
+  re-observes after every action, shares AutoHunt's control-lease owner, and
+  always terminates with a reason from a fixed taxonomy. Unit-tested; the
+  AutoHunt hook-up and any live run remain `not_run`.
 - **The optional structured-agent profile now controls a real encrypted client-protocol session.** Its MCP surface exposes client-visible state and bounded movement, combat, pickup, item-use, revive, stop, and AutoHunt intentions. Mutations enter through the ordinary game packet handlers; the in-core bridge is read-only. Packet manifests and bounded, redacted client/server traces support conformance work without exposing the database or server-only world state.
 - **Collision-safe movement now uses an ignored exact-client navigation artifact.**
   A public generator decodes the owned client map pack; bounded A* with

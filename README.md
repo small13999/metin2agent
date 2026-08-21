@@ -22,9 +22,11 @@ It is now four things that grew out of each other:
    protocol. Movement, source-modeled foot and mounted combat, item use, pickup,
    revival, a bounded inventory/equipment foundation — packet-derived item
    observation with typed deltas, bounded waits, and one generation-checked
-   move/equip/unequip/split/merge action — and bounded AutoHunt are implemented;
-   shops, quests, skills, chat and trading are not. The current evidence
-   boundary is recorded in
+   move/equip/unequip/split/merge action — affect observation with typed
+   add/change/remove events and waits, semantic consumable use resolved through
+   a private exact-source knowledge artifact, a bounded recovery policy, and
+   bounded AutoHunt are implemented; shops, quests, skills, chat and trading
+   are not. The current evidence boundary is recorded in
    **[AGENT-ROADMAP.md](AGENT-ROADMAP.md)** and
    **[`agent-harness/capabilities.json`](agent-harness/capabilities.json)**.
 
@@ -79,13 +81,29 @@ readiness before any player action; raw JSONL lanes stay ignored, and only
 redacted summaries are promoted into evidence. See
 [`linux-port/LIVE-FINDINGS-20260821.md`](linux-port/LIVE-FINDINGS-20260821.md).
 
+Core Adventuring I adds a private static-knowledge lane under the same rules.
+A host-side generator converts owned exact r40250 extracts into a mode-0600
+JSON artifact whose provenance digests cover relative logical inputs and the
+effective feature manifest — never host paths — and the runtime loads it only
+from an explicitly configured path with an optional expected fingerprint,
+failing closed on schema, digest, or fingerprint mismatch. The headless
+client now observes affect packets, the Observatory publishes them as a
+typed `affects` domain with waits, semantic consumable use succeeds only on
+paired inventory-plus-point transitions (`consumed_without_point` otherwise,
+with bounded settle evidence for delayed potions), and a bounded recovery
+policy/executor enforces percentage triggers, reserve floors, and no-progress
+limits. All of this is implemented and unit-tested; every Compose mount,
+public tool exposure, AutoHunt hook-up, and live scenario for it remains
+`not_run`, and the graphical lane has not observed any of it. The Lab
+scenario matrix and conservative status language are in the toolkit document.
+
 Doctrine for the agent work is normative in **[AGENTS.md](AGENTS.md)**, and the
 frozen Observatory, Development Lab, verifier, and graphical-lane contracts are
 in **[`agent-harness/DEVELOPMENT-TOOLKIT.md`](agent-harness/DEVELOPMENT-TOOLKIT.md)**.
 
 This is not yet a generally playable interface. The next architecture review
-must cover production loot policy, Metin stones, skills and potions, static
-game knowledge, inventory/equipment policy beyond the bounded item-action
+must cover production loot policy, Metin stones, skills, live consumable and
+recovery validation, inventory/equipment policy beyond the bounded item-action
 foundation, NPC and menu interaction, shops and refining, quests, chat,
 trading, an offline marketplace, navigation, multi-agent operation, and
 reference-client conformance.
