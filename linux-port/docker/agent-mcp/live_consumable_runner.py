@@ -139,6 +139,41 @@ REQUIRED_LIVE_TOOLS = frozenset(
 #: target for invalid observations).  Mirrored verbatim, never invented here.
 AUTOHUNT_TERMINAL_STATES = frozenset({"completed", "failed", "cancelled"})
 AUTOHUNT_SESSION_INVALID_STOP = "session_invalid"
+#: Outcomes that genuinely contradict restoration evidence (autohunt.py):
+#: every ``_RECOVERY_STOP_CODES`` value and the raw executor terminal
+#: reasons behind it, minus the benign bounded-cancellation code, plus the
+#: FAILED state and its generic internal_error reason.  A nested recovery
+#: that consumed items under the job lease stays client-visible restoration
+#: proof even when our own bound cancels or outlives the hunt; these
+#: outcomes never do.
+AUTOHUNT_FAILURE_OUTCOMES = frozenset(
+    {
+        # _RECOVERY_STOP_CODES mapped stop codes except "cancelled"
+        "player_dead",
+        "revive_failed",
+        "recovery_session_changed",
+        "map_changed",
+        "recovery_item_unavailable",
+        "recovery_no_progress",
+        "recovery_exhausted",
+        "recovery_timeout",
+        "session_invalid",
+        # raw executor terminal reasons feeding that mapping except "cancelled"
+        "session_changed",
+        "no_suitable_item",
+        "knowledge_unavailable",
+        "reserve_floor",
+        "no_progress",
+        "max_uses_reached",
+        "action_failed",
+        "time_budget_exhausted",
+        "observation_invalid",
+        "observation_failed",
+        # FAILED terminal state and its generic reason
+        "failed",
+        "internal_error",
+    }
+)
 
 #: Naturally attainable level-one vitals per declared fixture profile.
 PROFILE_VITALS = {
@@ -1362,26 +1397,35 @@ class LiveConsumableBackend:
         uses = uses if isinstance(uses, int) and not isinstance(uses, bool) else 0
         # Published schema (autohunt.py job.status()): ``state``/``reason``
         # are always present; the finished run() result merges
-        # ``final_state``/``stop_reason`` on top.  A successful nested
-        # recovery is client-visible evidence on its own -- our bounded wait
-        # may cancel the hunt afterwards, or lose the polling race -- so it
-        # proves restoration under every job outcome except the one stop
-        # code that invalidates the observing session itself.
-        session_invalid = AUTOHUNT_SESSION_INVALID_STOP in {
-            status.get("stop_reason"),
-            status.get("reason"),
-        }
-        ok = bool(recovery.get("successes")) and not session_invalid
-        reason = (
-            "resources_restored"
-            if ok
-            else str(
-                status.get("stop_reason")
-                or status.get("reason")
-                or status.get("state")
-                or "unknown"
-            )
+        # ``final_state``/``stop_reason`` on top; the bounded ``recovery``
+        # summary carries attempts/successes/failures/item_uses and
+        # last_terminal_reason.  Restoration is the client-visible evidence
+        # itself -- an item consumed under the job lease, or an executor-
+        # reported success -- and it survives every job outcome except the
+        # failure taxonomy mirrored in AUTOHUNT_FAILURE_OUTCOMES.  Recorded
+        # live shape: state/reason/final_state/stop_reason all "cancelled"
+        # with successes=0, failures=1, item_uses=1, last_terminal_reason
+        # "cancelled" -- the executor's own bounded cancellation after the
+        # consumable was already spent.
+        observed = [
+            status.get(key)
+            for key in ("stop_reason", "reason", "state", "final_state")
+        ]
+        last_terminal = recovery.get("last_terminal_reason")
+        if isinstance(last_terminal, str):
+            observed.append(last_terminal)
+        outcomes = {str(value) for value in observed if value is not None}
+        ok = (uses >= 1 or bool(recovery.get("successes"))) and not (
+            outcomes & AUTOHUNT_FAILURE_OUTCOMES
         )
+        if ok:
+            reason = "resources_restored"
+        elif AUTOHUNT_SESSION_INVALID_STOP in outcomes:
+            reason = AUTOHUNT_SESSION_INVALID_STOP
+        else:
+            reason = str(
+                next((value for value in observed if value is not None), "unknown")
+            )
         return {
             "ok": ok,
             "terminal_reason": reason,

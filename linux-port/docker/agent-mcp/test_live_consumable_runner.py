@@ -872,7 +872,10 @@ class AutoHuntAcceptanceTests(unittest.TestCase):
     """Nested-recovery acceptance consumes the exact published autohunt.py
     status schema: job.status() always carries ``state``/``reason`` plus the
     bounded ``recovery`` summary, and the finished run() result merges
-    ``final_state``/``stop_reason`` on top."""
+    ``final_state``/``stop_reason`` on top.  Fixtures copy the recorded live
+    payload shape: a bounded-cancelled hunt whose nested recovery already
+    spent its item (successes=0, failures=1, item_uses=1,
+    last_terminal_reason="cancelled")."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -909,36 +912,74 @@ class AutoHuntAcceptanceTests(unittest.TestCase):
         return scripted
 
     @staticmethod
-    def _recovery_summary():
-        return {
+    def _recovery_summary(**overrides):
+        """Bounded summary exactly as autohunt.py ``_recovery_summary()``
+        publishes it.  Defaults copy the recorded live payload: the nested
+        recovery spent its item but ended ``cancelled``, so autohunt.py
+        counted a failure."""
+        summary = {
             "attempts": 1,
-            "successes": 1,
-            "failures": 0,
+            "successes": 0,
+            "failures": 1,
             "item_uses": 1,
             "revive_attempts": 0,
-            "observations": 3,
-            "elapsed_seconds": 1.25,
+            "observations": 4,
+            "elapsed_seconds": 9.877,
             "history_truncated": False,
-            "last_terminal_reason": "resources_restored",
+            "last_terminal_reason": "cancelled",
             "history": [],
         }
+        summary.update(overrides)
+        return summary
 
-    def test_cancelled_job_with_successful_nested_recovery_is_resources_restored(self):
-        """Our own bounded wait cancelling the hunt must not erase the
-        client-visible nested-recovery proof."""
-        status = {
+    @staticmethod
+    def _finished_status(state, reason, recovery):
+        """job.status() after run(): live counters plus the merged
+        ``final_state``/``stop_reason`` result keys."""
+        return {
             "ok": True,
             "active": False,
             "job_id": "job-1",
-            "state": "cancelled",
-            "reason": "cancelled",
+            "state": state,
+            "reason": reason,
             "kills": 0,
             "attacks": 2,
-            "recovery": self._recovery_summary(),
-            "final_state": "cancelled",
-            "stop_reason": "cancelled",
+            "recovery": recovery,
+            "final_state": state,
+            "stop_reason": reason,
             "remaining_seconds": 0.0,
         }
+
+    def test_recorded_cancelled_hunt_with_nested_item_use_is_restored(self):
+        """Recorded live payload (consumables-autohunt_recovery bundle,
+        2026-08-22): the nested recovery spent its item under the job lease
+        but ended ``cancelled``, so autohunt.py counted a failure and the
+        job cancelled with it.  The client-visible item use still proves
+        restoration; only the failure taxonomy may contradict it."""
+        status = self._finished_status(
+            "cancelled", "cancelled", self._recovery_summary()
+        )
+        self.backend.request = mock.Mock(side_effect=self._script(status))
+        result = self.backend.autohunt_cycle(owner="lab-owner", timeout=5.0)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["terminal_reason"], "resources_restored")
+        self.assertEqual(result["uses"], 1)
+        self.assertEqual(result["last_recovery_terminal_reason"], "cancelled")
+
+    def test_cancelled_job_with_successful_nested_recovery_is_resources_restored(self):
+        """Our own bounded wait cancelling the hunt must not erase a clean
+        executor success either: state/reason/final_state/stop_reason
+        ``cancelled`` plus recovery.successes==1 and last_terminal_reason
+        ``resources_restored``."""
+        status = self._finished_status(
+            "cancelled",
+            "cancelled",
+            self._recovery_summary(
+                successes=1,
+                failures=0,
+                last_terminal_reason="resources_restored",
+            ),
+        )
         self.backend.request = mock.Mock(side_effect=self._script(status))
         result = self.backend.autohunt_cycle(owner="lab-owner", timeout=5.0)
         self.assertTrue(result["ok"])
@@ -950,29 +991,18 @@ class AutoHuntAcceptanceTests(unittest.TestCase):
 
     def test_error_state_remains_failure(self):
         """autohunt.py defines no separate error state; session invalidity
-        surfaces as the ``session_invalid`` stop code and stays a failure
-        even though the nested recovery reported one success."""
-        status = {
-            "ok": True,
-            "active": False,
-            "job_id": "job-1",
-            "state": "failed",
-            "reason": "session_invalid",
-            "kills": 0,
-            "attacks": 0,
-            "recovery": self._recovery_summary(),
-            "final_state": "failed",
-            "stop_reason": "session_invalid",
-            "remaining_seconds": 12.5,
-        }
+        surfaces as the ``session_invalid`` stop code (_RECOVERY_STOP_CODES
+        target of observation_invalid/observation_failed) and stays a
+        failure even though the nested recovery used an item."""
+        status = self._finished_status(
+            "failed", "session_invalid", self._recovery_summary()
+        )
         self.backend.request = mock.Mock(side_effect=self._script(status))
         result = self.backend.autohunt_cycle(owner="lab-owner", timeout=5.0)
         self.assertFalse(result["ok"])
         self.assertEqual(result["terminal_reason"], "session_invalid")
         self.assertEqual(result["uses"], 1)
-        self.assertEqual(
-            result["last_recovery_terminal_reason"], "resources_restored"
-        )
+        self.assertEqual(result["last_recovery_terminal_reason"], "cancelled")
 
 
 class TraceFreshnessTests(unittest.TestCase):
