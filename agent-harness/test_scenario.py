@@ -293,7 +293,7 @@ class AssertionVocabularyTests(unittest.TestCase):
                 "actor_disappeared_or_dead",
                 "player_point_threshold",
                 "map_generation_changed",
-                "no_relevant_state_changed",
+                "player_position_displaced",
             },
         )
         self.assertEqual(
