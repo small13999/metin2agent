@@ -666,10 +666,24 @@ def _inventory_stack_consumed(
     }
 
 
-def _affects_preserved(label: str, before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+def _affects_preserved(
+    label: str,
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    *,
+    ignore: frozenset[int] | set[int] = frozenset(),
+) -> dict[str, Any]:
+    """The declared affect rows survive the transition.
+
+    ``ignore`` names engine-granted transient types (e.g. the
+    revive-invisible grant that accompanies every world (re)entry) which
+    must never participate in a preservation comparison.
+    """
+    left = [row for row in _affects(before) if row.get("type") not in ignore]
+    right = [row for row in _affects(after) if row.get("type") not in ignore]
     return {
         "kind": label,
-        "passed": _affects(before) == _affects(after),
+        "passed": left == right,
         "detail": f"affect collection compared across {label}",
     }
 
@@ -1275,7 +1289,12 @@ def _case_affect_death(ctx: _CaseContext) -> dict[str, Any]:
         [
             _affect_visible(mid, key, present=True),
             _player_dead_observed(dead),
-            _affects_preserved("affects_preserved_through_death", mid, dead),
+            # Exact engine semantics: death clears the client collection
+            # (ClearAffect on death), the server row persists, and revive
+            # re-sends GC add for persistent rows only.  The transient
+            # revive-invisible grant accompanies every world (re)entry.
+            _affects_preserved("affects_preserved_through_death", mid, after,
+                               ignore={_REVIVE_INVISIBLE_AFFECT_TYPE}),
             _action_ok(revive_result, "revived"),
             _affect_visible(after, key, present=True),
         ]

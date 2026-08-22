@@ -1480,6 +1480,15 @@ class LiveConsumableBackend:
         }
 
     def revive(self, *, owner: str, timeout: float) -> dict[str, Any]:
+        """Normal restart_here revive under the exact server gates.
+
+        cmd_general.cpp do_restart rejects RESTART_HERE while the 180s
+        dead event holds more than ~170 remaining (iTimeToDead > 170)
+        on non-test servers, so an immediate revive is silently ignored
+        and the semantic wait times out.  Wait out the gate window before
+        sending, then let the tool's own bounded wait prove aliveness.
+        """
+        self._sleep(12.0)
         result = self.request(
             "metin_revive", {"character": self.character}, timeout=max(timeout, 30.0)
         )
