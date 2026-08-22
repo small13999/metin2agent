@@ -495,7 +495,7 @@ class FakeBackend:
 
     def revive(self, *, owner, timeout):
         self.verifier_state["dead"] = False
-        return self.result(True, "revived", accepted=True)
+        return self.result(True, "completed", accepted=True)
 
     def wait_ticks(self, ticks):
         for _ in range(ticks):

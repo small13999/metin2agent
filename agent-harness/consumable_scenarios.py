@@ -1295,7 +1295,7 @@ def _case_affect_death(ctx: _CaseContext) -> dict[str, Any]:
             # revive-invisible grant accompanies every world (re)entry.
             _affects_preserved("affects_preserved_through_death", mid, after,
                                ignore={_REVIVE_INVISIBLE_AFFECT_TYPE}),
-            _action_ok(revive_result, "revived"),
+            _action_ok(revive_result, "completed"),
             _affect_visible(after, key, present=True),
         ]
     )
