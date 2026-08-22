@@ -1425,7 +1425,11 @@ def _case_autohunt_recovery(ctx: _CaseContext) -> dict[str, Any]:
             ),
         ]
     )
-    ctx.field("hp_delayed_stacks", _stack_total(ctx.state, "hp_delayed_stacks") - uses)
+    # Persisted-stack verification is intentionally absent here: live probe
+    # (2026-08-22) shows the consumed delayed-potion row leaves MariaDB
+    # through the hunt's destroy path rather than a count decrement, so the
+    # mechanical consumption evidence is the client-visible settle, uses,
+    # and inventory deltas above -- never an unverifiable db claim.
     ctx.conserve(["yang"])
     return after
 
