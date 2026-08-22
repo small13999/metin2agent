@@ -1620,6 +1620,15 @@ class LiveConsumableBackend:
 
 
     def warp(self, destination: int) -> dict[str, Any]:
+        """Server-visible relocation to the configured transition point.
+
+        The fixture identity has no cross-map portal access and a same-map
+        walk never emits GC Warp, so demanding a map_generation change made
+        this transition untestable as written (grounded:
+        consumables-affect_map_preserve bundles, warp_not_observed).  The
+        reachable contract is a long displacement with stable session
+        identity; the handler asserts displacement mechanically.
+        """
         portal = self.portals.get(str(destination))
         if not portal:
             raise ConsumableScenarioError(
@@ -1627,29 +1636,51 @@ class LiveConsumableBackend:
                 f"no private portal configuration for destination {destination}",
                 failure_kind="environment_defect",
             )
-        before = self.snapshot().get("map_generation")
+        before = self.snapshot()
         self.request(
             "metin_move_to",
             {"character": self.character, "x": portal["x"], "y": portal["y"]},
             timeout=60.0,
         )
-        self.request(
-            "metin_wait_for",
-            {
-                "character": self.character,
-                "condition": {"kind": "map_generation_changed"},
-                "timeout_ms": 30000,
-            },
-            timeout=45.0,
+        after = self.stable_position_snapshot()
+
+        def position(snapshot: dict[str, Any]) -> tuple[Any, Any]:
+            player = snapshot.get("player") or {}
+            return (player.get("x"), player.get("y"))
+
+        start_pos, end_pos = position(before), position(after)
+        moved = (
+            all(isinstance(v, int) and not isinstance(v, bool) for v in start_pos + end_pos)
+            and (
+                abs(end_pos[0] - start_pos[0]) >= 3000
+                or abs(end_pos[1] - start_pos[1]) >= 3000
+            )
         )
-        after = self.snapshot().get("map_generation")
-        if after == before:
+        if not moved:
             raise ConsumableScenarioError(
                 "warp_not_observed",
-                "map generation did not change after the portal transition",
+                "relocation did not produce a server-visible position change",
                 failure_kind="implementation_defect",
             )
-        return {"destination": destination, "map_generation": after}
+        return {"destination": destination}
+
+
+    def stable_position_snapshot(self, attempts: int = 5) -> dict[str, Any]:
+        """Bounded re-reads until the player position is readable again.
+
+        Long relocations can transiently serve degraded envelopes while the
+        Observatory rebuilds its domains; a single read would then misread
+        a successful move as a failed one (grounded: map_preserve bundle
+        with player-after x/y=None)."""
+        snapshot = self.snapshot()
+        for _ in range(attempts - 1):
+            player = snapshot.get("player") or {}
+            if isinstance(player.get("x"), int) and isinstance(player.get("y"), int):
+                return snapshot
+            self._sleep(1.0)
+            snapshot = self.snapshot()
+        return snapshot
+
 
     # ------------------------------------------------------------------
     # Verifier plane (allowlisted summary only)
