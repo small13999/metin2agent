@@ -749,6 +749,113 @@ class CommandSequenceTests(unittest.TestCase):
         self.assertIn(self.backend.server_trace_path, command)
 
 
+class AutoHuntAcceptanceTests(unittest.TestCase):
+    """Nested-recovery acceptance consumes the exact published autohunt.py
+    status schema: job.status() always carries ``state``/``reason`` plus the
+    bounded ``recovery`` summary, and the finished run() result merges
+    ``final_state``/``stop_reason`` on top."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.backend = make_backend(self.root)
+        self.backend.session = FakeSession()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    @staticmethod
+    def _script(status_payload):
+        start_payload = {
+            "ok": True,
+            "job_id": "job-1",
+            "state": "initializing",
+            "config": {},
+        }
+
+        def scripted(tool, arguments, timeout=120.0):
+            if tool == "metin_autohunt_start":
+                return dict(start_payload)
+            if tool == "metin_autohunt_status":
+                return status_payload
+            if tool == "metin_state":
+                return {
+                    "ok": True,
+                    "map_generation": 1,
+                    "map_identity": {"map_index": 41},
+                    "player": {"x": 100, "y": 200, "hp": 400, "dead": False},
+                }
+            return {"ok": True}
+
+        return scripted
+
+    @staticmethod
+    def _recovery_summary():
+        return {
+            "attempts": 1,
+            "successes": 1,
+            "failures": 0,
+            "item_uses": 1,
+            "revive_attempts": 0,
+            "observations": 3,
+            "elapsed_seconds": 1.25,
+            "history_truncated": False,
+            "last_terminal_reason": "resources_restored",
+            "history": [],
+        }
+
+    def test_cancelled_job_with_successful_nested_recovery_is_resources_restored(self):
+        """Our own bounded wait cancelling the hunt must not erase the
+        client-visible nested-recovery proof."""
+        status = {
+            "ok": True,
+            "active": False,
+            "job_id": "job-1",
+            "state": "cancelled",
+            "reason": "cancelled",
+            "kills": 0,
+            "attacks": 2,
+            "recovery": self._recovery_summary(),
+            "final_state": "cancelled",
+            "stop_reason": "cancelled",
+            "remaining_seconds": 0.0,
+        }
+        self.backend.request = mock.Mock(side_effect=self._script(status))
+        result = self.backend.autohunt_cycle(owner="lab-owner", timeout=5.0)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["terminal_reason"], "resources_restored")
+        self.assertEqual(result["uses"], 1)
+        self.assertEqual(
+            result["last_recovery_terminal_reason"], "resources_restored"
+        )
+
+    def test_error_state_remains_failure(self):
+        """autohunt.py defines no separate error state; session invalidity
+        surfaces as the ``session_invalid`` stop code and stays a failure
+        even though the nested recovery reported one success."""
+        status = {
+            "ok": True,
+            "active": False,
+            "job_id": "job-1",
+            "state": "failed",
+            "reason": "session_invalid",
+            "kills": 0,
+            "attacks": 0,
+            "recovery": self._recovery_summary(),
+            "final_state": "failed",
+            "stop_reason": "session_invalid",
+            "remaining_seconds": 12.5,
+        }
+        self.backend.request = mock.Mock(side_effect=self._script(status))
+        result = self.backend.autohunt_cycle(owner="lab-owner", timeout=5.0)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["terminal_reason"], "session_invalid")
+        self.assertEqual(result["uses"], 1)
+        self.assertEqual(
+            result["last_recovery_terminal_reason"], "resources_restored"
+        )
+
+
 class TraceFreshnessTests(unittest.TestCase):
     """The frozen server-trace contract: bounded stop/reset/start before
     play, fail-closed export on zero advance or zero current events,

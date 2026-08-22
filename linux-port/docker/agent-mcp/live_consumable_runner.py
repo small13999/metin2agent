@@ -132,6 +132,12 @@ REQUIRED_LIVE_TOOLS = frozenset(
         "metin_wait_for",
     }
 )
+#: Exact AutoHunt taxonomy (autohunt.py).  Terminal AutoHuntState values;
+#: there is no separate error state -- session invalidity surfaces as the
+#: ``session_invalid`` ActionError stop code (also the _RECOVERY_STOP_CODES
+#: target for invalid observations).  Mirrored verbatim, never invented here.
+AUTOHUNT_TERMINAL_STATES = frozenset({"completed", "failed", "cancelled"})
+AUTOHUNT_SESSION_INVALID_STOP = "session_invalid"
 
 #: Naturally attainable level-one vitals per declared fixture profile.
 PROFILE_VITALS = {
@@ -1255,7 +1261,7 @@ class LiveConsumableBackend:
                 "metin_autohunt_status",
                 {"character": self.character, **({"job_id": job_id} if job_id else {})},
             )
-            if status.get("state") in {"completed", "failed", "cancelled"}:
+            if status.get("state") in AUTOHUNT_TERMINAL_STATES:
                 break
             self._sleep(1.0)
         return self._autohunt_result(status)
@@ -1266,26 +1272,34 @@ class LiveConsumableBackend:
         )
         uses = recovery.get("item_uses") if recovery else 0
         uses = uses if isinstance(uses, int) and not isinstance(uses, bool) else 0
-        final_state = status.get("state")
-        # Exact AutoHunt semantics: recovery success inside a hunt that our
-        # own bounded wait later cancelled still proves nested recovery under
-        # the shared lease; the job-level stop code does not override the
-        # client-visible recovery evidence.
-        ok = bool(recovery and recovery.get("successes")) and final_state in {
-            "completed",
-            "cancelled",
-            "failed",
+        # Published schema (autohunt.py job.status()): ``state``/``reason``
+        # are always present; the finished run() result merges
+        # ``final_state``/``stop_reason`` on top.  A successful nested
+        # recovery is client-visible evidence on its own -- our bounded wait
+        # may cancel the hunt afterwards, or lose the polling race -- so it
+        # proves restoration under every job outcome except the one stop
+        # code that invalidates the observing session itself.
+        session_invalid = AUTOHUNT_SESSION_INVALID_STOP in {
+            status.get("stop_reason"),
+            status.get("reason"),
         }
+        ok = bool(recovery.get("successes")) and not session_invalid
         reason = (
             "resources_restored"
             if ok
-            else str(status.get("stop_reason") or final_state or "unknown")
+            else str(
+                status.get("stop_reason")
+                or status.get("reason")
+                or status.get("state")
+                or "unknown"
+            )
         )
         return {
             "ok": ok,
             "terminal_reason": reason,
             "accepted_intent": True,
             "uses": uses,
+            "last_recovery_terminal_reason": recovery.get("last_terminal_reason"),
             "nested_recovery": True,
             "lease_owner": self._owner,
             "competing_controller": False,
@@ -1356,7 +1370,7 @@ class LiveConsumableBackend:
             if current.get("dead") is True:
                 self.request("metin_autohunt_cancel", {"character": self.character})
                 return {"dead": True}
-            if status.get("state") in {"completed", "failed", "cancelled"}:
+            if status.get("state") in AUTOHUNT_TERMINAL_STATES:
                 break
             self._sleep(1.0)
         raise ConsumableScenarioError(
