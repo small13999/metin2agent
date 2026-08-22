@@ -23,6 +23,7 @@ server MUST NOT import it (DEVELOPMENT-TOOLKIT.md, trust architecture).
 
 from __future__ import annotations
 
+import os
 import copy
 import hashlib
 import time
@@ -688,6 +689,33 @@ def _affects_preserved(
     }
 
 
+def _affect_rows_preserved(
+    label: str,
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    *,
+    ignore: frozenset[int] | set[int] = frozenset(),
+) -> dict[str, Any]:
+    """Declared affect rows persist by identity across a transition.
+
+    Unlike :func:`_affects_preserved` this ignores natural remaining-
+    duration ticks (combat takes real seconds) and engine-granted
+    transient types, comparing only the wire identity fields.
+    """
+    def rows(snapshot: Mapping[str, Any]) -> list[tuple[int, int]]:
+        return sorted(
+            (int(row["type"]), int(row["apply_on"]))
+            for row in _affects(snapshot)
+            if row.get("type") not in ignore
+        )
+    left, right = rows(before), rows(after)
+    return {
+        "kind": label,
+        "passed": left == right,
+        "detail": f"affect identities compared across {label}",
+    }
+
+
 def _affect_collection_reset(snapshot: Mapping[str, Any]) -> dict[str, Any]:
     rows = _affects(snapshot)
     return {
@@ -1293,8 +1321,12 @@ def _case_affect_death(ctx: _CaseContext) -> dict[str, Any]:
             # (ClearAffect on death), the server row persists, and revive
             # re-sends GC add for persistent rows only.  The transient
             # revive-invisible grant accompanies every world (re)entry.
-            _affects_preserved("affects_preserved_through_death", mid, after,
-                               ignore={_REVIVE_INVISIBLE_AFFECT_TYPE}),
+            # Remaining-duration ticks during combat are natural time, not
+            # a persistence change; compare identity fields only.
+            _affect_rows_preserved(
+                "affects_preserved_through_death", mid, after,
+                ignore={_REVIVE_INVISIBLE_AFFECT_TYPE},
+            ),
             _action_ok(revive_result, "completed"),
             _affect_visible(after, key, present=True),
         ]
