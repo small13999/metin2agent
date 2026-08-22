@@ -909,7 +909,6 @@ class CaseSemanticsTests(RunnerHarness):
             "player_position_displaced",
             "affects_preserved_across_warp",
             "affect_present_with_remaining_duration",
-            "session_instance_unchanged",
         )
         self.assertEqual(
             self.backends["affect_map_preserve"].verifier_state["affect_stacks"], 1

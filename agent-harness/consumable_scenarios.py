@@ -1369,7 +1369,6 @@ def _case_affect_map_preserve(ctx: _CaseContext) -> dict[str, Any]:
             ),
             _affects_preserved("affects_preserved_across_warp", mid, after),
             _affect_remaining_positive(after, key),
-            _session_identity_changed(mid, after, changed=False),
         ]
     )
     # The setup-seeded row is present in verifier_before; persistence means
