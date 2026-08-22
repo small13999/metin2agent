@@ -191,6 +191,31 @@ class FakeDatabase:
         return {"yang": 1000, "affects": 1, "item_stacks": counts}
 
 
+class FakeDb:
+    """Scripted ``stack_counts`` double for verifier settle behavior.
+
+    Replays the scripted sequence once; past the script every read drifts
+    by its call count so two consecutive builds can never match.
+    """
+
+    BEFORE = {"yang": 1000, "affects": 1, "item_stacks": {"27001": 9}}
+    AFTER = {"yang": 1000, "affects": 1, "item_stacks": {"27001": 10}}
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = 0
+
+    def stack_counts(self, login, character, vnums):
+        self.calls += 1
+        if self.script:
+            return self.script.pop(0)
+        return {
+            "yang": 1000 + self.calls,
+            "affects": 1,
+            "item_stacks": {"27001": 9},
+        }
+
+
 def make_backend(tmp: Path, scenario="hp_delayed_use", **overrides) -> lcr.LiveConsumableBackend:
     defaults = dict(
         resources=lcr.RuntimeResources.resolve("docker", environ={}),
@@ -1150,6 +1175,10 @@ class VerifierSummaryTests(unittest.TestCase):
         self.backend = make_backend(self.root)
         self.backend.resolved = {"hp_nodelay": 27001}
 
+        # The settled summary performs one poll between its two reads; keep
+        # the wall clock out of these envelope assertions.
+        self.backend._sleep = lambda _seconds: None
+
     def tearDown(self):
         self.temp.cleanup()
 
@@ -1168,6 +1197,61 @@ class VerifierSummaryTests(unittest.TestCase):
         blob = json.dumps(self.backend.verifier_summary())
         for secret in (IDENTITY["login"], IDENTITY["character"], UNIT_PASSWORD):
             self.assertNotIn(secret, blob)
+
+
+class VerifierStabilizationTests(unittest.TestCase):
+    """verifier_summary settles over consecutive db reads so db-core flush
+    lag cannot serve stale stacks, and fails typed when they never agree."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _backend(self, script):
+        backend = make_backend(self.root)
+        backend.resolved = {"hp_nodelay": 27001}
+        backend.db = FakeDb(script)
+        polls = []
+        backend._sleep = polls.append
+        return backend, polls
+
+    def test_verifier_summary_accepts_stable_pair(self):
+        backend, polls = self._backend([FakeDb.BEFORE, FakeDb.BEFORE])
+        summary = backend.verifier_summary()
+        self.assertEqual(
+            summary["state"], {"yang": 1000, "affect_stacks": 1, "hp_stacks": 9}
+        )
+        self.assertEqual(backend.db.calls, 2)
+        self.assertEqual(polls, [lcr.VERIFIER_SETTLE_POLL_S])
+        self.assertEqual(
+            set(summary),
+            {"schema_version", "provenance", "captured_at_utc", "state", "checks"},
+        )
+        self.assertEqual(summary["provenance"], "verifier_only")
+        self.assertEqual(summary["checks"], [])
+
+    def test_verifier_summary_waits_for_convergence(self):
+        backend, polls = self._backend([FakeDb.BEFORE, FakeDb.AFTER, FakeDb.AFTER])
+        summary = backend.verifier_summary()
+        # Only the settled (fresh) read may reach the evidence envelope.
+        self.assertEqual(summary["state"]["hp_stacks"], 10)
+        self.assertEqual(backend.db.calls, 3)
+        self.assertEqual(polls, [lcr.VERIFIER_SETTLE_POLL_S] * 2)
+
+    def test_verifier_summary_times_out_typed(self):
+        backend, polls = self._backend([FakeDb.BEFORE, FakeDb.AFTER])
+        # The production loop is deadline-bounded; the test compresses the
+        # monotonic clock so the bound is reached immediately.
+        virtual = iter(range(0, 10_000, 10))
+        with mock.patch.object(lcr.time, "monotonic", side_effect=lambda: next(virtual)):
+            with self.assertRaises(ConsumableScenarioError) as caught:
+                backend.verifier_summary()
+        self.assertEqual(caught.exception.code, "verifier_unstable")
+        self.assertEqual(caught.exception.failure_kind, "environment_defect")
+        self.assertEqual(set(polls), {lcr.VERIFIER_SETTLE_POLL_S})
 
 
 class FailureCleanupTests(unittest.TestCase):

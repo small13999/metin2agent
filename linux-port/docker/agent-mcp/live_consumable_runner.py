@@ -112,6 +112,11 @@ VERIFIER_COUNTER = {
     "hp_delayed": "hp_delayed_stacks",
     "sp_delayed": "sp_delayed_stacks",
 }
+#: Scenario -> verifier settle bounds.  The db core caches item rows and
+#: flushes them lazily, so one instantaneous read can serve pre-action
+#: stacks; summaries are accepted only after two consecutive reads agree.
+VERIFIER_SETTLE_TIMEOUT_S = 45.0
+VERIFIER_SETTLE_POLL_S = 3.0
 
 REQUIRED_LIVE_TOOLS = frozenset(
     {
@@ -1397,19 +1402,34 @@ class LiveConsumableBackend:
     # ------------------------------------------------------------------
 
     def verifier_summary(self) -> dict[str, Any]:
-        counts = self.db.stack_counts(
-            self.identity["login"],
-            self.identity["character"],
-            sorted(set(self.resolved.values())),
-        )
-        state: dict[str, Any] = {
-            "yang": counts["yang"],
-            "affect_stacks": counts["affects"],
-        }
-        for scenario_class, vnum in self.resolved.items():
-            counter = VERIFIER_COUNTER.get(scenario_class)
-            if counter:
-                state[counter] = counts["item_stacks"].get(str(vnum), 0)
+        """Allowlisted db read, settled against db-core flush lag."""
+        deadline = time.monotonic() + VERIFIER_SETTLE_TIMEOUT_S
+        previous: dict[str, Any] | None = None
+        while True:
+            counts = self.db.stack_counts(
+                self.identity["login"],
+                self.identity["character"],
+                sorted(set(self.resolved.values())),
+            )
+            state: dict[str, Any] = {
+                "yang": counts["yang"],
+                "affect_stacks": counts["affects"],
+            }
+            for scenario_class, vnum in self.resolved.items():
+                counter = VERIFIER_COUNTER.get(scenario_class)
+                if counter:
+                    state[counter] = counts["item_stacks"].get(str(vnum), 0)
+            if state == previous:
+                break
+            previous = state
+            if time.monotonic() >= deadline:
+                raise ConsumableScenarioError(
+                    "verifier_unstable",
+                    "verifier counts never produced two identical consecutive "
+                    f"reads within {VERIFIER_SETTLE_TIMEOUT_S:.0f}s",
+                    failure_kind="environment_defect",
+                )
+            self._sleep(VERIFIER_SETTLE_POLL_S)
         return {
             "schema_version": 1,
             "provenance": "verifier_only",
