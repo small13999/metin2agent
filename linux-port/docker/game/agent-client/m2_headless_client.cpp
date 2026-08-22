@@ -257,6 +257,7 @@ const m2::PacketRegistry &incoming_packet_registry()
         fixed(HEADER_GC_PARTY_LINK, "party_link", sizeof(TPacketGCPartyLink));
         fixed(HEADER_GC_PARTY_UNLINK, "party_unlink", sizeof(TPacketGCPartyUnlink));
         fixed(HEADER_GC_CREATE_FLY, "create_fly", sizeof(TPacketGCCreateFly));
+        fixed(HEADER_GC_FLY_TARGETING, "fly_targeting", sizeof(TPacketGCFlyTargeting));
         fixed(HEADER_GC_DAMAGE_INFO, "damage_info", sizeof(TPacketGCDamageInfo));
         fixed(m2::HEADER_GC_OBSERVER_ADD, "observer_add", sizeof(m2::ObserverAddPacket));
         fixed(m2::HEADER_GC_OBSERVER_REMOVE, "observer_remove", sizeof(m2::ObserverRemovePacket));
