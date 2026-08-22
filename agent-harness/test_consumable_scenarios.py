@@ -116,6 +116,10 @@ class FakeBackend:
         self.scenario_id = scenario_id
         self.defect = defect
         self.session_generation = 0
+        # Real Observatory session_generation is per client process; a
+        # reconnect launches a NEW container whose snapshots still report
+        # generation 1.  Identity change is the cross-resume observable.
+        self.instance_seq = 0
         self.revision = 0
         self.map_generation = 7
         self.opened = False
@@ -225,6 +229,7 @@ class FakeBackend:
 
     def open_session(self):
         self.session_generation += 1
+        self.instance_seq += 1
         self.opened = True
         if self.session_generation > 1:
             # New session/world lifecycle resets the client-visible
@@ -269,7 +274,7 @@ class FakeBackend:
         }
         snapshot = {
             "schema_version": 1,
-            "client_instance_id": "m2c-test",
+            "client_instance_id": f"m2c-test-{self.instance_seq}",
             "session_generation": self.session_generation,
             "view_revision": self.revision,
             "map_generation": self.map_generation,
@@ -902,6 +907,7 @@ class CaseSemanticsTests(RunnerHarness):
             "map_generation_changed",
             "affects_preserved_across_warp",
             "affect_present_with_remaining_duration",
+            "session_instance_unchanged",
         )
         self.assertEqual(
             self.backends["affect_map_preserve"].verifier_state["affect_stacks"], 1
@@ -923,9 +929,9 @@ class CaseSemanticsTests(RunnerHarness):
         bundle = self.run_ok("affect_reconnect_reset")
         # The authoritative persistent row survives; the new session's
         # LoadAffect path re-sends it, so the fresh snapshot shows the same
-        # wire key under an advanced session generation and restarted handle.
+        # wire key under a CHANGED client instance and restarted handle.
         self.assert_player_kinds(
-            bundle, "session_generation_advanced", "affect_reobserved_in_new_session"
+            bundle, "session_instance_advanced", "affect_reobserved_in_new_session"
         )
         self.assertEqual(
             self.backends["affect_reconnect_reset"].verifier_state["affect_stacks"], 1
@@ -940,6 +946,7 @@ class CaseSemanticsTests(RunnerHarness):
     def test_consumable_restart_persistence_survives_new_session(self):
         bundle = self.run_ok("consumable_restart_persistence")
         self.assert_player_kinds(bundle, "restart_persistence")
+        self.assert_player_kinds(bundle, "session_instance_advanced")
         self.assertEqual(
             self.backends["consumable_restart_persistence"].verifier_state["hp_stacks"], 9
         )

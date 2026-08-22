@@ -64,10 +64,12 @@ from fixture_guard import (  # noqa: E402
     write_benchmark_fixture,
 )
 from live_combo_runner import (  # noqa: E402
+    DEFAULT_NAVIGATION_PATH,
     LiveSession,
     RequestFailed,
     RuntimeResources,
     SecretRedactor,
+    prepare_private_navigation,
     validate_tool_surface,
 )
 from lab_control import (  # noqa: E402
@@ -117,6 +119,10 @@ VERIFIER_COUNTER = {
 #: stacks; summaries are accepted only after two consecutive reads agree.
 VERIFIER_SETTLE_TIMEOUT_S = 45.0
 VERIFIER_SETTLE_POLL_S = 3.0
+#: db-core flush runs every 15s; two identical reads inside that window
+#: would accept stale-stable counters, so the first read waits out at
+#: least one full flush period.
+VERIFIER_SETTLE_FLOOR_S = 20.0
 
 REQUIRED_LIVE_TOOLS = frozenset(
     {
@@ -417,6 +423,12 @@ class LiveConsumableBackend:
         self.session: LiveSession | None = None
         self.trace: TraceSession | None = None
         self.fixture_file: pathlib.Path | None = None
+        #: Staged private navigation manifest (runtime 0600 copy); staged
+        #: once per backend, reused across reconnect opens.  Without it the
+        #: AutoHunt route probe fails navigation_unavailable for every
+        #: candidate and hunts terminalize no_target_timeout (grounded:
+        #: live probe 2026-08-22, 16 consecutive seeking polls).
+        self._staged_navigation_path: pathlib.Path | None = None
         #: Private resolved lane path (printenv M2_AGENT_TRACE_FILE);
         #: never enters evidence.
         self.server_trace_path = ""
@@ -1107,6 +1119,19 @@ class LiveConsumableBackend:
             )
         container_path = self._stage_artifact_into_volume()
         self.fixture_file = self._prepare_fixture_file()
+        if self._staged_navigation_path is None:
+            try:
+                self._staged_navigation_path = prepare_private_navigation(
+                    DEFAULT_NAVIGATION_PATH, self.resources
+                )
+            except ConsumableScenarioError:
+                raise
+            except Exception as error:
+                raise ConsumableScenarioError(
+                    "navigation_stage_failed",
+                    "could not stage the private navigation manifest",
+                    failure_kind="environment_defect",
+                ) from error
         factory = self._session_factory or (
             lambda run_id, res, **kw: LiveSession(run_id, res, **kw)
         )
@@ -1120,6 +1145,7 @@ class LiveConsumableBackend:
         session.start(
             trace_name=self.client_trace_name,
             fixture_path=self.fixture_file,
+            navigation_path=self._staged_navigation_path,
             extra_env={
                 "M2_STATIC_KNOWLEDGE_PATH": container_path,
                 "M2_STATIC_KNOWLEDGE_FINGERPRINT": self.knowledge_fingerprint,
@@ -1621,7 +1647,14 @@ class LiveConsumableBackend:
     # ------------------------------------------------------------------
 
     def verifier_summary(self) -> dict[str, Any]:
-        """Allowlisted db read, settled against db-core flush lag."""
+        """Allowlisted db read, settled against db-core flush lag.
+
+        The first read waits VERIFIER_SETTLE_FLOOR_S so the 15s flush has
+        landed before convergence sampling starts; without that floor two
+        identical pre-flush reads would accept stale-stable counters
+        (grounded: autohunt_recovery bundle hp_delayed_stacks 5 vs 4).
+        """
+        self._sleep(VERIFIER_SETTLE_FLOOR_S)
         deadline = time.monotonic() + VERIFIER_SETTLE_TIMEOUT_S
         previous: dict[str, Any] | None = None
         while True:

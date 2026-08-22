@@ -644,6 +644,14 @@ class SealingTests(unittest.TestCase):
     def test_open_session_begins_player_actions_and_seals(self):
         sessions = []
         backend = make_backend(self.root)
+        staged = self.root / "runtime-client-navigation.json"
+        staged.write_text("{}", encoding="utf-8")
+        nav = mock.patch.object(
+            lcr, "prepare_private_navigation",
+            side_effect=lambda source, resources: staged,
+        )
+        nav.start()
+        self.addCleanup(nav.stop)
         session = FakeSession()
         backend._session_factory = lambda run_id, resources, **kwargs: (
             sessions.append(session) or session
@@ -682,6 +690,18 @@ class AffectWorldEntryWaitTests(unittest.TestCase):
         self.backend.affect_type = 2
         self.backend.affect_apply_on = 1
         self.backend._sleep = lambda *_: None
+        # Tests never carry the real private navigation manifest; staging
+        # is patched per-test (or globally here) to a tmp stand-in.
+        staged = self.root / "runtime-client-navigation.json"
+        self.root.mkdir(parents=True, exist_ok=True)
+        staged.write_text("{}", encoding="utf-8")
+        nav_patcher = mock.patch.object(
+            lcr,
+            "prepare_private_navigation",
+            side_effect=lambda source, resources: staged,
+        )
+        nav_patcher.start()
+        self.addCleanup(nav_patcher.stop)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -724,6 +744,36 @@ class AffectWorldEntryWaitTests(unittest.TestCase):
         self.assertEqual(
             [call[0] for call in session.calls], ["tools/list", "metin_state"]
         )
+
+    def test_open_session_stages_navigation_once_and_passes_path(self):
+        """The private navigation manifest is staged lazily exactly once per
+        backend and every open mounts the staged runtime copy; without it
+        the AutoHunt route probe rejects every candidate (grounded live)."""
+        staged = self.root / "runtime-client-navigation.json"
+        staged.write_text("{}", encoding="utf-8")
+        stage_calls = []
+
+        def fake_stage(source, resources):
+            stage_calls.append(source)
+            return staged
+
+        with mock.patch.object(
+            lcr, "prepare_private_navigation", side_effect=fake_stage
+        ):
+            first = self._attach(FakeSession())
+            first.responses["metin_state"] = self._state(
+                [{"type": 2, "apply_on": 1, "apply_value": 20, "duration": 30}]
+            )
+            self.backend.open_session()
+            self.backend.close_session()
+            second = self._attach(FakeSession())
+            second.responses["metin_state"] = self._state(
+                [{"type": 2, "apply_on": 1, "apply_value": 20, "duration": 30}]
+            )
+            self.backend.open_session()
+        self.assertEqual(stage_calls, [lcr.DEFAULT_NAVIGATION_PATH])
+        self.assertEqual(first.started_with.get("navigation_path"), staged)
+        self.assertEqual(second.started_with.get("navigation_path"), staged)
 
     def test_wait_accepts_via_typed_delta(self):
         session = self._attach(FakeSession())
@@ -868,6 +918,18 @@ class CommandSequenceTests(unittest.TestCase):
 
         self.backend.request = mock.Mock(side_effect=never_dead)
         self.backend._sleep = lambda *_: None
+        # Tests never carry the real private navigation manifest; staging
+        # is patched per-test (or globally here) to a tmp stand-in.
+        staged = self.root / "runtime-client-navigation.json"
+        self.root.mkdir(parents=True, exist_ok=True)
+        staged.write_text("{}", encoding="utf-8")
+        nav_patcher = mock.patch.object(
+            lcr,
+            "prepare_private_navigation",
+            side_effect=lambda source, resources: staged,
+        )
+        nav_patcher.start()
+        self.addCleanup(nav_patcher.stop)
         # The production loop is deadline-bounded; the test compresses the
         # monotonic clock so the bound is reached immediately.
         virtual = iter(range(0, 10_000, 200))
@@ -923,6 +985,18 @@ class CommandSequenceTests(unittest.TestCase):
         request = mock.Mock(side_effect=scripted)
         self.backend.request = request
         self.backend._sleep = lambda *_: None
+        # Tests never carry the real private navigation manifest; staging
+        # is patched per-test (or globally here) to a tmp stand-in.
+        staged = self.root / "runtime-client-navigation.json"
+        self.root.mkdir(parents=True, exist_ok=True)
+        staged.write_text("{}", encoding="utf-8")
+        nav_patcher = mock.patch.object(
+            lcr,
+            "prepare_private_navigation",
+            side_effect=lambda source, resources: staged,
+        )
+        nav_patcher.start()
+        self.addCleanup(nav_patcher.stop)
         result = self.backend.kill_player()
         self.assertTrue(result["ok"])
         self.assertEqual(result["terminal_reason"], "player_dead")
@@ -1007,6 +1081,18 @@ class CommandSequenceTests(unittest.TestCase):
 
         self.backend.request = mock.Mock(side_effect=scripted)
         self.backend._sleep = lambda *_: None
+        # Tests never carry the real private navigation manifest; staging
+        # is patched per-test (or globally here) to a tmp stand-in.
+        staged = self.root / "runtime-client-navigation.json"
+        self.root.mkdir(parents=True, exist_ok=True)
+        staged.write_text("{}", encoding="utf-8")
+        nav_patcher = mock.patch.object(
+            lcr,
+            "prepare_private_navigation",
+            side_effect=lambda source, resources: staged,
+        )
+        nav_patcher.start()
+        self.addCleanup(nav_patcher.stop)
         result = self.backend.kill_player()
         self.assertEqual(result["attempts"], 2)
         self.assertEqual(result["terminal_reason"], "player_dead")
@@ -1056,6 +1142,18 @@ class CommandSequenceTests(unittest.TestCase):
 
         self.backend.request = mock.Mock(side_effect=scripted)
         self.backend._sleep = lambda *_: None
+        # Tests never carry the real private navigation manifest; staging
+        # is patched per-test (or globally here) to a tmp stand-in.
+        staged = self.root / "runtime-client-navigation.json"
+        self.root.mkdir(parents=True, exist_ok=True)
+        staged.write_text("{}", encoding="utf-8")
+        nav_patcher = mock.patch.object(
+            lcr,
+            "prepare_private_navigation",
+            side_effect=lambda source, resources: staged,
+        )
+        nav_patcher.start()
+        self.addCleanup(nav_patcher.stop)
         with mock.patch.object(lcr.time, "monotonic", lambda: 0.0):
             with self.assertRaises(ConsumableScenarioError) as caught:
                 self.backend.kill_player()
@@ -1556,6 +1654,14 @@ class TraceFreshnessTests(unittest.TestCase):
         """Every open_session launches its own session-unique client trace
         file; names advance with the export generation so a reconnect can
         never re-read a prior session's raw events."""
+        staged = self.root / "runtime-client-navigation.json"
+        staged.write_text("{}", encoding="utf-8")
+        nav = mock.patch.object(
+            lcr, "prepare_private_navigation",
+            side_effect=lambda source, resources: staged,
+        )
+        nav.start()
+        self.addCleanup(nav.stop)
         traces, _record = self._allocate()
         self.backend._stage_artifact_into_volume = lambda: "/opt/m2agent/k.json"
         fixture = self.root / "fixture.json"
@@ -1671,6 +1777,14 @@ class VerifierStabilizationTests(unittest.TestCase):
         backend._sleep = polls.append
         return backend, polls
 
+    def test_verifier_summary_waits_freshness_floor_before_first_read(self):
+        """The first db read waits out VERIFIER_SETTLE_FLOOR_S so the 15s
+        db-core flush lands before convergence sampling starts."""
+        backend, polls = self._backend([FakeDb.BEFORE, FakeDb.BEFORE])
+        backend.verifier_summary()
+        self.assertEqual(polls[0], lcr.VERIFIER_SETTLE_FLOOR_S)
+        self.assertGreaterEqual(backend.db.calls, 2)
+
     def test_verifier_summary_accepts_stable_pair(self):
         backend, polls = self._backend([FakeDb.BEFORE, FakeDb.BEFORE])
         summary = backend.verifier_summary()
@@ -1678,7 +1792,7 @@ class VerifierStabilizationTests(unittest.TestCase):
             summary["state"], {"yang": 1000, "affect_stacks": 1, "hp_stacks": 9}
         )
         self.assertEqual(backend.db.calls, 2)
-        self.assertEqual(polls, [lcr.VERIFIER_SETTLE_POLL_S])
+        self.assertEqual(polls, [lcr.VERIFIER_SETTLE_FLOOR_S, lcr.VERIFIER_SETTLE_POLL_S])
         self.assertEqual(
             set(summary),
             {"schema_version", "provenance", "captured_at_utc", "state", "checks"},
@@ -1692,7 +1806,7 @@ class VerifierStabilizationTests(unittest.TestCase):
         # Only the settled (fresh) read may reach the evidence envelope.
         self.assertEqual(summary["state"]["hp_stacks"], 10)
         self.assertEqual(backend.db.calls, 3)
-        self.assertEqual(polls, [lcr.VERIFIER_SETTLE_POLL_S] * 2)
+        self.assertEqual(polls, [lcr.VERIFIER_SETTLE_FLOOR_S] + [lcr.VERIFIER_SETTLE_POLL_S] * 2)
 
     def test_verifier_summary_times_out_typed(self):
         backend, polls = self._backend([FakeDb.BEFORE, FakeDb.AFTER])
@@ -1704,7 +1818,7 @@ class VerifierStabilizationTests(unittest.TestCase):
                 backend.verifier_summary()
         self.assertEqual(caught.exception.code, "verifier_unstable")
         self.assertEqual(caught.exception.failure_kind, "environment_defect")
-        self.assertEqual(set(polls), {lcr.VERIFIER_SETTLE_POLL_S})
+        self.assertEqual(set(polls), {lcr.VERIFIER_SETTLE_FLOOR_S, lcr.VERIFIER_SETTLE_POLL_S})
 
 
 class FailureCleanupTests(unittest.TestCase):

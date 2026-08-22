@@ -688,8 +688,8 @@ def _affect_handle_session_reset(
     key: tuple[int, int],
     before: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """The re-observed affect belongs to the new session: its handle carries
-    the advanced session generation and restarted lineage generation."""
+    """The re-observed affect belongs to the new client instance: its
+    handle lineage restarts at generation 1 under the fresh container."""
     def handle(snapshot: Mapping[str, Any]) -> Mapping[str, Any] | None:
         for row in snapshot.get("affects") or []:
             if not isinstance(row, Mapping):
@@ -700,33 +700,43 @@ def _affect_handle_session_reset(
         return None
 
     old_handle, new_handle = handle(before), handle(after)
+    old_instance = before.get("client_instance_id")
+    new_instance = after.get("client_instance_id")
     passed = (
         new_handle is not None
         and old_handle is not None
-        and new_handle.get("session_generation") != old_handle.get("session_generation")
+        and new_instance != old_instance
         and new_handle.get("generation") == 1
     )
     return {
         "kind": "affect_reobserved_in_new_session",
         "passed": passed,
         "detail": (
-            f"handle session {old_handle.get('session_generation')!r}->"
-            f"{new_handle.get('session_generation')!r} "
-            f"generation {new_handle.get('generation')!r}"
+            f"instance {old_instance!r}->{new_instance!r} "
             if new_handle is not None and old_handle is not None
             else "re-observed affect handle missing"
         ),
     }
 
 
-def _session_generations(
+def _session_identity_changed(
     before: Mapping[str, Any], after: Mapping[str, Any], *, changed: bool
 ) -> dict[str, Any]:
-    old, new = before.get("session_generation"), after.get("session_generation")
+    """Cross-resume identity contract.
+
+    Observatory ``session_generation`` is per client process: every
+    reconnect opens a NEW MCP container, so both snapshots report 1 and a
+    generation bump is impossible (grounded: rerun bundles 2026-08-22).
+    The real observable is ``client_instance_id`` changing.  Within one
+    session it must NOT change; across persist_and_resume it must.
+    """
+    old = before.get("client_instance_id")
+    new = after.get("client_instance_id")
+    changed_observed = old != new
     return {
-        "kind": "session_generation_advanced" if changed else "session_generation_unchanged",
-        "passed": ((old != new) is changed),
-        "detail": f"session_generation {old!r}->{new!r}",
+        "kind": "session_instance_advanced" if changed else "session_instance_unchanged",
+        "passed": (changed_observed is changed),
+        "detail": f"client_instance_id {old!r}->{new!r}",
     }
 
 
@@ -1298,7 +1308,7 @@ def _case_affect_map_preserve(ctx: _CaseContext) -> dict[str, Any]:
             evaluate_assertion("map_generation_changed", {}, before=mid, after=after),
             _affects_preserved("affects_preserved_across_warp", mid, after),
             _affect_remaining_positive(after, key),
-            _session_generations(mid, after, changed=False),
+            _session_identity_changed(mid, after, changed=False),
         ]
     )
     # The setup-seeded row is present in verifier_before; persistence means
@@ -1318,7 +1328,7 @@ def _case_affect_reconnect_reset(ctx: _CaseContext) -> dict[str, Any]:
     ctx.assertions.extend(
         [
             _affect_visible(mid, key, present=True),
-            _session_generations(mid, after, changed=True),
+            _session_identity_changed(mid, after, changed=True),
             # The authoritative persistent row survives; the new session's
             # LoadAffect path re-sends GC add, so the fresh snapshot shows
             # the same wire key again under a new session generation.
@@ -1374,13 +1384,13 @@ def _case_consumable_restart_persistence(ctx: _CaseContext) -> dict[str, Any]:
                 {"window": "inventory", "cell": 0, "count": 9},
                 after=after,
             ),
-            _session_generations(mid, after, changed=True),
+            _session_identity_changed(mid, after, changed=True),
             {
                 "kind": "restart_persistence",
                 "passed": _items_without_handles(mid) == _items_without_handles(after),
                 "detail": (
-                    "session_generation "
-                    f"{mid.get('session_generation')!r}->{after.get('session_generation')!r}; "
+                    "client_instance_id "
+                    f"{mid.get('client_instance_id')!r}->{after.get('client_instance_id')!r}; "
                     "visible items preserved"
                 ),
             },
