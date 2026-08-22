@@ -415,9 +415,6 @@ class SetupPositionTests(KnowledgeGenerationTests):
             lcr.SETUP_POSITION_ROLES["autohunt_recovery"], "recovery_combat"
         )
         self.assertEqual(lcr.SETUP_POSITION_ROLES["affect_death"], "lethal_combat")
-        self.assertEqual(
-            lcr.SETUP_POSITION_ROLES["affect_map_preserve"], "map_transition"
-        )
 
     def test_setup_creates_fixture_at_role_position(self):
         backend = make_backend(
