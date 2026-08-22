@@ -571,6 +571,14 @@ class RunnerHarness(unittest.TestCase):
         self.assertEqual(len(children), 1, msg=[str(child) for child in children])
         return children[0]
 
+    def scenario_bundle(self, scenario_id: str) -> Path:
+        """The exactly-one bundle directory run_one created for scenario_id;
+        per-scenario lookups stay meaningful when one harness root serves
+        several sequential runs."""
+        matches = list(self.root.glob(f"consumables-{scenario_id}-*"))
+        self.assertEqual(len(matches), 1, msg=[str(child) for child in matches])
+        return matches[0]
+
     def read_json(self, bundle: Path, name: str):
         return json.loads((bundle / name).read_text(encoding="utf-8"))
 
@@ -905,12 +913,33 @@ class DeclaredAffectResolutionTests(RunnerHarness):
     def test_every_affect_case_resolves_seed_beside_revive_noise(self):
         for scenario_id in sorted(_AFFECTED_CASES):
             with self.subTest(scenario_id=scenario_id):
-                bundle = self.run_ok(scenario_id)
+                summary = self.runner().run_one(scenario_id)
+                self.assertTrue(summary["success"], msg=summary.get("failure"))
+                # One harness root serves every subTest (setUp runs once per
+                # method), so address each run's own bundle instead of
+                # assuming a sole directory.
+                bundle = self.scenario_bundle(scenario_id)
                 manifest = self.read_json(bundle, "manifest.json")
+                seeded = manifest["setup"]["seeded_affect"]
                 self.assertEqual(
-                    manifest["setup"]["seeded_affect"]["type"],
+                    seeded["type"],
                     self.backends[scenario_id].affect_key[0],
                 )
+                # The declared (type, apply_on) pair resolves in this run's
+                # own first client-visible snapshot beside the engine-granted
+                # revive-invisible noise row -- never by row count.
+                before = self.read_json(bundle, "player-before.json")
+                visible = [
+                    (row["type"], row.get("apply_on")) for row in before["affects"]
+                ]
+                self.assertIn(
+                    (
+                        REVIVE_INVISIBLE_ROW["type"],
+                        REVIVE_INVISIBLE_ROW["apply_on"],
+                    ),
+                    visible,
+                )
+                self.assertIn((seeded["type"], seeded["apply_on"]), visible)
 
     def test_missing_seed_row_fails_typed_against_revive_noise(self):
         class SeedlessSnapshotBackend(FakeBackend):
@@ -934,8 +963,21 @@ class DeclaredAffectResolutionTests(RunnerHarness):
         self.assertFalse(summary["success"])
         failure = summary["failure"]
         self.assertEqual(failure["kind"], "fixture_defect")
+        # Bounded typed detail carries the code plus the exception class
+        # name only; message text never enters evidence (CAI-TB-012).
         self.assertIn("affect_setup_missing", failure["detail"])
-        self.assertIn("1/2", failure["detail"])
+        self.assertIn("ConsumableScenarioError", failure["detail"])
+        # The adversarial condition lives in the failed run's bundle: the
+        # first snapshot held only the revive-invisible noise row while the
+        # manifest still declared the administrative seed.
+        bundle = self.only_bundle()
+        before = self.read_json(bundle, "player-before.json")
+        self.assertEqual(
+            [row["type"] for row in before["affects"]],
+            [REVIVE_INVISIBLE_ROW["type"]],
+        )
+        manifest = self.read_json(bundle, "manifest.json")
+        self.assertEqual(manifest["setup"]["seeded_affect"]["type"], AFFECT_KEY[0])
 
 
 class FailurePathTests(RunnerHarness):

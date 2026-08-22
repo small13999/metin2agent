@@ -67,7 +67,15 @@ class FakeSession:
         self.started_with: dict = {}
         self.shutdowns = 0
         self.responses: dict[str, dict] = {
-            "tools/list": {"tools": [{"name": name} for name in lcr.REQUIRED_LIVE_TOOLS]},
+            # open_session validates the FULL benchmark surface (the combo
+            # runner's required tools plus the consumable additions), so the
+            # double defaults to live_combo_runner_required_surface().
+            "tools/list": {
+                "tools": [
+                    {"name": name}
+                    for name in sorted(set(live_combo_runner_required_surface()))
+                ]
+            },
             "metin_state": {
                 "ok": True,
                 "session_generation": 1,
@@ -646,14 +654,6 @@ class SealingTests(unittest.TestCase):
         fixture.chmod(0o600)
         backend._prepare_fixture_file = lambda: fixture
         backend._trace_factory = lambda **kwargs: FakeTrace(kwargs["runs_dir"])
-        session.responses["tools/list"] = {
-            "tools": [
-                {"name": name}
-                for name in sorted(
-                    set(live_combo_runner_required_surface())
-                )
-            ]
-        }
         backend.open_session()
         # The runner must accept the live benchmark surface (which is larger
         # than the consumable requirement set) and still demand every tool
@@ -1327,18 +1327,9 @@ class TraceFreshnessTests(unittest.TestCase):
         fixture.chmod(0o600)
         self.backend._prepare_fixture_file = lambda: fixture
         sessions = []
-        surface = {
-            "tools": [
-                {"name": name}
-                for name in sorted(
-                    set(live_combo_runner_required_surface())
-                )
-            ]
-        }
 
         def make_session(run_id, resources, **kwargs):
             session = FakeSession()
-            session.responses["tools/list"] = surface
             sessions.append(session)
             return session
 
