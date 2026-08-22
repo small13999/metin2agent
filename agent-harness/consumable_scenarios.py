@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -75,7 +76,19 @@ _AFFECT_FIELDS = ("type", "apply_on", "apply_value", "flag", "duration", "sp_cos
 #: Bounded client-visible remaining duration the expiry case accepts from
 #: administrative setup; anything longer cannot prove natural expiry inside
 #: the sealed player phase.
+
 AFFECT_DURATION_CEILING = 30
+#: Bounded re-reads when the canonical snapshot arrives as a degraded
+#: envelope.  Live bundle consumables-affect_map_preserve-3b9b80eadf3d474f
+#: (run consumables-live-20260822T102145Z) recorded ``metin_state`` serving
+#: exactly ``{"schema_version": 1}`` -- no domains -- right after world
+#: entry, so one read is not proof of absence; the state is re-read a
+#: bounded number of times before any unreadable-state failure.
+_AFFECT_STATE_READ_ATTEMPTS = 5
+
+#: Wall-clock bound for the expiry poll loop: the seeded duration is at
+#: most AFFECT_DURATION_CEILING, plus a small margin for poll granularity.
+_AFFECT_EXPIRY_POLL_BOUND_S = AFFECT_DURATION_CEILING + 5
 
 #: Every character receives the engine-granted revive-invisible affect at
 #: world entry (exact r40250 input_login.cpp ReviveInvisible(5): type 215,
@@ -213,6 +226,8 @@ class ConsumableBackend(Protocol):
     def autohunt_cycle(self, *, owner: str, timeout: float) -> Mapping[str, Any]: ...
 
     def revive(self, *, owner: str, timeout: float) -> Mapping[str, Any]: ...
+
+    def kill_player(self) -> Mapping[str, Any]: ...
 
     def wait_ticks(self, ticks: int) -> Mapping[str, Any]: ...
 
@@ -578,21 +593,76 @@ def _affect_visible(
     }
 
 
-def _affect_duration_countdown(
-    before: Mapping[str, Any], after: Mapping[str, Any], key: tuple[int, int]
-) -> dict[str, Any]:
-    def duration(snapshot: Mapping[str, Any]) -> int | None:
-        for row in _affects(snapshot):
-            if (row.get("type"), row.get("apply_on")) == key:
-                value = row.get("duration")
-                return value if isinstance(value, int) and not isinstance(value, bool) else None
-        return None
+def _affect_duration_value(
+    snapshot: Mapping[str, Any], key: tuple[int, int]
+) -> int | None:
+    """Client-visible remaining duration of one affect row; ``None`` when
+    the row is absent.  The exact r40250 server sends one AffectAdd packet
+    carrying the initial duration and then removes the row on expiry -- no
+    per-tick refresh exists -- so consecutive snapshots legitimately show a
+    constant value right up to disappearance (live bundle consumables-
+    affect_expiry-1bc586780d1d421b: 30->None with no intermediate)."""
+    for row in _affects(snapshot):
+        if (row.get("type"), row.get("apply_on")) == key:
+            value = row.get("duration")
+            return value if isinstance(value, int) and not isinstance(value, bool) else None
+    return None
 
-    old, new = duration(before), duration(after)
+
+def _affect_duration_bounded(key: tuple[int, int], peak: int | None) -> dict[str, Any]:
+    """The observed client-visible duration stayed positive and within the
+    bounded setup ceiling.  Intermediate decreased values are never
+    required: natural ticks land between polls, and the wire carries no
+    per-tick duration refresh, so the peak equals the seeded value until
+    the removal event."""
+    passed = isinstance(peak, int) and not isinstance(peak, bool) and 0 < peak <= AFFECT_DURATION_CEILING
     return {
-        "kind": "affect_duration_countdown",
-        "passed": old is not None and new is not None and new < old,
-        "detail": f"affect {key} duration {old!r}->{new!r}",
+        "kind": "affect_duration_bounded",
+        "passed": passed,
+        "detail": (
+            f"affect {key} observed duration {peak!r} within (0, "
+            f"{AFFECT_DURATION_CEILING}]; intermediate tick values are "
+            "unobservable between polls (single AffectAdd, no refresh)"
+        ),
+    }
+
+
+def _affect_remaining_positive(
+    snapshot: Mapping[str, Any], key: tuple[int, int]
+) -> dict[str, Any]:
+    """One stable post-transition snapshot still shows the declared row
+    with remaining client-visible duration above zero."""
+    duration = _affect_duration_value(snapshot, key)
+    return {
+        "kind": "affect_present_with_remaining_duration",
+        "passed": duration is not None and duration > 0,
+        "detail": f"affect {key} remaining duration {duration!r}",
+    }
+
+
+def _inventory_stack_consumed(
+    before: Mapping[str, Any], after: Mapping[str, Any], window: str, cell: int
+) -> dict[str, Any]:
+    """The used stack left a client-visible count decrement: the record's
+    count dropped or the cell emptied entirely (live bundle consumables-
+    affect_add_remove-764212f9d389444e shows inventory cell 6 as a
+    one-item stack ``{"handle": {"cell": 6, ...}, "count": 1}``)."""
+
+    def count(snapshot: Mapping[str, Any]) -> int | None:
+        record = _record(snapshot, window, cell)
+        value = record.get("count") if record is not None else None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    before_count, after_count = count(before), count(after)
+    passed = (
+        before_count is not None
+        and before_count > 0
+        and (after_count is None or after_count < before_count)
+    )
+    return {
+        "kind": "clear_stack_consumed",
+        "passed": passed,
+        "detail": f"{window}[{cell}] count {before_count!r}->{after_count!r}",
     }
 
 
@@ -720,6 +790,28 @@ class _CaseContext:
 
     def snap(self) -> dict[str, Any]:
         return dict(self.backend.snapshot())
+
+    def stable_snap(self) -> dict[str, Any]:
+        """One bounded-readable canonical snapshot: re-read until the
+        affects domain is present.  The live map_preserve bundle of run
+        consumables-live-20260822T102145Z shows ``metin_state`` serving a
+        degraded ``{"schema_version": 1}`` envelope with no domains right
+        after world entry and across a warp; a single read therefore never
+        proves absence.  After the bounded re-reads an unreadable state is
+        the typed environment defect the runner taxonomy already carries."""
+        snapshot = self.snap()
+        for _ in range(_AFFECT_STATE_READ_ATTEMPTS - 1):
+            if isinstance(snapshot.get("affects"), list):
+                return snapshot
+            self.backend.wait_ticks(1)
+            snapshot = self.snap()
+        if not isinstance(snapshot.get("affects"), list):
+            raise ConsumableScenarioError(
+                "affect_state_unreadable",
+                "canonical snapshot repeatedly arrived without an affects array",
+                failure_kind="environment_defect",
+            )
+        return snapshot
 
     def persist_and_resume(self) -> None:
         """Force the server's save cycle and reopen the client session.
@@ -1002,6 +1094,43 @@ def _declared_affect_key(
     )
 
 
+def _resolve_declared_affect_key(
+    backend: ConsumableBackend,
+    setup: Mapping[str, Any],
+    before: Mapping[str, Any],
+) -> tuple[int, int] | None:
+    """Resolve the declared affect wire key against a readable snapshot.
+
+    The live map_preserve bundle of run consumables-live-20260822T102145Z
+    recorded the first post-entry ``metin_state`` read arriving as a
+    degraded ``{"schema_version": 1}`` envelope with no domains at all
+    while ``open_session`` had already observed the seed through its delta
+    path.  One unreadable read therefore proves nothing about the fixture;
+    when the snapshot carries no affects array the resolution re-reads a
+    bounded number of times before the original fixture-defect verdict
+    stands.  A readable collection that merely lacks the seed still fails
+    immediately.
+    """
+    try:
+        return _declared_affect_key(setup, before)
+    except ConsumableScenarioError as error:
+        if error.code != "affect_setup_missing" or isinstance(
+            before.get("affects"), list
+        ):
+            raise
+    for _ in range(_AFFECT_STATE_READ_ATTEMPTS - 1):
+        backend.wait_ticks(1)
+        retried = dict(backend.snapshot())
+        if not isinstance(retried.get("affects"), list):
+            continue
+        return _declared_affect_key(setup, retried)
+    raise ConsumableScenarioError(
+        "affect_state_unreadable",
+        "canonical snapshots repeatedly arrived without an affects array",
+        failure_kind="environment_defect",
+    )
+
+
 def _seeded_duration(
     snapshot: Mapping[str, Any], key: tuple[int, int]
 ) -> int:
@@ -1042,22 +1171,33 @@ def _case_affect_add_remove(ctx: _CaseContext) -> dict[str, Any]:
     attainable poison row seeded during ``administrative_setup``); the
     player action is the ordinary item use, completed only by the paired
     client-visible ``affect_removed`` transition plus verifier net-zero.
+
+    The use handle and the count baseline are taken from a fresh post-entry
+    snapshot: world-entry deltas keep advancing the view revision after
+    ``open_session`` returns (live bundle consumables-affect_add_remove-
+    764212f9d389444e: view_revision 111 at the first snapshot, deltas up to
+    revision 147 while the failed use waited), so handles built from the
+    stale first read are not generation-safe for the action.
     """
     key = _affect_key_or_fail(ctx)
-    seeded_present = _affect_visible(ctx.before, key, present=True)
+    current = ctx.stable_snap()
+    seeded_present = _affect_visible(current, key, present=True)
     if not seeded_present["passed"]:
         raise ConsumableScenarioError(
             "affect_setup_missing",
             "setup-seeded affect was not client-visible before the clear use",
             failure_kind="fixture_defect",
         )
-    remove = ctx.use(handle=_handle(ctx.before, "inventory", 6))
-    after = ctx.snap()
+    remove = ctx.use(handle=_handle(current, "inventory", 6))
+    after = ctx.stable_snap()
     ctx.assertions.extend(
         [
             seeded_present,
             _action_ok(remove),
             _affect_visible(after, key, present=False),
+            # The clear item is a one-item stack at inventory cell 6 in the
+            # delivered fixture; a completed use consumes it client-side.
+            _inventory_stack_consumed(current, after, "inventory", 6),
         ]
     )
     # Explicit removal deletes the authoritative row: before-count minus one.
@@ -1068,26 +1208,39 @@ def _case_affect_add_remove(ctx: _CaseContext) -> dict[str, Any]:
 
 def _case_affect_expiry(ctx: _CaseContext) -> dict[str, Any]:
     """Setup-seeded bounded-duration affect expires on natural ticks."""
+def _case_affect_expiry(ctx: _CaseContext) -> dict[str, Any]:
+    """Setup-seeded bounded-duration affect expires on natural ticks.
+
+    Sample early, then poll bounded: capture the duration ``d0`` immediately
+    post-entry and repeatedly snapshot until the row disappears.  The exact
+    r40250 wire carries one AffectAdd packet with the initial remaining
+    ticks and no per-tick refresh (live bundle consumables-affect_expiry-
+    1bc586780d1d421b: consecutive snapshots read 30 then absent), so an
+    intermediate decreased value is unobservable when ticks land between
+    polls and is never required here; the observed peak plus the removal
+    event carry the mechanical claim.
+    """
     key = _affect_key_or_fail(ctx)
-    mid = ctx.snap()
-    remaining = _seeded_duration(mid, key)
-    # Prove the countdown over a bounded fraction of the client-visible
-    # remaining duration, then wait out the rest plus a small bound so the
-    # natural-expiry removal is actually reachable.  Waits derive from the
-    # setup-declared duration; nothing here assumes fixed seconds.
-    fraction = max(1, min(remaining // 3, 5))
-    ctx.backend.wait_ticks(fraction)
-    drained = ctx.snap()
-    ctx.assertions.append(_affect_visible(drained, key, present=True))
-    if not _affect_duration_countdown(mid, drained, key)["passed"]:
-        ctx.backend.wait_ticks(max(0, remaining - fraction))
-        drained = ctx.snap()
-    ctx.backend.wait_ticks(remaining + 2)
-    after = ctx.snap()
+    entry = ctx.stable_snap()
+    d0 = _seeded_duration(entry, key)
+    peak = d0
+    after = entry
+    deadline = time.monotonic() + _AFFECT_EXPIRY_POLL_BOUND_S
+    while _affect_duration_value(after, key) is not None:
+        if time.monotonic() >= deadline:
+            break
+        ctx.backend.wait_ticks(1)
+        after = ctx.stable_snap()
+        observed = _affect_duration_value(after, key)
+        if isinstance(observed, int) and not isinstance(observed, bool):
+            peak = max(peak, observed)
     ctx.assertions.extend(
         [
-            _affect_visible(mid, key, present=True),
-            _affect_duration_countdown(mid, drained, key),
+            _affect_visible(entry, key, present=True),
+            _affect_duration_bounded(key, peak),
+            # The disappearance event itself: absence after the bounded
+            # poll.  If the row never leaves within the bound, this fails
+            # mechanically instead of passing on a timeout.
             _affect_visible(after, key, present=False),
         ]
     )
@@ -1096,7 +1249,6 @@ def _case_affect_expiry(ctx: _CaseContext) -> dict[str, Any]:
     ctx.conserve(["yang"])
     return after
 
-
 def _case_affect_death(ctx: _CaseContext) -> dict[str, Any]:
     """Death preserves the packet-driven collection; revive restores play.
 
@@ -1104,7 +1256,7 @@ def _case_affect_death(ctx: _CaseContext) -> dict[str, Any]:
     the backend's ``kill_player`` never mutates administratively here.
     """
     key = _affect_key_or_fail(ctx)
-    mid = ctx.snap()
+    mid = ctx.stable_snap()
     ctx.backend.kill_player()
     dead = ctx.snap()
     revive_result = ctx.call("revive", owner=ctx.owner, timeout=30.0)
@@ -1127,16 +1279,25 @@ def _case_affect_death(ctx: _CaseContext) -> dict[str, Any]:
 
 
 def _case_affect_map_preserve(ctx: _CaseContext) -> dict[str, Any]:
-    """A warp preserves the seeded affect without a session reset."""
+    """A warp preserves the seeded affect without a session reset.
+
+    The post-warp collection is read through the bounded stable snapshot:
+    right after a warp the Observatory can briefly serve a degraded
+    envelope without domains (live bundle consumables-affect_map_preserve-
+    3b9b80eadf3d474f recorded exactly ``{"schema_version": 1}`` there), so
+    preservation is asserted on the first stable read, never on one
+    immediate read that happens to race the domain rebuild.
+    """
     key = _affect_key_or_fail(ctx)
-    mid = ctx.snap()
+    mid = ctx.stable_snap()
     ctx.backend.warp(41)
-    after = ctx.snap()
+    after = ctx.stable_snap()
     ctx.assertions.extend(
         [
             _affect_visible(mid, key, present=True),
             evaluate_assertion("map_generation_changed", {}, before=mid, after=after),
             _affects_preserved("affects_preserved_across_warp", mid, after),
+            _affect_remaining_positive(after, key),
             _session_generations(mid, after, changed=False),
         ]
     )
@@ -1535,7 +1696,7 @@ class ConsumableScenarioRunner:
         if handler is None:  # pragma: no cover - guarded by SCENARIO_IDS validation
             raise ConsumableScenarioError("scenario_unknown", scenario_id)
         state = verifier_before.get("state")
-        affect_key = _declared_affect_key(setup, before)
+        affect_key = _resolve_declared_affect_key(backend, setup, before)
         ctx = _CaseContext(
             backend=backend,
             before=before,

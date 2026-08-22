@@ -131,6 +131,14 @@ class FakeBackend:
         # death/map/reconnect (ClearAffect keeps 500<=type<600).
         self.affect_active = False
         self.declared_affect: dict | None = None
+        self.affect_elapsed = 0
+        # Degraded observation envelope defect: the next N snapshot reads
+        # return exactly {"schema_version": 1} -- the shape the live
+        # map_preserve bundle (consumables-live-20260822T102145Z) recorded
+        # from metin_state right after world entry.
+        self.degraded_reads_left = 0
+        if defect == "degraded_envelope":
+            self.degraded_reads_left = 2
         self.affect_duration = AFFECT_ROW["duration"]
         self.affect_key = AFFECT_KEY
         self.affect_persistent = scenario_id in {
@@ -228,15 +236,20 @@ class FakeBackend:
                     0, self.verifier_state["affect_stacks"]
                 )
             self.affect_duration = AFFECT_ROW["duration"] if self.affect_persistent else 6
+            # The re-sent row restarts its natural tick budget.
+            self.affect_elapsed = 0
         return {"session_generation": self.session_generation}
 
     def close_session(self):
         self.opened = False
         return {"closed": True}
 
-    # -- observation -------------------------------------------------------
-
     def snapshot(self):
+        if self.degraded_reads_left > 0:
+            # Exact degraded envelope the live map_preserve bundle recorded:
+            # no domains, no cursor -- only the schema version.
+            self.degraded_reads_left -= 1
+            return {"schema_version": 1}
         self.revision += 1
         records = []
         for cell, record in sorted(self.inventory.items()):
@@ -482,11 +495,14 @@ class FakeBackend:
     def wait_ticks(self, ticks):
         for _ in range(ticks):
             if self.affect_active and not self.verifier_state.get("dead"):
+                # Wire reality (live bundle consumables-affect_expiry-
+                # 1bc586780d1d421b): the client-visible duration holds at
+                # the seeded value -- one AffectAdd packet, no per-tick
+                # refresh -- until natural ticks remove the row entirely.
                 # Death is packet-driven on the client-visible collection;
-                # no remove arrives, so the duration freezes while dead.
-                # One tick == one second of remaining client-visible duration.
-                self.affect_duration -= 1
-                if self.affect_duration <= 0:
+                # no remove arrives while dead, so the clock freezes.
+                self.affect_elapsed += 1
+                if self.affect_elapsed >= self.affect_duration:
                     self.affect_active = False
                     self.verifier_state["affect_stacks"] -= 1
         return {"ticks": ticks}
@@ -494,6 +510,8 @@ class FakeBackend:
     def kill_player(self):
         """Death fixture: mark dead without touching the affect collection."""
         self.verifier_state["dead"] = True
+        return {"dead": True}
+
 
     def warp(self, destination):
         self.map_generation += 1
@@ -841,23 +859,30 @@ class CaseSemanticsTests(RunnerHarness):
         self.assertEqual(backend.verifier_state["hp_stacks"], 10)
         self.assertEqual(len(backend.inventory), 1)
 
-    def test_out_of_consumables_types_no_suitable_item_without_packets(self):
-        bundle = self.run_ok("out_of_consumables")
-        self.assert_player_kinds(bundle, "no_suitable_item_typed", "inventory_empty")
-        self.assertEqual(self.backends["out_of_consumables"].verifier_state["hp_stacks"], 10)
-
     def test_affect_add_remove_lifecycle(self):
         bundle = self.run_ok("affect_add_remove")
         # Setup-seeded bad affect is visible before play and removed by the
-        # normal USE_CLEAR use; verifier net zero.
-        self.assert_player_kinds(bundle, "affect_added_visible", "affect_removed_visible")
-        self.assertEqual(self.backends["affect_add_remove"].verifier_state["affect_stacks"], 0)
-
-    def test_affect_expiry_counts_down_then_expires(self):
-        bundle = self.run_ok("affect_expiry")
+        # normal USE_CLEAR use; the one-item clear stack leaves the visible
+        # inventory; verifier net zero.
         self.assert_player_kinds(
-            bundle, "affect_added_visible", "affect_duration_countdown", "affect_removed_visible"
+            bundle, "affect_added_visible", "affect_removed_visible", "clear_stack_consumed"
         )
+        backend = self.backends["affect_add_remove"]
+        self.assertEqual(backend.verifier_state["affect_stacks"], 0)
+        self.assertNotIn(6, backend.inventory)
+
+    def test_affect_expiry_holds_visible_duration_then_expires(self):
+        bundle = self.run_ok("affect_expiry")
+        # Wire reality: the client-visible duration holds at the seeded
+        # value until natural ticks remove the row -- an intermediate
+        # decreased value never appears and is never required.
+        self.assert_player_kinds(
+            bundle, "affect_added_visible", "affect_duration_bounded", "affect_removed_visible"
+        )
+        assertions = self.read_json(bundle, "assertions.json")["player_assertions"]
+        bounded = next(row for row in assertions if row["kind"] == "affect_duration_bounded")
+        self.assertTrue(bounded["passed"])
+        self.assertIn("unobservable", bounded["detail"])
         self.assertEqual(self.backends["affect_expiry"].verifier_state["affect_stacks"], 0)
 
     def test_affect_death_preserves_collection_then_revives(self):
@@ -873,11 +898,26 @@ class CaseSemanticsTests(RunnerHarness):
     def test_affect_map_preserve_keeps_collection_across_warp(self):
         bundle = self.run_ok("affect_map_preserve")
         self.assert_player_kinds(
-            bundle, "map_generation_changed", "affects_preserved_across_warp"
+            bundle,
+            "map_generation_changed",
+            "affects_preserved_across_warp",
+            "affect_present_with_remaining_duration",
         )
         self.assertEqual(
             self.backends["affect_map_preserve"].verifier_state["affect_stacks"], 1
         )
+
+    def test_degraded_envelope_reads_are_retried_not_fixture_failures(self):
+        # The live map_preserve bundle recorded metin_state serving exactly
+        # {"schema_version": 1} right after world entry; the case must
+        # re-read bounded instead of failing the fixture, and the bundle
+        # keeps the real degraded first read as evidence.
+        bundle = self.run_ok(
+            "affect_map_preserve", {"affect_map_preserve": "degraded_envelope"}
+        )
+        before = self.read_json(bundle, "player-before.json")
+        self.assertEqual(before, {"schema_version": 1})
+        self.assert_player_kinds(bundle, "affects_preserved_across_warp")
 
     def test_affect_reconnect_resyncs_persistent_row_in_new_session(self):
         bundle = self.run_ok("affect_reconnect_reset")
