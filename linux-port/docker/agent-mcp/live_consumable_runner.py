@@ -175,6 +175,20 @@ AUTOHUNT_FAILURE_OUTCOMES = frozenset(
     }
 )
 
+#: Bounded multi-attempt death hunt for the affect-death case.  Grounded:
+#: run consumables-live-20260822T102145Z, bundle
+#: consumables-affect_death-3148dde1ac8a452d9b68a6388a49e29f -- one
+#: 800-radius hunt around spawn held a single attackable monster (578u
+#: away) yet terminalized ``no_target_timeout`` ~16 s in, so the job ended
+#: without death and the run failed ``death_not_reached``.  kill_player
+#: therefore re-arms wide-area bounded hunts until death or these bounds;
+#: every key maps onto the published metin_autohunt_start schema.
+KILL_PLAYER_MAX_ATTEMPTS = 6
+KILL_PLAYER_DEADLINE_S = 240.0
+KILL_PLAYER_AREA_RADIUS = 3500
+KILL_PLAYER_HUNT_DURATION_S = 45
+KILL_PLAYER_NO_TARGET_SECONDS = 20
+
 #: Naturally attainable level-one vitals per declared fixture profile.
 PROFILE_VITALS = {
     "consumable_nodelay": (400, 150),
@@ -1469,47 +1483,106 @@ class LiveConsumableBackend:
         is active.  Administrative mutation is sealed once player_actions
         begins, so this backend never kills via a privileged command; it
         drives the same bounded AutoHunt combat every other case uses and
-        waits for the client-visible ``player.dead`` transition.  Death not
-        reached within the bound is a typed failure of this scenario run,
-        never an excuse for an out-of-phase mutation.
+        waits for the client-visible ``player.dead`` transition.
+
+        Grounded defect (run consumables-live-20260822T102145Z, bundle
+        consumables-affect_death-3148dde1ac8a452d9b68a6388a49e29f): one
+        800-radius hunt around spawn saw a single attackable monster (578u
+        away) yet terminalized ``no_target_timeout`` ~16 s in, ending the
+        job without death.  Each attempt therefore re-snapshots the
+        position, arms one wide-area bounded hunt, and polls status until
+        the job turns terminal or the attempt bound passes; a terminal
+        without death re-arms.  Every ``metin_autohunt_start``/
+        ``metin_autohunt_status`` exchange is recorded into the returned
+        action evidence exactly like ``autohunt_cycle`` records its calls.
+        Death not reached within the attempts/deadline bound is a typed
+        failure of this scenario run, never an excuse for an out-of-phase
+        mutation.
         """
-        state = self.snapshot()
-        player = state.get("player") or {}
-        center = {"x": player.get("x", 0), "y": player.get("y", 0)}
-        identity = state.get("map_identity") or {}
-        area: dict[str, Any] = {"type": "circle", "center": center, "radius": 800}
-        map_index = identity.get("map_index")
-        if isinstance(map_index, int) and not isinstance(map_index, bool):
-            area["map_index"] = map_index
-        config = {
-            "area": area,
-            "duration_seconds": 120,
-            "stop_conditions": {"no_target_seconds": 15},
-            # No recovery: the hunt must be allowed to end in death.
-            "finish": {"send_stop": True},
-        }
-        started = self.request(
-            "metin_autohunt_start", {"character": self.character, "config": config}
-        )
-        job_id = started.get("job_id")
-        deadline = time.monotonic() + 150.0
-        while time.monotonic() < deadline:
-            status = self.request(
-                "metin_autohunt_status",
-                {"character": self.character, **({"job_id": job_id} if job_id else {})},
+        deadline = time.monotonic() + KILL_PLAYER_DEADLINE_S
+        attempts = 0
+        exchanges: list[dict[str, Any]] = []
+        while attempts < KILL_PLAYER_MAX_ATTEMPTS and time.monotonic() < deadline:
+            attempts += 1
+            state = self.snapshot()
+            player = state.get("player") or {}
+            if bool(player.get("dead")):
+                return self._kill_player_evidence(attempts, exchanges)
+            identity = state.get("map_identity") or {}
+            area: dict[str, Any] = {
+                "type": "circle",
+                "center": {"x": player.get("x", 0), "y": player.get("y", 0)},
+                "radius": KILL_PLAYER_AREA_RADIUS,
+            }
+            map_index = identity.get("map_index")
+            if isinstance(map_index, int) and not isinstance(map_index, bool):
+                area["map_index"] = map_index
+            config = {
+                "area": area,
+                "duration_seconds": KILL_PLAYER_HUNT_DURATION_S,
+                "stop_conditions": {"no_target_seconds": KILL_PLAYER_NO_TARGET_SECONDS},
+                # No recovery: the hunt must be allowed to end in death.
+                "finish": {"send_stop": True},
+            }
+            started = self.request(
+                "metin_autohunt_start", {"character": self.character, "config": config}
             )
-            current = self.snapshot().get("player") or {}
-            if current.get("dead") is True:
-                self.request("metin_autohunt_cancel", {"character": self.character})
-                return {"dead": True}
-            if status.get("state") in AUTOHUNT_TERMINAL_STATES:
-                break
-            self._sleep(1.0)
+            exchanges.append(_hunt_exchange("metin_autohunt_start", started))
+            job_id = started.get("job_id")
+            attempt_deadline = min(
+                deadline,
+                time.monotonic()
+                + KILL_PLAYER_HUNT_DURATION_S
+                + KILL_PLAYER_NO_TARGET_SECONDS,
+            )
+            while True:
+                status = self.request(
+                    "metin_autohunt_status",
+                    {
+                        "character": self.character,
+                        **({"job_id": job_id} if job_id else {}),
+                    },
+                )
+                exchanges.append(_hunt_exchange("metin_autohunt_status", status))
+                if (self.snapshot().get("player") or {}).get("dead") is True:
+                    self.request("metin_autohunt_cancel", {"character": self.character})
+                    return self._kill_player_evidence(attempts, exchanges)
+                if status.get("state") in AUTOHUNT_TERMINAL_STATES:
+                    break
+                if time.monotonic() >= attempt_deadline:
+                    # Outliving its own published bounds: release the job
+                    # lease so the next attempt can arm.
+                    self.request("metin_autohunt_cancel", {"character": self.character})
+                    break
+                self._sleep(1.0)
         raise ConsumableScenarioError(
             "death_not_reached",
-            "bounded combat did not produce a client-visible death",
+            "bounded multi-attempt combat did not produce a client-visible "
+            f"death ({attempts} hunt attempt(s) within "
+            f"{KILL_PLAYER_DEADLINE_S:.0f}s)",
             failure_kind="implementation_defect",
         )
+
+    def _kill_player_evidence(
+        self, attempts: int, exchanges: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        """Client-visible death evidence in the ``autohunt_cycle``
+        vocabulary: the bounded exchange rows beside the shared lease
+        identity, never raw payloads."""
+        return {
+            "ok": True,
+            "dead": True,
+            "terminal_reason": "player_dead",
+            "accepted_intent": True,
+            "attempts": attempts,
+            "autohunt_exchanges": exchanges,
+            "nested_recovery": False,
+            "lease_owner": self._owner,
+            "competing_controller": False,
+            "packet_summaries": [],
+            "deltas": [],
+        }
+
 
     def warp(self, destination: int) -> dict[str, Any]:
         portal = self.portals.get(str(destination))
@@ -1773,6 +1846,17 @@ class LiveConsumableBackend:
                 failure_kind="environment_defect",
             )
         return {"removed": True}
+
+
+def _hunt_exchange(tool: str, result: Mapping[str, Any]) -> dict[str, Any]:
+    """One bounded action-evidence row for an automation exchange.  Only
+    published autohunt.py surface fields cross; never raw payloads."""
+    row: dict[str, Any] = {"tool": tool, "ok": bool(result.get("ok", True))}
+    for key in ("job_id", "state", "reason", "final_state", "stop_reason"):
+        value = result.get(key)
+        if value is not None:
+            row[key] = value
+    return row
 
 
 def _typed_action(result: Mapping[str, Any]) -> dict[str, Any]:

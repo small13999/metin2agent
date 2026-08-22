@@ -814,32 +814,50 @@ class CommandSequenceTests(unittest.TestCase):
     def test_kill_player_uses_player_plane_only(self):
         """Death is proven through AutoHunt combat, never an admin command."""
         session = FakeSession()
+        hunted = {"status_seen": False}
 
         def scripted(tool, arguments, timeout=120.0):
             if tool == "metin_autohunt_status":
+                hunted["status_seen"] = True
                 return {"state": "failed", "stop_reason": "player_dead"}
             if tool == "metin_state":
                 return {
                     "ok": True,
                     "map_generation": 1,
-                    "player": {"x": 100, "y": 200, "dead": True},
+                    "player": {
+                        "x": 100,
+                        "y": 200,
+                        # Dead only once the hunt is running: the kill
+                        # comes from the combat job, never from setup.
+                        "dead": hunted["status_seen"],
+                    },
                 }
             return {"ok": True}
 
         self.backend.session = session
         self.backend.request = mock.Mock(side_effect=scripted)
         result = self.backend.kill_player()
-        self.assertEqual(result, {"dead": True})
-        tools = [call[0][0] for call in self.backend.request.call_args_list]
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["dead"])
+        tools = [call.args[0] for call in self.backend.request.call_args_list]
         self.assertIn("metin_autohunt_start", tools)
         # No container exec command was issued for a kill.
         self.assertEqual(self.backend._runner, subprocess.run)
 
     def test_death_not_reached_is_typed(self):
+        """Every hunt terminalizes without death; the bound exhausts typed."""
         session = FakeSession()
         self.backend.session = session
 
         def never_dead(tool, arguments, timeout=120.0):
+            if tool == "metin_autohunt_status":
+                return {
+                    "ok": True,
+                    "state": "failed",
+                    "reason": "no_target_timeout",
+                    "final_state": "failed",
+                    "stop_reason": "no_target_timeout",
+                }
             if tool == "metin_state":
                 return {
                     "ok": True,
@@ -849,6 +867,7 @@ class CommandSequenceTests(unittest.TestCase):
             return {"ok": True}
 
         self.backend.request = mock.Mock(side_effect=never_dead)
+        self.backend._sleep = lambda *_: None
         # The production loop is deadline-bounded; the test compresses the
         # monotonic clock so the bound is reached immediately.
         virtual = iter(range(0, 10_000, 200))
@@ -856,6 +875,193 @@ class CommandSequenceTests(unittest.TestCase):
             with self.assertRaises(ConsumableScenarioError) as caught:
                 self.backend.kill_player()
         self.assertEqual(caught.exception.code, "death_not_reached")
+
+    def test_dies_on_first_attempt(self):
+        """The recorded live defect shape: one wide-area hunt whose target
+        dies.  Death is proven from ``player.dead`` alone and every
+        autohunt exchange lands in the action evidence."""
+        session = FakeSession()
+        status_payload = {
+            "ok": True,
+            "active": False,
+            "job_id": "job-1",
+            "state": "failed",
+            "reason": "player_dead",
+            "kills": 1,
+            "final_state": "failed",
+            "stop_reason": "player_dead",
+        }
+        started_flag = {"hunt": False}
+
+        def scripted(tool, arguments, timeout=120.0):
+            if tool == "metin_autohunt_start":
+                return {
+                    "ok": True,
+                    "job_id": "job-1",
+                    "state": "initializing",
+                    "config": {},
+                }
+            if tool == "metin_autohunt_status":
+                started_flag["hunt"] = True
+                return dict(status_payload)
+            if tool == "metin_state":
+                # The combat killed the player mid-hunt: the snapshot flips
+                # to dead as soon as the job is armed.
+                return {
+                    "ok": True,
+                    "map_generation": 1,
+                    "map_identity": {"map_index": 41},
+                    "player": {
+                        "x": 100,
+                        "y": 200,
+                        "dead": bool(started_flag["hunt"]),
+                    },
+                }
+            return {"ok": True}
+
+        self.backend.session = session
+        request = mock.Mock(side_effect=scripted)
+        self.backend.request = request
+        self.backend._sleep = lambda *_: None
+        result = self.backend.kill_player()
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["terminal_reason"], "player_dead")
+        self.assertEqual(result["attempts"], 1)
+        tools = [row["tool"] for row in result["autohunt_exchanges"]]
+        self.assertIn("metin_autohunt_start", tools)
+        self.assertIn("metin_autohunt_status", tools)
+        start_row = next(
+            row
+            for row in result["autohunt_exchanges"]
+            if row["tool"] == "metin_autohunt_start"
+        )
+        self.assertEqual(start_row["job_id"], "job-1")
+        # The armed config is exactly the schema-published surface.
+        (start_call,) = [
+            call
+            for call in request.call_args_list
+            if call.args[0] == "metin_autohunt_start"
+        ]
+        config = start_call.args[1]["config"]
+        self.assertEqual(config["area"]["radius"], lcr.KILL_PLAYER_AREA_RADIUS)
+        self.assertEqual(config["duration_seconds"], lcr.KILL_PLAYER_HUNT_DURATION_S)
+        self.assertEqual(
+            config["stop_conditions"],
+            {"no_target_seconds": lcr.KILL_PLAYER_NO_TARGET_SECONDS},
+        )
+        self.assertEqual(config["finish"], {"send_stop": True})
+        self.assertEqual(config["area"]["center"], {"x": 100, "y": 200})
+        self.assertEqual(config["area"]["map_index"], 41)
+
+    def test_rearms_after_no_target_terminal_until_death(self):
+        """Grounded bundle shape (consumables-affect_death-3148dde1ac8a...):
+        the first hunt terminalizes no_target_timeout without death, the
+        re-armed second hunt produces it.  Each attempt re-snapshots the
+        position before arming."""
+        statuses = iter(
+            [
+                {
+                    "ok": True,
+                    "state": "failed",
+                    "reason": "no_target_timeout",
+                    "final_state": "failed",
+                    "stop_reason": "no_target_timeout",
+                },
+                {
+                    "ok": True,
+                    "state": "failed",
+                    "reason": "player_dead",
+                    "final_state": "failed",
+                    "stop_reason": "player_dead",
+                },
+            ]
+        )
+        centers: list[dict] = []
+        statuses_done: list[dict] = []
+
+        def scripted(tool, arguments, timeout=120.0):
+            if tool == "metin_autohunt_start":
+                centers.append(arguments["config"]["area"]["center"])
+                return {
+                    "ok": True,
+                    "job_id": f"job-{len(centers)}",
+                    "state": "initializing",
+                    "config": {},
+                }
+            if tool == "metin_autohunt_status":
+                statuses_done.append({})
+                return dict(next(statuses))
+            if tool == "metin_state":
+                # The player drifts between attempts: each re-arm must
+                # center on the fresh snapshot.  Death lands only during
+                # the second hunt, so the first terminal genuinely rearms.
+                x = centers[-1]["x"] + 5 if centers else 100
+                y = centers[-1]["y"] + 7 if centers else 200
+                return {
+                    "ok": True,
+                    "map_generation": 1,
+                    "map_identity": {"map_index": 41},
+                    "player": {"x": x, "y": y, "dead": len(statuses_done) >= 2},
+                }
+            return {"ok": True}
+
+        self.backend.request = mock.Mock(side_effect=scripted)
+        self.backend._sleep = lambda *_: None
+        result = self.backend.kill_player()
+        self.assertEqual(result["attempts"], 2)
+        self.assertEqual(result["terminal_reason"], "player_dead")
+        starts = [row for row in result["autohunt_exchanges"] if row["tool"] == "metin_autohunt_start"]
+        self.assertEqual([row["job_id"] for row in starts], ["job-1", "job-2"])
+        # Attempt two centered on attempt one's post-hunt snapshot, not the
+        # original spawn position.
+        self.assertEqual(centers[1], {"x": centers[0]["x"] + 5, "y": centers[0]["y"] + 7})
+        reasons = [
+            row.get("stop_reason")
+            for row in result["autohunt_exchanges"]
+            if row["tool"] == "metin_autohunt_status"
+        ]
+        self.assertIn("no_target_timeout", reasons)
+        self.assertIn("player_dead", reasons)
+
+    def test_exhausts_attempts_typed(self):
+        """Six terminal hunts without death exhaust the bound into one typed
+        ``death_not_reached`` -- never an unbounded retry loop."""
+        session = FakeSession()
+        starts: list[dict] = []
+
+        def scripted(tool, arguments, timeout=120.0):
+            if tool == "metin_autohunt_start":
+                starts.append(dict(arguments))
+                return {
+                    "ok": True,
+                    "job_id": f"job-{len(starts)}",
+                    "state": "initializing",
+                    "config": {},
+                }
+            if tool == "metin_autohunt_status":
+                return {
+                    "ok": True,
+                    "state": "completed",
+                    "reason": "bound_reached",
+                    "final_state": "completed",
+                    "stop_reason": "bound_reached",
+                }
+            if tool == "metin_state":
+                return {
+                    "ok": True,
+                    "map_generation": 1,
+                    "player": {"x": 100, "y": 200, "dead": False},
+                }
+            return {"ok": True}
+
+        self.backend.request = mock.Mock(side_effect=scripted)
+        self.backend._sleep = lambda *_: None
+        with mock.patch.object(lcr.time, "monotonic", lambda: 0.0):
+            with self.assertRaises(ConsumableScenarioError) as caught:
+                self.backend.kill_player()
+        self.assertEqual(caught.exception.code, "death_not_reached")
+        self.assertEqual(len(starts), lcr.KILL_PLAYER_MAX_ATTEMPTS)
+
 
     def test_server_trace_size_reads_stat_inside_game_container(self):
         runner = RecordingRunner(outputs={"%s": "4096\n"})
