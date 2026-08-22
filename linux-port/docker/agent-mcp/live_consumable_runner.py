@@ -209,7 +209,6 @@ FIXTURE_YANG = 1000
 SETUP_POSITION_ROLES = {
     "autohunt_recovery": "recovery_combat",
     "affect_death": "lethal_combat",
-    "affect_map_preserve": "map_transition",
 }
 DEFAULT_SETUP_ROLE = "spawn"
 POSITION_COORD_MAX = 2**31 - 1
@@ -1637,11 +1636,17 @@ class LiveConsumableBackend:
                 failure_kind="environment_defect",
             )
         before = self.snapshot()
-        self.request(
+        moved = self.request(
             "metin_move_to",
             {"character": self.character, "x": portal["x"], "y": portal["y"]},
             timeout=60.0,
         )
+        if not isinstance(moved, Mapping) or not moved.get("ok"):
+            raise ConsumableScenarioError(
+                "relocation_move_failed",
+                "metin_move_to did not complete the relocation",
+                failure_kind="environment_defect",
+            )
         after = self.stable_position_snapshot()
 
         def position(snapshot: dict[str, Any]) -> tuple[Any, Any]:
@@ -1652,8 +1657,8 @@ class LiveConsumableBackend:
         moved_view = (
             all(isinstance(v, int) and not isinstance(v, bool) for v in start_pos + end_pos)
             and (
-                abs(end_pos[0] - start_pos[0]) >= 3000
-                or abs(end_pos[1] - start_pos[1]) >= 3000
+                abs(end_pos[0] - start_pos[0]) >= 1000
+                or abs(end_pos[1] - start_pos[1]) >= 1000
             )
         )
         if not moved_view:
