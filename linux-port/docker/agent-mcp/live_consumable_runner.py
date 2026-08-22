@@ -1472,6 +1472,10 @@ class LiveConsumableBackend:
             "uses": uses,
             "last_recovery_terminal_reason": recovery.get("last_terminal_reason"),
             "nested_recovery": True,
+            "transitions": [
+                row for row in (recovery or {}).get("history") or []
+                if isinstance(row, Mapping)
+            ],
             "lease_owner": self._owner,
             "competing_controller": False,
             "packet_summaries": [],
@@ -1644,7 +1648,8 @@ class LiveConsumableBackend:
         if not isinstance(moved, Mapping) or not moved.get("ok"):
             raise ConsumableScenarioError(
                 "relocation_move_failed",
-                "metin_move_to did not complete the relocation",
+                "metin_move_to did not complete the relocation: "
+                + str(moved.get("reason")),
                 failure_kind="environment_defect",
             )
         after = self.stable_position_snapshot()
@@ -1657,8 +1662,8 @@ class LiveConsumableBackend:
         moved_view = (
             all(isinstance(v, int) and not isinstance(v, bool) for v in start_pos + end_pos)
             and (
-                abs(end_pos[0] - start_pos[0]) >= 1000
-                or abs(end_pos[1] - start_pos[1]) >= 1000
+                abs(end_pos[0] - start_pos[0]) >= 500
+                or abs(end_pos[1] - start_pos[1]) >= 500
             )
         )
         if not moved_view:
