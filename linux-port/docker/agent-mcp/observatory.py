@@ -183,6 +183,7 @@ CONDITION_KINDS = frozenset(
         "affect_removed",
         "player_point_threshold",
         "map_generation_changed",
+        "player_position_displaced",
         "no_relevant_state_changed",
     }
 )

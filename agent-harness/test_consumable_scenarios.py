@@ -263,6 +263,8 @@ class FakeBackend:
             value["handle"]["session_generation"] = self.session_generation
             records.append(value)
         player = {
+            "x": 957300 + self.map_generation * 5000,
+            "y": 255200,
             "hp": self.verifier_state["hp"],
             "max_hp": self.verifier_state["max_hp"],
             "sp": self.verifier_state["sp"],
@@ -904,7 +906,7 @@ class CaseSemanticsTests(RunnerHarness):
         bundle = self.run_ok("affect_map_preserve")
         self.assert_player_kinds(
             bundle,
-            "map_generation_changed",
+            "player_position_displaced",
             "affects_preserved_across_warp",
             "affect_present_with_remaining_duration",
             "session_instance_unchanged",

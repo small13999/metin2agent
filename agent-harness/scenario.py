@@ -25,9 +25,8 @@ This module belongs to the host-side Development Lab. The player MCP server
 MUST NOT import it (DEVELOPMENT-TOOLKIT.md, trust architecture).
 """
 
-from __future__ import annotations
-
-from typing import Any
+import math
+from typing import Any, Mapping
 
 from benchmark_control import isoformat
 
@@ -60,6 +59,7 @@ OBSERVATORY_CONDITION_KINDS = (
     "actor_disappeared_or_dead",
     "player_point_threshold",
     "map_generation_changed",
+    "player_position_displaced",
     "no_relevant_state_changed",
 )
 #: Lab-side extensions: canonical-snapshot completeness and verifier-plane
@@ -118,6 +118,7 @@ _ASSERTION_PARAMS: dict[str, tuple[str, ...]] = {
     "yang_changed": (),
     "actor_disappeared_or_dead": ("key",),
     "player_point_threshold": ("field", "minimum"),
+    "player_position_displaced": ("minimum_distance",),
     "map_generation_changed": (),
     "no_relevant_state_changed": (),
     "verifier_field_equal": ("field", "expected"),
@@ -545,6 +546,30 @@ def _evaluate(kind: str, a: dict[str, Any], *, before, after, verifier_before, v
         new_map = _int_or_none((after or {}).get("map_generation"))
         passed = old_map is not None and new_map is not None and old_map != new_map
         return {"kind": kind, "passed": passed, "detail": f"{old_map!r}->{new_map!r}"}
+
+    if kind == "player_position_displaced":
+        def _pos(snapshot: Any) -> tuple[float, float] | None:
+            player = (snapshot or {}).get("player")
+            if not isinstance(player, Mapping):
+                return None
+            x, y = player.get("x"), player.get("y")
+            if isinstance(x, bool) or isinstance(y, bool):
+                return None
+            if not isinstance(x, int) or not isinstance(y, int):
+                return None
+            return (float(x), float(y))
+
+        start, end = _pos(before), _pos(after)
+        if start is None or end is None:
+            return {"kind": kind, "passed": False, "detail": "position unavailable"}
+        distance = math.hypot(end[0] - start[0], end[1] - start[1])
+        minimum = a["minimum_distance"]
+        passed = distance >= minimum
+        return {
+            "kind": kind,
+            "passed": passed,
+            "detail": f"displacement {distance:.0f}u >= {minimum}u",
+        }
 
     if kind == "no_relevant_state_changed":
         domains = a.get("domains", list(SNAPSHOT_DOMAINS))

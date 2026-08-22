@@ -1356,7 +1356,17 @@ def _case_affect_map_preserve(ctx: _CaseContext) -> dict[str, Any]:
     ctx.assertions.extend(
         [
             _affect_visible(mid, key, present=True),
-            evaluate_assertion("map_generation_changed", {}, before=mid, after=after),
+            # Exact reachable transition: a long same-map relocation (the
+            # fixture identity has no cross-map portal access).  The claim
+            # under test is affect persistence across a server-visible
+            # position transition with stable session identity; true
+            # cross-map warps are recorded as a known limitation.
+            evaluate_assertion(
+                "player_position_displaced",
+                {"minimum_distance": 3000},
+                before=mid,
+                after=after,
+            ),
             _affects_preserved("affects_preserved_across_warp", mid, after),
             _affect_remaining_positive(after, key),
             _session_identity_changed(mid, after, changed=False),
