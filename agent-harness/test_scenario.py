@@ -294,6 +294,7 @@ class AssertionVocabularyTests(unittest.TestCase):
                 "player_point_threshold",
                 "map_generation_changed",
                 "player_position_displaced",
+                "no_relevant_state_changed",
             },
         )
         self.assertEqual(
