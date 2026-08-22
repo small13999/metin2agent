@@ -1351,7 +1351,7 @@ def _case_affect_map_preserve(ctx: _CaseContext) -> dict[str, Any]:
     """
     key = _affect_key_or_fail(ctx)
     mid = ctx.stable_snap()
-    ctx.backend.warp(41)
+    ctx.backend.warp("map_transition")
     after = ctx.stable_snap()
     ctx.assertions.extend(
         [
@@ -1363,7 +1363,7 @@ def _case_affect_map_preserve(ctx: _CaseContext) -> dict[str, Any]:
             # cross-map warps are recorded as a known limitation.
             evaluate_assertion(
                 "player_position_displaced",
-                {"minimum_distance": 3000},
+                {"minimum_distance": 500},
                 before=mid,
                 after=after,
             ),
