@@ -1650,7 +1650,7 @@ class LiveConsumableBackend:
 
         start_pos, end_pos = position(before), position(after)
         moved_view = (
-            all(isinstance(v, int) and not isinstance(v, bool) for v in start_pos  end_pos)
+            all(isinstance(v, int) and not isinstance(v, bool) for v in start_pos + end_pos)
             and (
                 abs(end_pos[0] - start_pos[0]) >= 3000
                 or abs(end_pos[1] - start_pos[1]) >= 3000
