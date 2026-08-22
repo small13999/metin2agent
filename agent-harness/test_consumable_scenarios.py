@@ -65,6 +65,20 @@ AFFECT_ROW = {
 }
 AFFECT_KEY = (1, 2)
 
+#: Exact engine-granted world-entry row: input_login.cpp
+#: ReviveInvisible(5) adds this type-215 affect to every character, so
+#: client-visible collections always carry it beside any seeded fixture
+#: row and resolution must target the declared key, not a row count.
+REVIVE_INVISIBLE_ROW = {
+    "type": 215,
+    "apply_on": 0,
+    "apply_value": 0,
+    "flag": 28,
+    "duration": 5,
+    "sp_cost": 0,
+    "generation": 1,
+}
+
 USAGE_BY_VNUM = {27001: "hp_nodelay", 27004: "sp_nodelay", 27002: "hp_delayed", 27005: "sp_delayed"}
 
 
@@ -116,6 +130,7 @@ class FakeBackend:
         # drive add_remove + expiry; a persistent type 500..599 row drives
         # death/map/reconnect (ClearAffect keeps 500<=type<600).
         self.affect_active = False
+        self.declared_affect: dict | None = None
         self.affect_duration = AFFECT_ROW["duration"]
         self.affect_key = AFFECT_KEY
         self.affect_persistent = scenario_id in {
@@ -175,12 +190,20 @@ class FakeBackend:
             if not self.affect_persistent:
                 self.affect_duration = 6
             self.verifier_state["affect_stacks"] += 1
+            self.declared_affect = {
+                "type": self.affect_key[0],
+                "apply_on": self.affect_key[1],
+                "duration": self.affect_duration,
+            }
 
     # -- Lab lifecycle -----------------------------------------------------
 
     def setup(self, profile):
         self.profile = profile
-        return {"profile": profile, "inventory_records": len(self.inventory)}
+        summary = {"profile": profile, "inventory_records": len(self.inventory)}
+        if self.declared_affect is not None:
+            summary["seeded_affect"] = dict(self.declared_affect)
+        return summary
 
     def allocate_traces(self):
         if self.defect == "trace_lane_not_ready":
@@ -258,6 +281,9 @@ class FakeBackend:
                 )
             },
         }
+        # Every world-entry collection also carries the engine-granted
+        # revive-invisible noise row beside any seeded fixture row.
+        affects = [dict(REVIVE_INVISIBLE_ROW)]
         if self.affect_active:
             row = affect_row(duration=self.affect_duration)
             row["type"], row["apply_on"] = self.affect_key
@@ -269,7 +295,8 @@ class FakeBackend:
                 "view_revision": self.revision,
                 "session_generation": self.session_generation,
             }
-            snapshot["affects"] = [row]
+            affects.append(row)
+        snapshot["affects"] = affects
         return snapshot
 
     # -- knowledge and semantic actions --------------------------------------
@@ -868,6 +895,47 @@ class CaseSemanticsTests(RunnerHarness):
         self.assertEqual(
             self.backends["consumable_restart_persistence"].verifier_state["hp_stacks"], 9
         )
+
+
+class DeclaredAffectResolutionTests(RunnerHarness):
+    """The declared wire key resolves from the setup manifest's
+    ``seeded_affect`` against the engine-granted revive-invisible noise
+    row; removing the seeded row still fails typed."""
+
+    def test_every_affect_case_resolves_seed_beside_revive_noise(self):
+        for scenario_id in sorted(_AFFECTED_CASES):
+            with self.subTest(scenario_id=scenario_id):
+                bundle = self.run_ok(scenario_id)
+                manifest = self.read_json(bundle, "manifest.json")
+                self.assertEqual(
+                    manifest["setup"]["seeded_affect"]["type"],
+                    self.backends[scenario_id].affect_key[0],
+                )
+
+    def test_missing_seed_row_fails_typed_against_revive_noise(self):
+        class SeedlessSnapshotBackend(FakeBackend):
+            """Declares the seed administratively but never shows it."""
+
+            def snapshot(self):
+                snap = super().snapshot()
+                snap["affects"] = [
+                    row
+                    for row in snap.get("affects", [])
+                    if row.get("type") == REVIVE_INVISIBLE_ROW["type"]
+                ]
+                return snap
+
+        backend = SeedlessSnapshotBackend("affect_add_remove")
+        summary = ConsumableScenarioRunner(
+            backend_factory=lambda scenario_id: backend,
+            evidence_root=self.root,
+            namespace={"login": "m2l0123456789", "character": "M2L0123456789"},
+        ).run_one("affect_add_remove")
+        self.assertFalse(summary["success"])
+        failure = summary["failure"]
+        self.assertEqual(failure["kind"], "fixture_defect")
+        self.assertIn("affect_setup_missing", failure["detail"])
+        self.assertIn("1/2", failure["detail"])
 
 
 class FailurePathTests(RunnerHarness):

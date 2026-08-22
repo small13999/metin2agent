@@ -121,6 +121,7 @@ VERIFIER_SETTLE_POLL_S = 3.0
 REQUIRED_LIVE_TOOLS = frozenset(
     {
         "metin_state",
+        "metin_changes",
         "metin_knowledge_metadata",
         "metin_knowledge_item",
         "metin_use_consumable",
@@ -170,6 +171,17 @@ AFFECT_SEED_CASES = frozenset(
 #: Bounded client-visible duration (ticks) an ordinary bad affect may carry;
 #: longer rows cannot prove natural expiry inside the sealed player phase.
 AFFECT_DURATION_CEILING = 30
+
+#: Bounded wait for the seeded row's post-login GC add at world entry;
+#: LoadAffect fires on a one-second login event behind the ready gate.
+AFFECT_WORLD_ENTRY_WAIT_S = 30.0
+
+#: Every character receives the engine-granted revive-invisible affect at
+#: world entry (exact r40250 input_login.cpp ReviveInvisible(5): type 215,
+#: apply_on 0, flag 28, duration 5), so client collections always carry
+#: this noise row beside any seeded fixture row; resolution targets the
+#: exact declared key only.
+AFFECT_REVIVE_INVISIBLE_TYPE = 215
 #: Exact Jinno creation point (server/game/src/start_position.cpp); the
 #: spawn fallback for scenarios without a dedicated combat/transition role.
 FIXTURE_MAP_INDEX = 41
@@ -270,6 +282,39 @@ class _CredentialShim:
         self.bot_login = login
         self.bot_password = password
         self.bot_character = character
+
+
+def _visible_declared_affect(affects: Any, affect_type: int, apply_on: int) -> bool:
+    """Exact declared wire key among canonical snapshot rows.  The
+    engine-granted revive-invisible row never satisfies the lookup."""
+    if not isinstance(affects, list):
+        return False
+    return any(
+        isinstance(row, Mapping)
+        and row.get("type") != AFFECT_REVIVE_INVISIBLE_TYPE
+        and row.get("type") == affect_type
+        and row.get("apply_on") == apply_on
+        for row in affects
+    )
+
+
+def _added_declared_affect(events: Any, affect_type: int, apply_on: int) -> bool:
+    """Typed ``affect_added`` delta for the declared key, mirroring the
+    exact Observatory event shape: ``data.affect`` is the canonical record."""
+    if not isinstance(events, list):
+        return False
+    for event in events:
+        if not isinstance(event, Mapping) or event.get("type") != "affect_added":
+            continue
+        data = event.get("data")
+        affect = data.get("affect") if isinstance(data, Mapping) else None
+        if (
+            isinstance(affect, Mapping)
+            and affect.get("type") == affect_type
+            and affect.get("apply_on") == apply_on
+        ):
+            return True
+    return False
 
 
 class LiveConsumableBackend:
@@ -1044,26 +1089,69 @@ class LiveConsumableBackend:
         if self.scenario_id in AFFECT_SEED_CASES:
             # LoadAffect runs on a one-second login event; the seeded row
             # reaches the client collection shortly after world entry.  Wait
-            # bounded for the exact wire key -- never assume immediate
-            # visibility, never mutate administratively.
-            deadline = time.monotonic() + 15.0
-            while time.monotonic() < deadline:
-                affects = state.get("affects") or []
-                if any(
-                    row.get("type") == self.affect_type
-                    and row.get("apply_on") == self.affect_apply_on
-                    for row in affects
-                    if isinstance(row, dict)
+            # bounded for the exact declared wire key -- directly in the
+            # canonical snapshot or as the typed ``affect_added`` delta since
+            # the session cursor -- never assuming immediate visibility and
+            # never mutating administratively.  World entry also grants every
+            # character the engine's revive-invisible row (input_login.cpp
+            # ReviveInvisible(5), type 215), so extra rows are normal noise.
+            deadline = time.monotonic() + AFFECT_WORLD_ENTRY_WAIT_S
+            cursor: Any = state.get("cursor") if isinstance(state, Mapping) else None
+            degraded_reads = 0
+            while True:
+                affects = (
+                    state.get("affects") if isinstance(state, Mapping) else None
+                )
+                if _visible_declared_affect(
+                    affects, self.affect_type, self.affect_apply_on
                 ):
                     break
+                if cursor is not None:
+                    page = self.request(
+                        "metin_changes",
+                        {
+                            "character": self.character,
+                            "cursor": cursor,
+                            "domains": ["affects"],
+                        },
+                    )
+                    events = page.get("events") if isinstance(page, Mapping) else None
+                    if _added_declared_affect(
+                        events, self.affect_type, self.affect_apply_on
+                    ):
+                        break
+                    next_cursor = (
+                        page.get("next_cursor")
+                        if isinstance(page, Mapping)
+                        else None
+                    )
+                    if isinstance(next_cursor, Mapping):
+                        cursor = next_cursor
+                if not isinstance(affects, list):
+                    # Degraded observation envelope: retry once, then this
+                    # is an environment defect, not a fixture defect.
+                    degraded_reads += 1
+                    if degraded_reads > 1:
+                        raise ConsumableScenarioError(
+                            "affect_state_unreadable",
+                            "metin_state repeatedly returned no affects array",
+                            failure_kind="environment_defect",
+                        )
+                else:
+                    degraded_reads = 0
+                if time.monotonic() >= deadline:
+                    raise ConsumableScenarioError(
+                        "affect_setup_missing",
+                        "seeded affect was not re-sent at world entry within the bound",
+                        failure_kind="fixture_defect",
+                    )
                 self._sleep(0.5)
                 state = self.request("metin_state", {"character": self.character})
-            else:
-                raise ConsumableScenarioError(
-                    "affect_setup_missing",
-                    "seeded affect was not re-sent at world entry within the bound",
-                    failure_kind="fixture_defect",
+                fresh_cursor = (
+                    state.get("cursor") if isinstance(state, Mapping) else None
                 )
+                if isinstance(fresh_cursor, Mapping):
+                    cursor = fresh_cursor
         if self.trace is not None and self.trace.phase != PHASE_PLAYER_ACTIONS:
             # One trace session covers the whole scenario; reconnects reuse
             # the already-sealed readiness gate.

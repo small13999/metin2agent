@@ -69,16 +69,6 @@ _DELAYED_CASES = frozenset(
 )
 _FULL_CASES = frozenset({"hp_full_reject", "sp_full_reject"})
 _DEATH_CASES = frozenset({"affect_death"})
-_AFFECT_GRANT_CASES = frozenset(
-    {
-        "affect_add_remove",
-        "affect_expiry",
-        "affect_death",
-        "affect_map_preserve",
-        "affect_reconnect_reset",
-    }
-)
-
 #: Client-visible affect wire fields (exact r40250 GC headers 126/127).
 _AFFECT_FIELDS = ("type", "apply_on", "apply_value", "flag", "duration", "sp_cost")
 
@@ -86,6 +76,12 @@ _AFFECT_FIELDS = ("type", "apply_on", "apply_value", "flag", "duration", "sp_cos
 #: administrative setup; anything longer cannot prove natural expiry inside
 #: the sealed player phase.
 AFFECT_DURATION_CEILING = 30
+
+#: Every character receives the engine-granted revive-invisible affect at
+#: world entry (exact r40250 input_login.cpp ReviveInvisible(5): type 215,
+#: apply_on 0, duration 5), so the first client-visible collection always
+#: carries this noise row next to any seeded fixture row.
+_REVIVE_INVISIBLE_AFFECT_TYPE = 215
 
 #: Stable allowlisted error codes for unexpected backend failures.  Raw
 #: exception text never enters evidence; only the class name maps onto one
@@ -966,25 +962,44 @@ def _case_out_of_consumables(ctx: _CaseContext) -> dict[str, Any]:
 
 
 def _declared_affect_key(
-    scenario_id: str, before: Mapping[str, Any]
+    setup: Mapping[str, Any], before: Mapping[str, Any]
 ) -> tuple[int, int] | None:
-    """The affect wire key administrative setup seeded, as observed in the
-    first client-visible snapshot.  Affect cases require exactly one seeded
-    row; its absence is a fixture defect, never a guessed key."""
-    if scenario_id not in _AFFECT_GRANT_CASES and scenario_id != "affect_add_remove":
+    """The affect wire key administrative setup declared through its
+    ``seeded_affect`` manifest entry, proven client-visible in the first
+    snapshot by exact ``(type, apply_on)`` match.  World entry also grants
+    every character the engine's revive-invisible row (type 215), which is
+    noise here and never satisfies the lookup; absence of the declared pair
+    is a fixture defect, never a guessed key."""
+    seeded = setup.get("seeded_affect") if isinstance(setup, Mapping) else None
+    if not isinstance(seeded, Mapping):
         return None
-    rows = [
-        row
-        for row in _affects(before)
-        if isinstance(row.get("type"), int) and isinstance(row.get("apply_on"), int)
-    ]
-    if len(rows) != 1:
+    declared_type = seeded.get("type")
+    declared_apply_on = seeded.get("apply_on")
+    if any(
+        isinstance(value, bool) or not isinstance(value, int)
+        for value in (declared_type, declared_apply_on)
+    ):
         raise ConsumableScenarioError(
             "affect_setup_missing",
-            f"expected one setup-seeded affect before play, found {len(rows)}",
+            "setup manifest declares no integer affect wire key",
             failure_kind="fixture_defect",
         )
-    return (rows[0]["type"], rows[0]["apply_on"])
+    for row in before.get("affects") or []:
+        if not isinstance(row, Mapping):
+            continue
+        if row.get("type") == _REVIVE_INVISIBLE_AFFECT_TYPE:
+            continue
+        if (row.get("type"), row.get("apply_on")) == (declared_type, declared_apply_on):
+            return (declared_type, declared_apply_on)
+    raise ConsumableScenarioError(
+        "affect_setup_missing",
+        (
+            "declared affect wire key "
+            f"{declared_type}/{declared_apply_on} absent from the first "
+            "client-visible snapshot"
+        ),
+        failure_kind="fixture_defect",
+    )
 
 
 def _seeded_duration(
@@ -1247,7 +1262,12 @@ def _typed_error_detail(error: BaseException) -> str:
     return type(error).__name__
 
 
-_LOGICAL_SETUP_KEYS = ("profile", "inventory_records", "knowledge_status")
+_LOGICAL_SETUP_KEYS = (
+    "profile",
+    "inventory_records",
+    "knowledge_status",
+    "seeded_affect",
+)
 _LOGICAL_TRACE_KEYS = ("status", "events", "lanes", "fresh", "run_id", "lane_ids")
 
 
@@ -1420,7 +1440,9 @@ class ConsumableScenarioRunner:
             before = dict(backend.snapshot())
             bundle.write("player-before.json", before)
             scenario.enter_phase("player_actions")
-            after, actions, assertions, specs = self._execute(scenario_id, backend, before, verifier_summary_before)
+            after, actions, assertions, specs = self._execute(
+                scenario_id, backend, before, verifier_summary_before, setup
+            )
             bundle.write("player-after.json", after)
             self._write_logs(bundle, actions)
             scenario.enter_phase("player_session_close")
@@ -1507,12 +1529,13 @@ class ConsumableScenarioRunner:
         backend: ConsumableBackend,
         before: dict[str, Any],
         verifier_before: Mapping[str, Any],
+        setup: Mapping[str, Any],
     ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
         handler = CASE_HANDLERS.get(scenario_id)
         if handler is None:  # pragma: no cover - guarded by SCENARIO_IDS validation
             raise ConsumableScenarioError("scenario_unknown", scenario_id)
         state = verifier_before.get("state")
-        affect_key = _declared_affect_key(scenario_id, before)
+        affect_key = _declared_affect_key(setup, before)
         ctx = _CaseContext(
             backend=backend,
             before=before,

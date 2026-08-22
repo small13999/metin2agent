@@ -666,6 +666,125 @@ class SealingTests(unittest.TestCase):
 
 
 
+class AffectWorldEntryWaitTests(unittest.TestCase):
+    """open_session waits bounded for the exact declared affect key at
+    world entry -- via the canonical snapshot or the typed ``affect_added``
+    delta -- while the engine-granted revive-invisible noise row (type 215)
+    is present, and classifies a degraded metin_state envelope as an
+    environment defect."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.sessions = []
+        self.backend = make_backend(self.root, scenario="affect_add_remove")
+        # The declared wire key the setup manifest records.
+        self.backend.affect_type = 2
+        self.backend.affect_apply_on = 1
+        self.backend._sleep = lambda *_: None
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def _attach(self, session):
+        self.sessions.append(session)
+        self.backend._session_factory = lambda run_id, resources, **kwargs: (
+            self.sessions.append(session) or session
+        )
+        self.backend._stage_artifact_into_volume = lambda: "/opt/m2agent/k.json"
+        fixture = self.root / "fixture.json"
+        fixture.write_text("{}", encoding="utf-8")
+        fixture.chmod(0o600)
+        self.backend._prepare_fixture_file = lambda: fixture
+        return session
+
+    @staticmethod
+    def _state(affects, cursor=None):
+        payload = {
+            "ok": True,
+            "session_generation": 1,
+            "map_generation": 1,
+            "player": {"hp": 400, "dead": False},
+            "affects": affects,
+        }
+        if cursor is not None:
+            payload["cursor"] = cursor
+        return payload
+
+    def test_wait_accepts_via_snapshot_with_revive_noise(self):
+        session = self._attach(FakeSession())
+        session.responses["metin_state"] = self._state(
+            [
+                {"type": 215, "apply_on": 0, "flag": 28, "duration": 5},
+                {"type": 2, "apply_on": 1, "apply_value": 20, "duration": 30},
+            ]
+        )
+        self.backend.open_session()
+        self.assertTrue(self.backend.sealed)
+        self.assertEqual(
+            [call[0] for call in session.calls], ["tools/list", "metin_state"]
+        )
+
+    def test_wait_accepts_via_typed_delta(self):
+        session = self._attach(FakeSession())
+        cursor = {
+            "schema_version": 1,
+            "client_instance_id": "fake-client",
+            "session_generation": 1,
+            "map_generation": 1,
+            "last_event_id": 4,
+        }
+        session.responses["metin_state"] = self._state(
+            [{"type": 215, "apply_on": 0, "flag": 28, "duration": 5}],
+            cursor=cursor,
+        )
+        session.responses["metin_changes"] = {
+            "ok": True,
+            "events": [
+                {
+                    "schema_version": 1,
+                    "event_id": 5,
+                    "type": "affect_added",
+                    "domain": "affects",
+                    "data": {
+                        "affect": {
+                            "type": 2,
+                            "apply_on": 1,
+                            "apply_value": 20,
+                            "duration": 30,
+                        }
+                    },
+                }
+            ],
+            "next_cursor": dict(cursor, last_event_id=5),
+            "has_more": False,
+        }
+        self.backend.open_session()
+        self.assertTrue(self.backend.sealed)
+        self.assertIn(
+            (
+                "metin_changes",
+                {
+                    "character": IDENTITY["character"],
+                    "cursor": cursor,
+                    "domains": ["affects"],
+                },
+            ),
+            session.calls,
+        )
+
+    def test_degraded_envelope_is_environment_defect(self):
+        session = self._attach(FakeSession())
+        session.responses["metin_state"] = self._state(None)
+        del session.responses["metin_state"]["affects"]
+        with self.assertRaises(ConsumableScenarioError) as caught:
+            self.backend.open_session()
+        self.assertEqual(caught.exception.code, "affect_state_unreadable")
+        self.assertEqual(caught.exception.failure_kind, "environment_defect")
+        state_calls = [call for call in session.calls if call[0] == "metin_state"]
+        self.assertEqual(len(state_calls), 2)
+
+
 class CommandSequenceTests(unittest.TestCase):
     """Exact container-command assertions for staging/export paths."""
 
@@ -1414,6 +1533,7 @@ class RedactionAndSurfaceTests(unittest.TestCase):
         self.assertIn("metin_use_consumable", lcr.REQUIRED_LIVE_TOOLS)
         self.assertIn("metin_recovery_run", lcr.REQUIRED_LIVE_TOOLS)
         self.assertIn("metin_autohunt_start", lcr.REQUIRED_LIVE_TOOLS)
+        self.assertIn("metin_changes", lcr.REQUIRED_LIVE_TOOLS)
 
     def test_module_source_embeds_no_potion_vnum_literals_outside_tests(self):
         source = Path(lcr.__file__).read_text(encoding="utf-8")
