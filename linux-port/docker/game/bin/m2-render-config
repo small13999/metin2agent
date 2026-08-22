@@ -122,6 +122,12 @@ core_skeleton() {
 render_db() {
   local d="$VAR_DIR/db"
   mkdir -p "$d/log" "$d/cores"
+  # db/src/Main.cpp reads both keys rendered into conf.txt below: they bound
+  # how long dirty item/player rows sit in the db core's cache before they
+  # reach MariaDB.  LOGOUT_SECONDS stays hardcoded 600s there, but the
+  # periodic flush now bounds staleness to ~15s + poll interval.
+  M2_ITEM_CACHE_FLUSH_SECONDS="${M2_ITEM_CACHE_FLUSH_SECONDS:-15}"
+  M2_PLAYER_CACHE_FLUSH_SECONDS="${M2_PLAYER_CACHE_FLUSH_SECONDS:-15}"
   ln -sfn "$SHARE_DIR/bin/db" "$d/db"
   for f in item_proto.txt mob_proto.txt item_names.txt mob_names.txt; do
     link_into "conf/$f" "$d/$f"
@@ -153,6 +159,8 @@ HASH_PLAYER_LIFE_SEC = 600
 PLAYER_DELETE_LEVEL_LIMIT = ${M2_PLAYER_DELETE_LEVEL_LIMIT}
 PLAYER_ID_START = 3
 BACKUP_LIMIT_SEC = 3600
+ITEM_CACHE_FLUSH_SECONDS = ${M2_ITEM_CACHE_FLUSH_SECONDS}
+PLAYER_CACHE_FLUSH_SECONDS = ${M2_PLAYER_CACHE_FLUSH_SECONDS}
 WELCOME_MSG = "DB Server has been started"
 ITEM_ID_RANGE = 10000001 20000000
 TEST_SERVER = ${M2_TEST_SERVER}

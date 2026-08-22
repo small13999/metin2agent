@@ -128,6 +128,10 @@ services:
       M2_TABLE_POSTFIX: "${M2_TABLE_POSTFIX:-}"
       M2_ADMINPAGE_PASSWORD: "${M2_ADMINPAGE_PASSWORD:-}"
       M2_CORE_DUMPS: "${M2_CORE_DUMPS:-0}"
+      # How often the db core flushes its cached item/player rows to MariaDB.
+      # Short, so direct DB reads see saved state within seconds.
+      M2_ITEM_CACHE_FLUSH_SECONDS: "${M2_ITEM_CACHE_FLUSH_SECONDS:-15}"
+      M2_PLAYER_CACHE_FLUSH_SECONDS: "${M2_PLAYER_CACHE_FLUSH_SECONDS:-15}"
 
       # Optional local structured-agent bridge. Both must be non-empty; the
       # compiled game cores otherwise leave the shared volume untouched.
