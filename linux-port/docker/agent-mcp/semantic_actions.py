@@ -1243,15 +1243,32 @@ class SemanticActionLayer:
         inventory = view.get("inventory")
         if not isinstance(inventory, list):
             raise ActionError("session_invalid", "inventory is unavailable")
-        slot = None
+        # Plain "slot" rows resolve first for backward compatibility. Raw
+        # client views are cell-keyed instead: m2_headless_client.cpp
+        # emit_item_record emits window, cell, vnum, count, sockets,
+        # attributes, flags, equipped, and provenance -- never a "slot" key --
+        # so fall back to the cell column like observatory.py's canonical item
+        # records. Zero or multiple distinct matches fail closed.
+        candidates: list[int] = []
         for item in inventory:
             if not isinstance(item, Mapping):
                 continue
-            if item.get("slot") == slot_or_vnum or item.get("vnum") == slot_or_vnum:
-                slot = item.get("slot")
-                break
-        if isinstance(slot, bool) or not isinstance(slot, int):
+            item_slot = item.get("slot")
+            if isinstance(item_slot, int) and not isinstance(item_slot, bool):
+                if item_slot == slot_or_vnum or item.get("vnum") == slot_or_vnum:
+                    candidates.append(item_slot)
+                continue
+            if "slot" in item:
+                continue
+            cell = item.get("cell")
+            if isinstance(cell, int) and not isinstance(cell, bool) and (
+                cell == slot_or_vnum or item.get("vnum") == slot_or_vnum
+            ):
+                candidates.append(cell)
+        resolved = sorted(set(candidates))
+        if len(resolved) != 1:
             raise ActionError("item_unavailable", "requested item slot or vnum is not visible")
+        slot = resolved[0]
         baseline = (_revision(view), _inventory_counts(view), _points(view))
         self._send("use_item", [slot], view, transitions, owner)
 

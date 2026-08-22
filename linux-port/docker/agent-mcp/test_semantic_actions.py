@@ -498,6 +498,36 @@ class SemanticActionTests(unittest.TestCase):
         self.assertEqual(result["evidence"], "client_inventory_or_points")
         self.assertEqual(self.driver.calls, [("use_item", [0])])
 
+    def test_use_item_resolves_cell_keyed_client_view_without_slot(self):
+        # Raw headless client rows carry window/cell (emit_item_record), not
+        # "slot"; resolution must fall back to the cell column.
+        self.driver.view["inventory"] = [
+            {"window": "inventory", "cell": 0, "vnum": 27001, "count": 1},
+            {"window": "inventory", "cell": 6, "vnum": 50053, "count": 1},
+        ]
+        result = self.layer.use_item(6, timeout=1)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["evidence"], "client_inventory_or_points")
+        self.assertEqual(result["slot"], 6)
+        self.assertEqual(self.driver.calls, [("use_item", [6])])
+
+    def test_use_item_fails_closed_when_no_cell_matches(self):
+        self.driver.view["inventory"] = [
+            {"window": "inventory", "cell": 0, "vnum": 27001, "count": 1},
+        ]
+        result = self.layer.use_item(6, timeout=1)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "item_unavailable")
+        self.assertEqual(self.driver.calls, [])
+
+    def test_use_item_rejects_ambiguous_cell_keyed_matches(self):
+        self.driver.view["inventory"] = [
+            {"window": "inventory", "cell": 6, "vnum": 27001, "count": 1},
+            {"window": "inventory", "cell": 7, "vnum": 27001, "count": 1},
+        ]
+        result = self.layer.use_item(27001, timeout=1)
+        self.assertEqual(self.driver.calls, [])
+
     def test_mutating_action_reports_session_busy(self):
         with self.layer.lease.hold("autohunt-job"):
             result = self.layer.move_to({"x": 1100, "y": 1000}, timeout=1)
