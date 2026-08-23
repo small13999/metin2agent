@@ -458,6 +458,7 @@ for line in sys.stdin:
                 "metin_item_action",
                 "metin_move_to",
                 "metin_attack",
+                "metin_npc_click",
                 "metin_attack_status",
                 "metin_pickup",
                 "metin_use_item",
@@ -488,7 +489,7 @@ for line in sys.stdin:
         )
         listed = server.dispatch(client, modern_request(2, "tools/list"))
         self.assertEqual(listed["result"]["resultType"], "complete")
-        self.assertEqual(len(listed["result"]["tools"]), 27)
+        self.assertEqual(len(listed["result"]["tools"]), 28)
 
     def test_modern_request_rejects_unsupported_protocol(self):
         response = server.dispatch(
@@ -776,13 +777,13 @@ class PublicSurfaceTests(unittest.TestCase):
     def test_benchmark_mode_exposes_exactly_the_non_lifecycle_surface(self):
         operator_names = [tool["name"] for tool in server.TOOLS]
         benchmark_names = {tool["name"] for tool in server.tools_for_mode(server.BENCHMARK_MODE)}
-        self.assertEqual(len(operator_names), 27)
-        self.assertEqual(len(set(operator_names)), 27)
+        self.assertEqual(len(operator_names), 28)
+        self.assertEqual(len(set(operator_names)), 28)
         self.assertEqual(
             benchmark_names,
             set(operator_names) - server.CLIENT_TOOL_NAMES,
         )
-        self.assertEqual(len(benchmark_names), 22)
+        self.assertEqual(len(benchmark_names), 23)
         for lifecycle in ("metin_client_create", "metin_list_characters",
                           "metin_login_with_character", "metin_client_close",
                           "metin_attack_status"):
@@ -1639,3 +1640,50 @@ class BoundaryErrorSanitizationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NpcClickToolTests(unittest.TestCase):
+    """metin_npc_click: in-world enforcement, vid validation, native dispatch."""
+
+    def call(self, arguments, native):
+        return server.tool_call(
+            FakeClient({"ok": True}),
+            "metin_npc_click",
+            {"character": "M2B1234ABCD", **arguments},
+            native,
+        )
+
+    def test_click_dispatches_to_native_with_vid(self):
+        class Native(FakeM2Client):
+            def raw_view(self, character):
+                self.calls.append(("raw_view", character))
+                return {"ok": True, "player": {"name": character}}
+
+            def send_action(self, command, arguments):
+                self.calls.append(("send_action", command, arguments))
+                return {"ok": True, "action": "npc_click"}
+
+        native = Native()
+        result = self.call({"vid": 2819}, native)
+        self.assertTrue(result["ok"])
+        self.assertEqual(native.calls[-2:], [
+            ("raw_view", "M2B1234ABCD"),
+            ("send_action", "npc_click", [2819]),
+        ])
+
+    def test_click_rejects_nonpositive_or_nonint_vid(self):
+        for bad in (0, -5, True, "2819"):
+            with self.assertRaises(server.BridgeError):
+                self.call({"vid": bad}, FakeM2Client())
+
+    def test_click_rejects_unexpected_arguments(self):
+        with self.assertRaisesRegex(server.BridgeError, "requires character and vid"):
+            self.call({"vid": 5, "extra": 1}, FakeM2Client())
+
+    def test_click_requires_in_world_client(self):
+        class Native(FakeM2Client):
+            def raw_view(self, character):
+                raise server.BridgeError("native client returned an incomplete client PlayerView")
+
+        with self.assertRaises(server.BridgeError):
+            self.call({"vid": 7}, Native())

@@ -1076,9 +1076,35 @@ struct PlayerView
     // identity is manufactured here.
     std::map<std::pair<uint32_t, uint8_t>, ClientAffect> affects;
 
+    ClientShop shop;
+
     void clear()
     {
         *this = PlayerView{};
+    }
+};
+
+// Open-shop snapshot as advertised by GC_SHOP START.  Entries with vnum 0
+// are empty slots and dropped here so the JSON view only lists real offers.
+struct ClientShopItem
+{
+    uint32_t vnum = 0;
+    uint32_t price = 0;
+    uint8_t count = 0;
+    uint8_t display_pos = 0;
+};
+
+struct ClientShop
+{
+    bool open = false;
+    uint32_t owner_vid = 0;
+    std::vector<ClientShopItem> items;
+
+    void clear()
+    {
+        open = false;
+        owner_vid = 0;
+        items.clear();
     }
 };
 
@@ -1410,6 +1436,18 @@ public:
         return action_json("pickup");
     }
 
+    std::string npc_click(uint32_t vid)
+    {
+        trace_intent("npc_click");
+        require_world();
+        if (!vid)
+            throw ClientError("NPC VID must be positive");
+        TPacketCGOnClick packet{HEADER_CG_ON_CLICK, vid};
+        game_->send_encrypted(&packet, sizeof(packet));
+        native_trace().packet("outgoing", HEADER_CG_ON_CLICK, "npc_click", sizeof(packet));
+        return action_json("npc_click");
+    }
+
     std::string use_item(uint32_t slot)
     {
         trace_intent("use_item");
@@ -1611,6 +1649,7 @@ private:
                 view_.items.clear();
                 view_.ground_items.clear();
                 view_.affects.clear();
+                view_.shop.clear();
             }
             return;
         }
@@ -2030,6 +2069,47 @@ private:
             return;
         }
 
+        if (header == HEADER_GC_SHOP && frame.bytes.size() >= 5)
+        {
+            // Sized packet: [header][u16 size][subheader][body...].  Town
+            // shops always send the classic START with a fixed 40-entry
+            // array; empty slots carry vnum 0 and are dropped here.
+            const uint8_t subheader = frame.bytes[3];
+            const uint8_t *body = frame.bytes.data() + 4;
+            const size_t body_size = frame.bytes.size() - 4;
+            if (subheader == SHOP_SUBHEADER_GC_START && body_size >= sizeof(uint32_t))
+            {
+                ClientShop shop;
+                shop.open = true;
+                std::memcpy(&shop.owner_vid, body, sizeof(shop.owner_vid));
+                const size_t entry_size = sizeof(packet_shop_item);
+                size_t offset = sizeof(shop.owner_vid);
+                while (
+                    offset + entry_size <= body_size &&
+                    shop.items.size() < SHOP_HOST_ITEM_MAX_NUM
+                )
+                {
+                    packet_shop_item item{};
+                    std::memcpy(&item, body + offset, entry_size);
+                    offset += entry_size;
+                    if (item.vnum == 0)
+                        break;
+                    shop.items.push_back(ClientShopItem{
+                        item.vnum, item.price, item.count, item.display_pos});
+                }
+                view_.shop = std::move(shop);
+                return;
+            }
+            if (subheader == SHOP_SUBHEADER_GC_END)
+            {
+                view_.shop.clear();
+                return;
+            }
+            // UPDATE_ITEM / UPDATE_PRICE / typed failures refine the slice-2
+            // transaction flow; slice 1 keeps the advertised offer only.
+            return;
+        }
+
         if (
             header == HEADER_GC_ITEM_OWNERSHIP &&
             fixed_frame(frame, sizeof(TPacketGCItemOwnership))
@@ -2187,7 +2267,26 @@ private:
                 << ",\"sp_cost\":" << affect.sp_cost
                 << '}';
         }
-        out << "]}";
+        out << "],\"shop\":";
+        if (!view_.shop.open)
+            out << "null";
+        else
+        {
+            out << "{\"owner_vid\":" << view_.shop.owner_vid << ",\"items\":[";
+            bool shop_first = true;
+            for (const auto &item : view_.shop.items)
+            {
+                if (!shop_first)
+                    out << ',';
+                shop_first = false;
+                out << "{\"vnum\":" << item.vnum
+                    << ",\"price\":" << item.price
+                    << ",\"count\":" << static_cast<unsigned>(item.count)
+                    << ",\"display_pos\":" << static_cast<unsigned>(item.display_pos)
+                    << '}';
+            }
+            out << "]}";
+        }
         return out.str();
     }
 
@@ -2671,6 +2770,12 @@ int main()
                 if (fields.size() != 2)
                     throw ClientError("use_item requires an inventory slot");
                 std::cout << client.use_item(parse_uint32(fields[1], "inventory slot")) << std::endl;
+            }
+            else if (fields[0] == "npc_click")
+            {
+                if (fields.size() != 2)
+                    throw ClientError("npc_click requires an NPC VID");
+                std::cout << client.npc_click(parse_uint32(fields[1], "NPC VID")) << std::endl;
             }
             else if (fields[0] == "move_item")
             {

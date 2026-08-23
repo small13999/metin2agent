@@ -43,6 +43,9 @@ GROUND_ITEMS_DOMAIN = "ground_items"
 INVENTORY_DOMAIN = "inventory"
 EQUIPMENT_DOMAIN = "equipment"
 AFFECTS_DOMAIN = "affects"
+#: Open-shop snapshot domain (slice 1): passthrough of the native view's
+#: GC_SHOP START offer list; no delta events yet.
+SHOP_DOMAIN = "shop"
 
 SNAPSHOT_DOMAINS = (
     MAP_DOMAIN,
@@ -52,6 +55,7 @@ SNAPSHOT_DOMAINS = (
     GROUND_ITEMS_DOMAIN,
     ENTITIES_DOMAIN,
     AFFECTS_DOMAIN,
+    SHOP_DOMAIN,
 )
 # Deterministic delta ordering: map, player, entities, ground items,
 # inventory, equipment, affects; within a domain by canonical key then event
@@ -463,6 +467,7 @@ class Observatory:
             raw_entities = raw_view.get("entities", [])
             raw_ground = raw_view.get("ground_items", [])
             raw_affects = raw_view.get("affects", [])
+            raw_shop = raw_view.get("shop")
             for name, value in (
                 ("inventory", raw_inventory),
                 ("equipment", raw_equipment),
@@ -483,6 +488,7 @@ class Observatory:
             entities = self._canonical_entities(raw_entities, revision, map_generation)
             ground_items = self._canonical_ground_items(raw_ground, revision, map_generation)
             affects = self._canonical_affects(raw_affects, revision)
+            shop = self._canonical_shop(raw_shop)
             previous = self._state
 
             current = {
@@ -493,6 +499,7 @@ class Observatory:
                 "entities": entities,
                 "ground": ground_items,
                 "affects": affects,
+                "shop": shop,
             }
             rows = self._compute_event_rows(previous, current)
             events = self._finalize_events(rows, previous, current, observed_at, monotonic_ms)
@@ -523,6 +530,7 @@ class Observatory:
                 "ground_items": ground_records,
                 "entities": entity_records,
                 "affects": [affects[key] for key in sorted(affects)],
+                "shop": shop,
                 "domain_provenance": {
                     MAP_DOMAIN: DOMAIN_PROVENANCE,
                     PLAYER_DOMAIN: DOMAIN_PROVENANCE,
@@ -531,6 +539,7 @@ class Observatory:
                     GROUND_ITEMS_DOMAIN: DOMAIN_PROVENANCE,
                     ENTITIES_DOMAIN: DOMAIN_PROVENANCE,
                     AFFECTS_DOMAIN: DOMAIN_PROVENANCE,
+                    **({SHOP_DOMAIN: DOMAIN_PROVENANCE} if shop is not None else {}),
                 },
             }
             self._snapshot = envelope
@@ -817,6 +826,47 @@ class Observatory:
                 },
             }
         return ground
+
+    def _canonical_shop(self, raw_shop: Any) -> dict[str, Any] | None:
+        """Pass through the native open-shop offer verbatim.
+
+        The native bridge already drops empty vnum-0 slots and publishes
+        server-authoritative prices; the Observatory adds no identity of
+        its own.  A closed shop is ``null`` in the raw view and stays
+        ``None`` here so the domain disappears from provenance rather than
+        advertising an empty store.
+        """
+        if raw_shop is None:
+            return None
+        if not isinstance(raw_shop, Mapping):
+            raise ObservationError("invalid_view", "shop must be an object or null")
+        owner_vid = raw_shop.get("owner_vid")
+        items = raw_shop.get("items", [])
+        if not _is_int(owner_vid) or owner_vid <= 0:
+            raise ObservationError("invalid_view", "shop owner_vid must be positive")
+        if not isinstance(items, list):
+            raise ObservationError("invalid_view", "shop items must be an array")
+        canonical_items = []
+        for item in items:
+            if not isinstance(item, Mapping):
+                raise ObservationError("invalid_view", "shop item must be an object")
+            vnum = item.get("vnum")
+            price = item.get("price")
+            count = item.get("count")
+            display_pos = item.get("display_pos")
+            if not all(_is_int(value) and value >= 0 for value in (vnum, price)):
+                raise ObservationError("invalid_view", "shop item vnum/price invalid")
+            if not _is_int(count) or not _is_int(display_pos):
+                raise ObservationError("invalid_view", "shop item count/pos invalid")
+            canonical_items.append(
+                {
+                    "vnum": int(vnum),
+                    "price": int(price),
+                    "count": int(count),
+                    "display_pos": int(display_pos),
+                }
+            )
+        return {"owner_vid": int(owner_vid), "items": canonical_items}
 
     def _canonical_affects(
         self, raw_affects: list[Any], revision: int

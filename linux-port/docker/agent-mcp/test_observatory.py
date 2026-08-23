@@ -26,7 +26,7 @@ def item(cell=1, *, window="inventory", vnum=1000, count=1, sockets=None, attrib
 
 def view(sequence=1, *, map_generation=1, gold=10, hp=100, inventory=None,
          equipment=None, entities=None, ground_items=None, session_generation=1,
-         x=10, y=20, affects=None, hp_recovery=0, sp_recovery=0):
+         x=10, y=20, affects=None, hp_recovery=0, sp_recovery=0, shop=None):
     return {
         "ok": True,
         "view_source": "client_packets",
@@ -45,8 +45,8 @@ def view(sequence=1, *, map_generation=1, gold=10, hp=100, inventory=None,
         "entities": list(entities or []),
         "ground_items": list(ground_items or []),
         "affects": list(affects or []),
+        "shop": shop,
     }
-
 
 def affect(type_=1, apply_on=2, **overrides):
     record = {
@@ -644,11 +644,31 @@ class ObservatoryAffectsTests(unittest.TestCase):
     def test_affects_rank_appends_after_equipment(self):
         from observatory import DELTA_DOMAIN_RANK, EQUIPMENT_DOMAIN, SNAPSHOT_DOMAINS
         self.assertEqual(DELTA_DOMAIN_RANK["affects"], DELTA_DOMAIN_RANK[EQUIPMENT_DOMAIN] + 1)
-        self.assertEqual(SNAPSHOT_DOMAINS[-1], "affects")
+        self.assertEqual(SNAPSHOT_DOMAINS[-2], "affects")
+        # Shop appends last: passthrough domain without delta events.
+        self.assertEqual(SNAPSHOT_DOMAINS[-1], "shop")
+
+    def test_shop_domain_passthrough_and_provenance(self):
+        offers = {"owner_vid": 2819, "items": [
+            {"vnum": 19, "price": 1600, "count": 1, "display_pos": 0},
+            {"vnum": 27, "price": 500, "count": 200, "display_pos": 1},
+        ]}
+        snap = self.obs.capture(view(sequence=2, shop=offers))
+        self.assertEqual(snap["shop"], offers)
+        self.assertEqual(snap["domain_provenance"]["shop"], "client_packets")
+        selected = self.obs.snapshot(["shop"])
+        self.assertEqual(selected["shop"], offers)
+
+    def test_shop_closed_stays_out_of_provenance(self):
+        from observatory import SNAPSHOT_DOMAINS
+        snap = self.obs.capture(view(sequence=2))
+        self.assertIsNone(snap.get("shop"))
+        self.assertNotIn("shop", snap["domain_provenance"])
         self.assertEqual(SNAPSHOT_DOMAINS[:6], (
             "map_identity", "player", "inventory", "equipment",
             "ground_items", "entities",
         ))
+
 
     def test_affect_event_orders_after_equipment_in_same_capture(self):
         # Within one capture an affect delta is the last domain block; player

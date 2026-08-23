@@ -708,6 +708,20 @@ TOOLS = [
         "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": True},
     },
     {
+        "name": "metin_npc_click",
+        "description": "Click one visible NPC (opens shops, dialogs, and refine menus through normal server handling).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "character": CHARACTER_SCHEMA,
+                "vid": {"type": "integer", "minimum": 1},
+            },
+            "required": ["character", "vid"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
+    },
+    {
         "name": "metin_attack_status",
         "description": "Report whether source-modeled attack CRC values are runtime-configured; values are never exposed.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -2144,6 +2158,20 @@ def tool_call(
                 raise BridgeError(f"{identifier_name} must be an integer")
         if m2_client is None:
             raise BridgeError("native client actions are unavailable in this runtime")
+
+    if name == "metin_npc_click":
+        if not isinstance(arguments, dict) or set(arguments) != {"character", "vid"}:
+            raise BridgeError("metin_npc_click requires character and vid")
+        character = arguments["character"]
+        vid = arguments["vid"]
+        if isinstance(vid, bool) or not isinstance(vid, int) or vid <= 0:
+            raise BridgeError("vid must be a positive integer")
+        if m2_client is None:
+            raise BridgeError("native client actions are unavailable in this runtime")
+        # In-world enforcement: raw_view raises unless the fixture identity
+        # is selected and the client serves a complete view.
+        m2_client.raw_view(character)
+        return m2_client.send_action("npc_click", [vid])
         layer = m2_client.semantic_for(character)
         view = m2_client.raw_view(character)
         if name == "metin_attack":
