@@ -48,6 +48,10 @@ Verifier snapshots are authoritative, separately stored, and excluded from model
 
 Use graphical or exact-reference evidence as a separate evidence dimension. Ordinary engineering does not require exact-reference comparison. Human observation is appropriate only for presentation that structured state cannot prove.
 
+## In-game testing
+When testing something in-game using real characters, always prefer to test in the starting map, starting area of Jinno (Blue kingdom) unless the experiments warrant otherwise
+(higher level tests on different maps, etc)
+
 ## Human verification policy
 
 Do not ask a human to verify inventory counts, item movement, equipment cells, Yang changes, ground-item appearance or disappearance, target death when packet state proves it, HP/SP/EXP changes, parsed affects or cooldowns, parsed quest counters, parsed dialog choices, parsed shop contents or prices, action cancellation or terminal reasons, or collision legality when exact static collision data proves it.
