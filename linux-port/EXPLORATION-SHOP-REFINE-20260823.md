@@ -39,7 +39,8 @@ observer parses, and thin MCP semantic tools.
 The r40250 refine system is **scroll/item-use driven**, and every value the UI
 would show is delivered by the server:
 
-- Using a tuning-type item on a target puts the pair into refine mode and the
+- Two entry points put an item into refine mode — dragging it onto a town
+  blacksmith (see below; canonical) or using a tuning-type item on it — and the
   server pushes `HEADER_GC_REFINE_INFORMATION` (119):
   `{type, pos, src_vnum, result_vnum, material_count, cost, prob, materials[]}`
   — **cost and success probability are server-provided**, zero guessing
@@ -58,10 +59,6 @@ would show is delivered by the server:
   `RefineItem` (char_item.cpp:1355-1385); `REFINE_TYPE_MONEY_ONLY` is gated on
   a deviltower quest flag and irrelevant for towns.
 
-Note: there is **no NPC-click blacksmith** in this fork — upgrading is
-scroll-on-item. Any "blacksmith" NPC experience decomposes into: have scroll,
-use it on the weapon, read the server's cost/chance packet, send CG_REFINE.
-
 ## Native headless-client gaps (the real work)
 
 Current command surface ends at `use_item/move_item/revive/ride/stop…`
@@ -70,15 +67,40 @@ Current command surface ends at `use_item/move_item/revive/ride/stop…`
 1. `on_click <vid>` — emit `TPacketCGOnClick` (~10 LOC).
 2. `shop buy <pos> [count] / sell <cell> [count] / end` — emit CG_SHOP
    subpackets (~30 LOC).
-3. `refine <pos> <type>` + registry entries for `HEADER_GC_REFINE_INFORMATION`
-   (119) sized-frame parsing (~20 LOC).
-4. Observer: fold GC_SHOP START/EX into a `shop` view domain (owner vid +
-   item list with prices) and REFINE_INFORMATION into a `refine_offer` record;
-   both are fixed-shape packets, same pattern as the affects domain.
+3. `refine <pos> <type>` — emit `TPacketCGRefine` (~10 LOC).
+4. `item_give <vid> <window> <cell>` — emit `TPacketCGGiveItem` (~12 LOC);
+   this is the drag-item-onto-NPC primitive the blacksmith uses.
+5. Registry entries for `HEADER_GC_REFINE_INFORMATION` (119) sized-frame
+   parsing.
 
-Registry check: `HEADER_GC_SHOP` is already registered (sized,
-m2_headless_client.cpp:270); REFINE_INFORMATION and the CG emitters are the
-additions.
+### The town blacksmith: drag-item-onto-NPC
+
+The town blacksmith absolutely exists and is the primary upgrade path. The
+"drag an item onto the NPC" gesture is the `HEADER_CG_ITEM_GIVE` (83)
+packet — `{byHeader, DWORD dwTargetVID, TItemPos, byItemCount}`
+(packet.h:1893-1898):
+
+1. `CInputMain::ItemGive` → `CHARACTER::GiveItem(npc, cell)`
+   (input_main.cpp:2933; char_item.cpp:6686).
+2. Gate: distance ≤ 2000 u, then the NPC's race decides acceptance
+   (`CanReceiveItem`, char_item.cpp:6699): town blacksmiths are races
+   `BLACKSMITH_MOB=20016`, `BLACKSMITH_WEAPON_MOB=20044`,
+   `BLACKSMITH_ARMOR_MOB=20045`, `BLACKSMITH_ACCESSORY_MOB=20046`,
+   `BLACKSMITH2_MOB=20091` (refine.h:7-16); the item must have a non-zero
+   `GetRefinedVnum()`.
+3. `CHARACTER::ReceiveItem` switches on race → `SetRefineNPC(this)` +
+   `RefineInformation(item->GetCell(), REFINE_TYPE_NORMAL)`
+   (char_item.cpp:6917-6926) — pushing the same cost/prob offer packet as
+   above, so the agent still reads fee and chance before committing.
+4. Confirm with `CG_REFINE {pos, REFINE_TYPE_NORMAL}` → `DoRefine`
+   (fee = `ComputeRefineFee(prt->cost)`, roll `number(1,100)` vs table prob).
+
+(Deviltower variants 20074-20076 use `REFINE_TYPE_MONEY_ONLY` and require
+refine_set < 500 — out of scope for towns.)
+
+A scroll-driven path also exists (`USE_TUNING` items on a target,
+char_item.cpp:1355-1385), but the blacksmith drag flow is the canonical one
+and is what our slice should implement first.
 
 ## MCP / scenario layer
 
@@ -106,4 +128,5 @@ slice with today's pipeline.
    price; stack counts move).
 3. Refine offer parse + `metin_refine` attempt with before/after comparison,
    cost/prob recorded from the server packet.
-4. Lab scenarios: browse-and-buy, sell-and-verify, upgrade-attempt lifecycle.
+4. `item_give` to blacksmith + refine offer parse → upgrade-attempt lifecycle
+   with before/after comparison, cost and chance recorded from the packet.
