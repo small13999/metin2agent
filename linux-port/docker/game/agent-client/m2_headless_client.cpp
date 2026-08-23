@@ -1047,6 +1047,30 @@ struct ClientAffect
     int32_t sp_cost = 0;
 };
 
+// Open-shop snapshot as advertised by GC_SHOP START.  Entries with vnum 0
+// are empty slots and dropped here so the JSON view only lists real offers.
+struct ClientShopItem
+{
+    uint32_t vnum = 0;
+    uint32_t price = 0;
+    uint8_t count = 0;
+    uint8_t display_pos = 0;
+};
+
+struct ClientShop
+{
+    bool open = false;
+    uint32_t owner_vid = 0;
+    std::vector<ClientShopItem> items;
+
+    void clear()
+    {
+        open = false;
+        owner_vid = 0;
+        items.clear();
+    }
+};
+
 struct PlayerView
 {
     uint8_t phase = PHASE_CLOSE;
@@ -1081,30 +1105,6 @@ struct PlayerView
     void clear()
     {
         *this = PlayerView{};
-    }
-};
-
-// Open-shop snapshot as advertised by GC_SHOP START.  Entries with vnum 0
-// are empty slots and dropped here so the JSON view only lists real offers.
-struct ClientShopItem
-{
-    uint32_t vnum = 0;
-    uint32_t price = 0;
-    uint8_t count = 0;
-    uint8_t display_pos = 0;
-};
-
-struct ClientShop
-{
-    bool open = false;
-    uint32_t owner_vid = 0;
-    std::vector<ClientShopItem> items;
-
-    void clear()
-    {
-        open = false;
-        owner_vid = 0;
-        items.clear();
     }
 };
 
@@ -2287,6 +2287,7 @@ private:
             }
             out << "]}";
         }
+        out << "}";
         return out.str();
     }
 
