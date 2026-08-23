@@ -301,11 +301,14 @@ other:
 - AutoHunt invoking recovery under the shared lease;
 - restart persistence of loaded knowledge configuration.
 
-All rows are currently `not_run`.
+All rows carry a current live-server pass as of run
+`consumables-live-20260822T204351Z` (17/17; see
+`LIVE-FINDINGS-20260822.md`). Graphical observation and exact r40250
+reference-client comparison remain not exercised for the tranche.
 
 **Status.** Generator, runtime, native affect parsing, Observatory domain,
-consumable actions, and recovery policy/executor are implemented and
-unit-tested. Every Compose configuration, live Lab scenario, persistence
-check, AutoHunt hook-up, and public-MCP tool exposure for this tranche is
-`not_run`; no live claim exists yet, and none may be inferred from unit
-results.
+consumable actions, recovery policy/executor, Compose configuration for the
+Lab runner, persistence checks, AutoHunt recovery hook-up, and public-MCP
+tool exposure are implemented, unit-tested, and now verified by a full live
+ seventeen-scenario run. Graphical claims stay `not_run`; no strict-benchmark
+eligibility is claimed.

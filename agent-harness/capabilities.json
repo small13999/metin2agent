@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
-  "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
-  "generated_at": "2026-08-21T10:34:36Z",
+  "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
+  "generated_at": "2026-08-23T06:45:42Z",
   "claim_policy": "Each scenario and evidence outcome is independent. passed, failed, blocked, not_exercised, not_run, and historical_observation are distinct; prerequisites, absent items, or missed observer actions cannot imply another outcome. Strict eligibility requires implementation, passing unit tests, current live server dispatch, current successful graphical observation, and exact r40250 reference-client comparison.",
   "domains": {
     "authentication_world_entry": {
@@ -237,7 +237,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -249,7 +249,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -417,7 +417,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -537,7 +537,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -549,7 +549,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "failed"
@@ -1001,7 +1001,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1013,7 +1013,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1025,7 +1025,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1037,7 +1037,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1128,7 +1128,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1140,7 +1140,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1182,7 +1182,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1194,7 +1194,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1206,7 +1206,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1248,7 +1248,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1260,7 +1260,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1272,7 +1272,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1362,7 +1362,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1453,7 +1453,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1465,7 +1465,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1507,7 +1507,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1519,7 +1519,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1531,7 +1531,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1573,7 +1573,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1585,7 +1585,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1597,7 +1597,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1609,7 +1609,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1665,7 +1665,7 @@
             "implementation"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1677,7 +1677,7 @@
             "unit_tests"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1689,7 +1689,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-20",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1734,7 +1734,7 @@
             "implementation"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1746,7 +1746,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1758,7 +1758,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1770,7 +1770,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1813,7 +1813,7 @@
             "implementation"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1825,7 +1825,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1837,7 +1837,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1849,7 +1849,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1891,7 +1891,7 @@
             "implementation"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1903,7 +1903,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1915,7 +1915,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1927,7 +1927,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1939,7 +1939,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1980,7 +1980,7 @@
             "implementation"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -1992,7 +1992,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2004,7 +2004,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2016,7 +2016,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2028,7 +2028,7 @@
             "graphical_observer"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2070,7 +2070,7 @@
             "implementation"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2082,7 +2082,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2094,7 +2094,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2106,7 +2106,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2149,7 +2149,7 @@
             "implementation"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2161,7 +2161,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2173,7 +2173,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2185,7 +2185,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2228,7 +2228,7 @@
             "implementation"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2240,7 +2240,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2252,7 +2252,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2264,7 +2264,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2307,7 +2307,7 @@
             "implementation"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2319,7 +2319,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2331,7 +2331,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2343,7 +2343,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2386,7 +2386,7 @@
             "implementation"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2398,7 +2398,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2410,7 +2410,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2422,7 +2422,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2466,7 +2466,7 @@
             "implementation"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2478,7 +2478,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2490,7 +2490,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2534,7 +2534,7 @@
             "implementation"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2546,7 +2546,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2558,7 +2558,7 @@
             "unit_tests"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2570,7 +2570,7 @@
             "live_server_dispatch"
           ],
           "date": "2026-08-21",
-          "source_commit": "41044e3634920ce5a90c58816f717e914cbdcde9",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
           "tracked": true,
           "scope": "current",
           "outcome": "passed"
@@ -2581,6 +2581,875 @@
         "Exact r40250 reference-client comparison was not run."
       ],
       "scenario_id": "inventory_session_persistence"
+    },
+    "knowledge_artifact_generation_loading": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "graphical observation is not exercised for this tranche",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "agent-harness/knowledge_generator.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "94d3dceb3576c55b470ef1bb5b4c8c8bbf250b6b",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/knowledge.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "de60d020c8c4fecce19090ebb59a5e594960ea45",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/test_consumable_scenarios.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "37ed31bd91a4f29d0d547e0103054008e2f490e8",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/test_knowledge_generator.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "ffe36be70492a71e9d683302d67be8918109ecbd",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/LIVE-FINDINGS-20260822.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Graphical observation is not exercised.",
+        "Exact r40250 reference-client comparison is not complete."
+      ],
+      "scenario_id": "knowledge_artifact_generation_loading"
+    },
+    "hp_consumable_use": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "graphical observation is not exercised for this tranche",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/live_consumable_runner.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "a195d27bcc53b24545fdf0060e54656b44656e5c",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_consumables.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "bf91a16456d52029daafe64ca45bd115da0c034c",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/test_consumable_scenarios.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "37ed31bd91a4f29d0d547e0103054008e2f490e8",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_consumables.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "bf91a16456d52029daafe64ca45bd115da0c034c",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/LIVE-FINDINGS-20260822.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Graphical observation is not exercised.",
+        "Exact r40250 reference-client comparison is not complete."
+      ],
+      "scenario_id": "hp_consumable_use"
+    },
+    "sp_consumable_use": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "graphical observation is not exercised for this tranche",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/live_consumable_runner.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "a195d27bcc53b24545fdf0060e54656b44656e5c",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/semantic_consumables.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "bf91a16456d52029daafe64ca45bd115da0c034c",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/test_consumable_scenarios.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "37ed31bd91a4f29d0d547e0103054008e2f490e8",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_semantic_consumables.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "bf91a16456d52029daafe64ca45bd115da0c034c",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/LIVE-FINDINGS-20260822.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Graphical observation is not exercised.",
+        "Exact r40250 reference-client comparison is not complete."
+      ],
+      "scenario_id": "sp_consumable_use"
+    },
+    "consumable_full_resource_rejection": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "graphical observation is not exercised for this tranche",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "agent-harness/consumable_scenarios.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "7c03ce36d6a9bb6063edb80fd14655613afd4ee2",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/test_consumable_scenarios.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "37ed31bd91a4f29d0d547e0103054008e2f490e8",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/LIVE-FINDINGS-20260822.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Graphical observation is not exercised.",
+        "Exact r40250 reference-client comparison is not complete."
+      ],
+      "scenario_id": "consumable_full_resource_rejection"
+    },
+    "consumable_stale_handle_rejection": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "graphical observation is not exercised for this tranche",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "agent-harness/consumable_scenarios.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "7c03ce36d6a9bb6063edb80fd14655613afd4ee2",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/test_consumable_scenarios.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "37ed31bd91a4f29d0d547e0103054008e2f490e8",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/LIVE-FINDINGS-20260822.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Graphical observation is not exercised.",
+        "Exact r40250 reference-client comparison is not complete."
+      ],
+      "scenario_id": "consumable_stale_handle_rejection"
+    },
+    "consumable_cooldown_boundaries": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "graphical observation is not exercised for this tranche",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "agent-harness/consumable_scenarios.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "7c03ce36d6a9bb6063edb80fd14655613afd4ee2",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/test_consumable_scenarios.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "37ed31bd91a4f29d0d547e0103054008e2f490e8",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/LIVE-FINDINGS-20260822.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Graphical observation is not exercised.",
+        "Exact r40250 reference-client comparison is not complete."
+      ],
+      "scenario_id": "consumable_cooldown_boundaries"
+    },
+    "reserve_floor_protection": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "graphical observation is not exercised for this tranche",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/recovery.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "d91f18fc1176a0c33f6857d1c02f06ac62a9ce3f",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_recovery.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "2b2fff25d46ce829814e2cdc6914dbf938cbe4b3",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/LIVE-FINDINGS-20260822.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Graphical observation is not exercised.",
+        "Exact r40250 reference-client comparison is not complete."
+      ],
+      "scenario_id": "reserve_floor_protection"
+    },
+    "consumable_inventory_exhaustion": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "graphical observation is not exercised for this tranche",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/recovery.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "d91f18fc1176a0c33f6857d1c02f06ac62a9ce3f",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_recovery.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "2b2fff25d46ce829814e2cdc6914dbf938cbe4b3",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/LIVE-FINDINGS-20260822.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Graphical observation is not exercised.",
+        "Exact r40250 reference-client comparison is not complete."
+      ],
+      "scenario_id": "consumable_inventory_exhaustion"
+    },
+    "affect_lifecycle": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "graphical observation is not exercised for this tranche",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/game/agent-client/m2_headless_client.cpp",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "c9e99e12c3dd8f23ed1ce0d096b58c41d3d24b29",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/observatory.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "29ab777167b41c060a4ec9dbb3ed88848873b375",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/consumable_scenarios.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "7c03ce36d6a9bb6063edb80fd14655613afd4ee2",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/test_consumable_scenarios.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "37ed31bd91a4f29d0d547e0103054008e2f490e8",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_observatory.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "fc4ba44646a53004209e0ed86b04a9f0a61fc5f6",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/LIVE-FINDINGS-20260822.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Graphical observation is not exercised.",
+        "Exact r40250 reference-client comparison is not complete."
+      ],
+      "scenario_id": "affect_lifecycle"
+    },
+    "autohunt_nested_recovery": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "graphical observation is not exercised for this tranche",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/autohunt.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "4a07d0624f7e8be8ab9c7c4b11922b92f81dc44d",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/recovery.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "d91f18fc1176a0c33f6857d1c02f06ac62a9ce3f",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_autohunt_recovery.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "4a07d0624f7e8be8ab9c7c4b11922b92f81dc44d",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "linux-port/docker/agent-mcp/test_recovery.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "2b2fff25d46ce829814e2cdc6914dbf938cbe4b3",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/LIVE-FINDINGS-20260822.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Graphical observation is not exercised.",
+        "Exact r40250 reference-client comparison is not complete."
+      ],
+      "scenario_id": "autohunt_nested_recovery"
+    },
+    "consumable_restart_persistence": {
+      "implementation": {
+        "status": "implemented"
+      },
+      "unit_tests": {
+        "status": "passed"
+      },
+      "live_server_dispatch": {
+        "status": "passed"
+      },
+      "graphical_observer": {
+        "status": "not_run"
+      },
+      "exact_reference_client_comparison": {
+        "status": "not_run"
+      },
+      "strict_benchmark": {
+        "eligible": false,
+        "blockers": [
+          "graphical observation is not exercised for this tranche",
+          "exact r40250 reference-client comparison is not complete"
+        ]
+      },
+      "evidence": [
+        {
+          "path": "linux-port/docker/agent-mcp/live_consumable_runner.py",
+          "type": "implementation",
+          "dimensions": [
+            "implementation"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "a195d27bcc53b24545fdf0060e54656b44656e5c",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/test_consumable_scenarios.py",
+          "type": "unit_test",
+          "dimensions": [
+            "unit_tests"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "37ed31bd91a4f29d0d547e0103054008e2f490e8",
+          "tracked": true,
+          "scope": "historical",
+          "outcome": "passed"
+        },
+        {
+          "path": "agent-harness/LIVE-FINDINGS-20260822.md",
+          "type": "live_server_trace",
+          "dimensions": [
+            "live_server_dispatch"
+          ],
+          "date": "2026-08-22",
+          "source_commit": "5f2f369539b7ee7cc395a0443d571791a354c823",
+          "tracked": true,
+          "scope": "current",
+          "outcome": "passed"
+        }
+      ],
+      "known_limitations": [
+        "Graphical observation is not exercised.",
+        "Exact r40250 reference-client comparison is not complete."
+      ],
+      "scenario_id": "consumable_restart_persistence"
     }
   }
 }

@@ -115,25 +115,25 @@ Start with **[AGENT-ROADMAP.md](AGENT-ROADMAP.md)** and
 ### Agent capability status
 
 Machine-generated from [`agent-harness/capabilities.json`](agent-harness/capabilities.json)
-(ledger schema 3, source commit `41044e3634920ce5a90c58816f717e914cbdcde9`,
-generated 2026-08-21T10:34:36Z) by `python3 agent-harness/render_agent_status.py`.
+(ledger schema 3, source commit `5f2f369539b7ee7cc395a0443d571791a354c823`,
+generated 2026-08-23T06:45:42Z) by `python3 agent-harness/render_agent_status.py`.
 Hand edits between the markers are overwritten and CI rejects stale bytes. Evidence and
 strict-benchmark blockers stay in the ledger; this block copies stored statuses verbatim
 and never derives or upgrades a claim.
 
-Stored verdicts: 39 scenarios, 0 strict-benchmark eligible.
+Stored verdicts: 50 scenarios, 0 strict-benchmark eligible.
 
 Dimension status counts (raw ledger statuses):
 
 | status | implementation | unit_tests | live_server_dispatch | graphical_observer | exact_reference_client_comparison |
 | ---  | ---: | ---: | ---: | ---: | ---: |
-| implemented | 28 | 0 | 0 | 0 | 0 |
+| implemented | 39 | 0 | 0 | 0 | 0 |
 | not_implemented | 11 | 0 | 0 | 0 | 0 |
-| passed | 0 | 28 | 22 | 7 | 0 |
+| passed | 0 | 39 | 33 | 7 | 0 |
 | failed | 0 | 0 | 0 | 1 | 0 |
 | blocked | 0 | 0 | 0 | 0 | 0 |
 | not_exercised | 0 | 0 | 1 | 2 | 0 |
-| not_run | 0 | 11 | 12 | 25 | 39 |
+| not_run | 0 | 11 | 12 | 36 | 50 |
 | historical_observation | 0 | 0 | 4 | 4 | 0 |
 
 Per-scenario raw statuses. Codes: `impl` implemented, `not-impl` not_implemented,
@@ -144,12 +144,20 @@ strict-benchmark eligibility.
 | scenario | implementation | unit_tests | live_server_dispatch | graphical_observer | exact_reference_client_comparison |
 | ---  | --- | --- | --- | --- | --- |
 | active_toggle_passive_skills | not-impl | not-run | not-run | not-run | not-run |
+| affect_lifecycle | impl | pass | pass | not-run | not-run |
 | authentication_world_entry | impl | pass | hist | hist | not-run |
 | autohunt_looting | impl | pass | pass | not-ex | not-run |
+| autohunt_nested_recovery | impl | pass | pass | not-run | not-run |
 | chat_whisper | not-impl | not-run | not-run | not-run | not-run |
 | collision_safe_movement | impl | pass | pass | pass | not-run |
+| consumable_cooldown_boundaries | impl | pass | pass | not-run | not-run |
+| consumable_full_resource_rejection | impl | pass | pass | not-run | not-run |
+| consumable_inventory_exhaustion | impl | pass | pass | not-run | not-run |
+| consumable_restart_persistence | impl | pass | pass | not-run | not-run |
+| consumable_stale_handle_rejection | impl | pass | pass | not-run | not-run |
 | direct_exchange | not-impl | not-run | not-run | not-run | not-run |
 | foot_autohunt | impl | pass | pass | hist | not-run |
+| hp_consumable_use | impl | pass | pass | not-run | not-run |
 | inventory_equip | impl | pass | pass | pass | not-run |
 | inventory_full | impl | pass | pass | not-run | not-run |
 | inventory_identical_ambiguity | impl | pass | not-ex | not-run | not-run |
@@ -162,6 +170,7 @@ strict-benchmark eligibility.
 | inventory_stale_handle | impl | pass | pass | not-run | not-run |
 | inventory_unequip | impl | pass | pass | pass | not-run |
 | item_use | impl | pass | not-run | not-run | not-run |
+| knowledge_artifact_generation_loading | impl | pass | pass | not-run | not-run |
 | metin_stones | not-impl | not-run | not-run | not-run | not-run |
 | mounted_autohunt | impl | pass | pass | pass | not-run |
 | mounted_warrior_one_hand_melee | impl | pass | pass | pass | not-run |
@@ -177,8 +186,10 @@ strict-benchmark eligibility.
 | push_synchronization | impl | pass | pass | not-run | not-run |
 | quests | not-impl | not-run | not-run | not-run | not-run |
 | reconnect | not-impl | not-run | not-run | not-run | not-run |
+| reserve_floor_protection | impl | pass | pass | not-run | not-run |
 | revival | impl | pass | pass | FAIL | not-run |
 | session_soak | impl | pass | pass | not-run | not-run |
+| sp_consumable_use | impl | pass | pass | not-run | not-run |
 | target_selection | impl | pass | hist | hist | not-run |
 | unarmed_normal_melee | impl | pass | hist | hist | not-run |
 | warrior_one_hand_sword_combo | impl | pass | pass | pass | not-run |
