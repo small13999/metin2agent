@@ -1667,6 +1667,7 @@ class M2Client:
             "sync_victims": "sync_victims",
             "pickup": "pickup",
             "use_item": "use_item",
+            "npc_click": "npc_click",
             "revive": "revive",
             "ride": "ride",
             "stop": "stop",
